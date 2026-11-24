@@ -4,7 +4,7 @@ all kept in one data directory (see settings.py)."""
 import logging
 from pathlib import Path
 
-from . import engines, net, state
+from . import browser, engines, net, state
 
 log = logging.getLogger("weltsuche.runtime")
 
@@ -32,3 +32,4 @@ class Runtime:
 
     async def close(self):
         await self.http.close()
+        await browser.close()

@@ -9,6 +9,7 @@ cited as the store's /dp/ page; the snippet says when it is an ad."""
 
 from selectolax.parser import HTMLParser
 
+from .. import net
 from .common import ParseError, amount, settle, text
 
 NAME = "amazon"
@@ -27,6 +28,47 @@ PARAMS = {"price_min": float, "price_max": float, "sort": tuple(SORTS)}
 
 def store(region):
     return f"https://www.{STORES.get(region, 'amazon.com')}/"
+
+
+# when the store walls this client off, engines.run finds products through
+# web engines instead: site:<the country's store>, product pages only
+FALLBACK_KEEP = ("/dp/", "/gp/product/")
+
+
+def fallback_domain(region):
+    return STORES.get(region, "amazon.com")
+
+
+def wall(status, headers, html):
+    """which of amazon's walls this answer is, or None for a real page. pure,
+    so a saved answer can be tested.
+
+    measured 2026-11-24 from a us residential ip: amazon.com and amazon.co.jp
+    answered every search and product page; the european stores (de, co.uk,
+    fr, it) answered with one of these instead, and each used to read as
+    something it is not: the aws waf challenge (http 202, header
+    x-amzn-waf-action) as duckduckgo's "anomaly page" rate limit, and akamai's
+    bm-verify page (http 200, 2 kb, a meta refresh and a script) as a search
+    without results. none is answered here; each is named, so the model knows
+    the store refused and that the other stores and engines carry on."""
+    low = (html or "")[:20000].lower()
+    if (headers.get("x-amzn-waf-action") or "").lower() == "challenge":
+        return "aws waf javascript challenge (the store wants a browser that runs its script)"
+    if "/_sec/verify" in low and "bm-verify" in low:
+        return "akamai bm-verify interstitial (a script check before the page)"
+    if "captchacharacters" in low:
+        return "image captcha"
+    if "validatecaptcha" in low:
+        return "'continue shopping' interstitial"
+    if status == 503 and "api-services-support@amazon.com" in low:
+        return "automated-access page (http 503)"
+    return None
+
+
+def _check_wall(resp):
+    reason = wall(resp.status_code, resp.headers, resp.text)
+    if reason:
+        raise net.Blocked(f"amazon {reason} from {resp.url}")
 
 
 def query_params(query, params):
@@ -80,6 +122,7 @@ async def search(http, query, lang, region, n, params=None):
     base = store(region)
     await _known(http, base, lang)
     resp = await http.get(NAME, base + "s", lang=lang, referer=base, params=query_params(query, params or {}), check=False)
+    _check_wall(resp)
     return settle(resp, lambda html: parse(html, base), query)[:n]
 
 
@@ -110,5 +153,7 @@ async def product(http, url, lang):
     base = url.split("/", 3)
     base = f"{base[0]}//{base[2]}/"
     await _known(http, base, lang)
-    resp = await http.get(NAME, url, lang=lang, referer=base, check=True)
+    resp = await http.get(NAME, url, lang=lang, referer=base, check=False)
+    _check_wall(resp)
+    net.classify(resp)
     return product_text(resp.text)

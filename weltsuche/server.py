@@ -22,11 +22,20 @@ from io import TextIOWrapper
 import anyio
 from mcp.server.fastmcp import FastMCP
 from mcp.server.stdio import stdio_server
+from pydantic import Field
+
+from . import browser as browser_mod
 from . import engines as engines_mod
 from . import fetch as fetch_mod
+from . import links as links_mod
+from . import research as research_mod
 from . import search as search_mod
 from .engines.common import describe_params
 from .models import FetchRequest, Query, StatusReply, reply_json
+
+# research answers with searches and pages together; declared so claude code
+# shows it inline instead of saving it to a file (see FETCH_MANY_REPLY_MAX_CHARS)
+RESEARCH_REPLY_MAX_CHARS = 100_000
 
 log = logging.getLogger("weltsuche.server")
 
@@ -41,10 +50,23 @@ the need: a fact takes one search and maybe one page; comparisons, "what do
 people say" and topics that live in another country take several languages
 and 3 to 6 pages. the weltsuche skill has the full method.
 
+- fewest calls: `research` runs several searches AND reads the best pages
+  in one call (pass focus="auto" or a few words to get only the relevant
+  passages). use search_many / fetch_many when you only need one half.
 - translate yourself: write each query natively in its language with the
   matching `lang` (audio and hardware: zh, ja, de; medicine: zh, ru, de;
-  security: ru, zh) and run the languages at once with search_many, with your
-  built-in web search alongside for english.
+  security: ru, zh) and run the languages at once, with your built-in web
+  search alongside for english.
+- dork freely: `sites`, `exclude_sites`, `filetype`, `time` (day, week,
+  month, year) are arguments of every search, or write site:, filetype:,
+  intitle:, "exact", -word, OR into the query (google via startpage, bing,
+  duckduckgo, brave, yahoo read them). `engines: ["deep"]` asks every web
+  engine, `["forums"]` reddit and hacker news.
+- nothing is given up quietly: a refused page is retried under other
+  browser profiles, the jina reader, a real browser and the archives
+  (`tried` lists each with its reason); `route` forces one (browser,
+  wayback, jina, archive_today, direct); `fresh=true` skips the cache.
+  `links` lists a page's links or a site's sitemap.
 - engine sets: `engines: ["code"]` finds repositories, `["codesearch"]`
   exact code, `["dev"]` what developers write in the query's language,
   `["packages"]` npm and crates.io, `["science"]` pubmed and arxiv,
@@ -67,6 +89,11 @@ def _described(name):
     """a tool parameter defined once, in models.Query: its default, bounds
     and description."""
     return copy.copy(Query.model_fields[name])
+
+
+def _fetch_field(name):
+    """a fetch parameter defined once, in models.FetchRequest."""
+    return copy.copy(FetchRequest.model_fields[name])
 
 
 async def _answer(tool, work):
@@ -110,14 +137,53 @@ def build(rt):
         engines: list[str] | None = _described("engines"),
         max_results: int | None = _described("max_results"),
         params: dict[str, str | int | float | bool] | None = _described("params"),
+        sites: list[str] | None = _described("sites"),
+        exclude_sites: list[str] | None = _described("exclude_sites"),
+        filetype: str | None = _described("filetype"),
+        time: str | None = _described("time"),
     ) -> str:
-        return await _answer("search", search_mod.search(rt, query, lang, region, engines, max_results, params))
+        return await _answer("search", search_mod.search(rt, query, lang, region, engines, max_results, params,
+                                                          sites, exclude_sites, filetype, time))
 
     @tool()
     async def search_many(queries: list[Query]) -> str:
         """run several searches in parallel, typically the same question in
-        different languages. each entry is a full search call."""
+        different languages, or one question through different engine sets
+        (web, dev, forums, science). each entry is a full search call. to also
+        read the best pages in the same call, use `research`."""
         return await _answer("search_many", search_mod.search_many(rt, queries))
+
+    @tool(meta={"anthropic/maxResultSizeChars": RESEARCH_REPLY_MAX_CHARS})
+    async def research(
+        queries: list[Query],
+        read: int = Field(6, ge=0, le=research_mod.READ_MAX, description="how many result pages to read (round-robin over the searches, so every language gets read); 0 = search only"),
+        focus: str | None = Field(None, description="only the passages of each page that mention these words; \"auto\" uses each page's own query (in its language). saves most of the tokens on long pages"),
+        max_chars: int | None = Field(None, description="characters per page (default: a share of the budget, at most 6000)"),
+        per_site: int = Field(2, ge=1, le=10, description="at most this many pages from one site"),
+        results: int = Field(8, ge=1, le=30, description="results shown per search"),
+    ) -> str:
+        """the one-call research tool: run several searches (languages,
+        engine sets, dorks) AND read the best pages they found, with their
+        text, in a single call. use it for any question that needs sources:
+        it replaces search_many + fetch_many and the turn in between. every
+        result not read is listed in `skipped` with why; every page that
+        failed carries `error` and `tried`."""
+        return await _answer("research", research_mod.research(
+            rt, queries, read, focus, max_chars if max_chars else 6000 if read else None, per_site, results))
+
+    @tool()
+    async def links(
+        url: str,
+        match: str | None = Field(None, description="keep links whose url or text match (a regex, or plain words): e.g. \"\\.pdf$\", \"datasheet\", \"page=\""),
+        same_site: bool = Field(False, description="only links on the page's own site"),
+        max_links: int = Field(100, ge=1, le=300, description="links to return"),
+        sitemap: bool = Field(False, description="list the site's sitemap urls (robots.txt Sitemap lines, /sitemap.xml) instead of the page's links: maps a whole site without reading it"),
+    ) -> str:
+        """the links of a page (absolute urls with their anchor text), or a
+        site's sitemap. to walk a site, find its pdfs and downloads, a
+        listing's next pages, a forum's threads, or every article of a blog.
+        the page is read like fetch reads it (walls, rescues and all)."""
+        return await _answer("links", links_mod.links(rt, url, match, same_site, max_links, sitemap))
 
     @tool()
     async def fetch(
@@ -127,6 +193,9 @@ def build(rt):
         offset: int = 0,
         raw: bool = False,
         focus: str | None = None,
+        rescue: bool = _fetch_field("rescue"),
+        route: str | None = _fetch_field("route"),
+        fresh: bool = _fetch_field("fresh"),
     ) -> str:
         """read a page with a browser fingerprint and return its text (article
         body, tables and code kept, navigation dropped) with title, author,
@@ -145,12 +214,16 @@ def build(rt):
         urls and addresses on this machine or the local network are refused.
         reddit, x, youtube, instagram, tiktok, threads, bluesky, medium and
         stack exchange urls are read through apis, embeds or public frontends;
-        `url` stays the original to cite, `via` names what was read. `error`
-        says why a page could not be read (a bot wall is an error, never the
-        page's text), `notes` what the text is and lacks, `tried` the routes
-        that failed first.
+        `url` stays the original to cite, `via` names what was read. a page
+        that refuses or fails is not given up: other browser profiles, the
+        jina reader, a real headless browser (camoufox) and the archives are
+        tried in turn (`rescue`, on by default); `route` forces one of them.
+        `error` says why a page could not be read (a bot wall is an error,
+        never the page's text), `notes` what the text is and lacks (an
+        archived copy says so and its date), `tried` every route that failed
+        and why.
         """
-        return await _answer("fetch", fetch_mod.fetch(rt, url, lang, max_chars, offset, raw, focus))
+        return await _answer("fetch", fetch_mod.fetch(rt, url, lang, max_chars, offset, raw, focus, rescue, route, fresh))
 
     # the declared limit keeps a reply of several pages inline: claude code
     # saves an undeclared tool's reply to a file past 50,000 characters (see
@@ -170,11 +243,20 @@ def build(rt):
 
     @tool()
     async def engines_status() -> str:
-        """which engines exist, which are resting after a block or rate
-        limit and for how long, and the size of the result cache."""
+        """which engines and engine sets exist, which engines, hosts and
+        frontend instances are resting after a block or rate limit (why, and
+        for how long), whether the browser route is ready, and the size of
+        the result cache."""
         async def status():
+            every = await rt.breakers.all()
+            known = set(engines_mod.MODULES)
+            resting = {k: b for k, b in every.items() if k not in known and b.open}
+            sets = {name: sorted({e for members in by_lang.values() for e in members})
+                    for name, by_lang in rt.config.ENGINE_SETS.items()}
+            ready = ("ready" if browser_mod._installed() else "not downloaded yet (downloads itself on first use)") \
+                if browser_mod.available() else "unavailable (camoufox not installed)"
             return StatusReply(engines=engines_mod.names(rt.config), breakers=await rt.engine_breakers(),
-                               cache=await rt.cache.stats())
+                               cache=await rt.cache.stats(), resting=resting, engine_sets=sets, browser=ready)
         return await _answer("engines_status", status())
 
     return mcp

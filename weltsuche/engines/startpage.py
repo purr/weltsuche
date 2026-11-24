@@ -58,7 +58,19 @@ REGION = {
     ("hi", "in"): "hi_IN", ("bg", "bg"): "bg_BG", ("et", "ee"): "et_EE",
 }
 
-_sc = {"code": "", "at": 0.0}
+#: the hidden fields of the homepage's search form, as last scraped. the form
+#: is copied whole rather than rebuilt from a list: a redesign of 2026-11
+#: changed the flags (abd/abe 1 -> 0, new abp and hsrc) and a post with the
+#: old set was sent to cdn.startpage.com/sp/cdn/error-pages/blocked.html
+_sc = {"code": "", "at": 0.0, "fields": {}}
+
+#: where startpage sends a client it refuses outright (measured 2026-11-24:
+#: a 200 after a redirect, so the status alone says nothing)
+BLOCKED_PAGE = "/error-pages/blocked"
+
+#: the form fields of 2026-11 when the homepage form cannot be read
+FORM_DEFAULTS = {"t": "device", "segment": "startpage.udog", "cat": "web", "abd": "0", "abe": "0", "abp": "0",
+                 "hsrc": "control-hero"}
 
 
 async def _page(http, method, url, lang, **kw):
@@ -73,6 +85,10 @@ async def _page(http, method, url, lang, **kw):
             raise net.Blocked("anubis challenge again right after paying it")
     if str(resp.url).startswith(CAPTCHA):
         raise net.Blocked(f"startpage captcha at {resp.url}")
+    if BLOCKED_PAGE in str(resp.url):
+        # the form was stale or the client distrusted; a new form next time
+        _sc["code"] = ""
+        raise net.Blocked(f"startpage refused the search: sent to {resp.url}")
     net.classify(resp, markers=False)
     return resp
 
@@ -81,22 +97,30 @@ async def _sc_code(http, lang):
     if _sc["code"] and time.time() - _sc["at"] < SC_TTL_S:
         return _sc["code"]
     resp = await _page(http, "GET", HOME, lang)
-    node = HTMLParser(resp.text).css_first('form#search input[name="sc"]')
+    tree = HTMLParser(resp.text)
+    form = tree.css_first("form#search") or tree.css_first('form[action="/sp/search"]')
+    node = (form or tree).css_first('input[name="sc"]')
     if node is None or not node.attributes.get("value"):
         raise ParseError("no sc code in the startpage search form")
+    fields = {}
+    for field in (form.css("input[type=hidden]") if form is not None else []):
+        name = field.attributes.get("name")
+        if name and name != "query":
+            fields[name] = field.attributes.get("value") or ""
     _sc["code"] = node.attributes["value"]
+    _sc["fields"] = fields
     _sc["at"] = time.time()
     return _sc["code"]
 
 
 def _preferences(ui_lang, region_code):
-    prefs = [
-        ("date_time", "world"), ("disable_family_filter", "moderate"), ("disable_open_in_new_window", "0"),
-        ("enable_post_method", "1"), ("enable_proxy_safety_suggest", "1"), ("enable_stay_control", "1"),
-        ("instant_answers", "1"), ("lang_homepage", "s/device/en/"), ("num_of_results", "10"),
-        ("suggestions", "1"), ("wt_unit", "celsius"), ("language", ui_lang), ("language_ui", ui_lang),
-        ("search_results_region", region_code),
-    ]
+    """the `preferences` cookie, with only what weltsuche needs set. the
+    fourteen-key cookie the settings page used to write sent every search to
+    cdn.startpage.com/.../blocked.html from 2026-11 (a 200 that read as markup
+    drift); without `enable_proxy_safety_suggest` and `lang_homepage` it still
+    did. these three keys alone pass (measured 2026-11-24); everything else
+    keeps startpage's defaults."""
+    prefs = [("language", ui_lang), ("language_ui", ui_lang), ("search_results_region", region_code)]
     return "N1N".join(f"{k}EEE{v}" for k, v in prefs)
 
 
@@ -136,14 +160,18 @@ def parse(html):
     return hits
 
 
-async def search(http, query, lang, region, n):
+PARAMS = {"time": ("day", "week", "month", "year")}
+
+
+async def search(http, query, lang, region, n, params=None):
     ui_lang = LANG.get(lang, "english")
     sc = await _sc_code(http, lang)
-    data = {
-        "query": query, "cat": "web", "t": "device", "sc": sc, "with_date": "",
-        "abd": "1", "abe": "1", "qsr": "all", "qadf": "moderate",
-        "language": ui_lang, "lui": ui_lang, "segment": "startpage.udog",
-    }
+    # the form as the homepage serves it, with the query and the language put
+    # in; operators (site:, filetype:, intitle:, "quotes", -word, OR) travel
+    # inside `query` untouched and google reads them
+    data = {**FORM_DEFAULTS, **_sc["fields"], "query": query, "sc": sc, "language": ui_lang, "lui": ui_lang}
+    if (params or {}).get("time"):
+        data["with_date"] = params["time"][0]  # d, w, m, y: startpage's "any time" menu
     resp = await _page(
         http, "POST", URL, lang, data=data, referer=HOME,
         extra_headers={"Origin": HOME.rstrip("/")},

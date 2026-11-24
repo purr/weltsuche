@@ -22,8 +22,10 @@ the answer are listed in `tried`. nothing that failed is cached.
 """
 
 import asyncio
+import contextvars
 import io
 import logging
+import re
 from dataclasses import dataclass
 from typing import Awaitable, Callable
 from urllib.parse import urlsplit
@@ -34,7 +36,7 @@ from pydantic import ValidationError
 from pypdf import PdfReader
 from pypdf.errors import FileNotDecryptedError
 
-from . import anubis, frontends, net, sites
+from . import anubis, browser, frontends, net, sites
 from .engines.common import query_tokens
 from .models import FetchReply, Page
 from .text import decode_html, head_meta, is_html, is_text, tidy, visible_text
@@ -69,6 +71,9 @@ WEAK_WALL_MAX_CHARS = 600
 _WALL_PHRASES = (
     "checking you are not a bot", "verification process may take",
     "verify that you're not a robot", "verify that you are not a robot",
+    # nitter instances behind "gandalf" (2026-11-24: read as the profile page)
+    "is checking your connection", "gandalf_redir", "/.gandalf/check",
+    "ddos protection by", "please wait while we verify", "enable javascript to continue",
 )
 # walls that count only in a short page's visible text, never in its
 # source: an embed's script may carry the phrase for its own fallback.
@@ -228,15 +233,128 @@ def _document(url, final, status, content_type, body, cut, raw, short=False, ret
     return Page(**base, **meta, kind=kind, notes=notes, text=text)
 
 
-async def _load(rt, url, lang, raw, short=False):
-    """one page, loaded directly, paying an anubis toll once if it stands in
-    the way. always a Page; failures are in its `error`."""
+async def _load(rt, url, lang, raw, short=False, rescue=True):
+    """one page, loaded directly; when that fails for a reason another way
+    may get around (a wall, a 403, a javascript page, a dead host), the
+    rescues of FETCH_RESCUE run in turn. always a Page; failures are in its
+    `error`, every rescue that failed in `tried`."""
+    page = await _load_once(rt, url, lang, raw, short)
+    if not rescue or not _RESCUE.get() or not rescuable(page):
+        return page
+    return await _rescue(rt, url, lang, raw, short, page, [f"direct ({rt.config.IMPERSONATE}): {page.error}"])
+
+
+# fetch(rescue=False) turns the rescues off for one call, through every route
+_RESCUE = contextvars.ContextVar("weltsuche_rescue", default=True)
+
+# routes `fetch(route=...)` can force, skipping the site routes and rescues
+ROUTES = ("auto", "direct", "wayback", "archive_today", "jina", "browser")
+
+# errors a rescue can get around. a 404 or 410 also goes to the archives
+# (a page that is gone may live on there), not to other profiles
+_RESCUE_STATUSES = {401, 403, 404, 405, 406, 410, 418, 429, 451, 500, 502, 503, 520, 521, 522, 523, 524, 525, 526, 999}
+
+
+def rescuable(page):
+    if not page.error or page.error.startswith("refused:"):
+        return False
+    if page.status in _RESCUE_STATUSES:
+        return True
+    e = page.error
+    return e.startswith(("blocked", "no readable text", "network error", "resting")) or "javascript" in e
+
+
+def _rescue_routes(rt, url, lang, raw, short, first):
+    """(label, coroutine factory) per rescue of FETCH_RESCUE that applies. a
+    page that is gone (404, 410) is only looked for in the archives; a page
+    built by javascript gets no other profile (the same empty shell would
+    come back), only the reader, the browser and the archives."""
+    out = []
+    host = (urlsplit(url).hostname or "").lower()
+    gone = first.status in (404, 410)
+    js = "javascript" in (first.error or "")
+    for name in getattr(rt.config, "FETCH_RESCUE", ()):
+        if name == "profiles" and not gone and not js:
+            for profile in rt.http.profiles()[1:]:
+                out.append((f"profile {profile}", lambda p=profile: _load_once(rt, url, lang, raw, short, profile=p, spaced=False)))
+        elif name == "wayback" and "archive.org" not in host:
+            target = f"https://web.archive.org/web/2id_/{url}"
+            out.append(("wayback", lambda t=target: _archived(rt, url, t, raw, "web.archive.org")))
+        elif name == "archive_today" and not host.startswith("archive."):
+            target = f"https://archive.ph/newest/{url}"
+            out.append(("archive.today", lambda t=target: _archived(rt, url, t, raw, "archive.ph")))
+        elif name == "jina" and not raw and "jina.ai" not in host and not gone:
+            out.append(("jina reader", lambda: _jina(rt, url)))
+        elif name == "browser" and not gone and browser.available():
+            out.append(("browser", lambda: browser.read(rt, url, lang, raw, _document)))
+    return out
+
+
+async def _rescue(rt, url, lang, raw, short, first, tried):
+    """the rescue routes, one after the other, until one reads the page;
+    every one that failed is listed in `tried` with its reason. a profile
+    retry answers with the page itself, an archive or a reader with a copy
+    whose note says so."""
+    for label, run in _rescue_routes(rt, url, lang, raw, short, first):
+        page = await run()
+        if not page.error and len(page.text.strip()) >= 80:
+            return page.model_copy(update={"tried": [*tried, *page.tried]})
+        tried.append(f"{label}: {page.error or f'only {len(page.text.strip())} characters'}")
+    return first.model_copy(update={"tried": tried})
+
+
+def _snapshot_date(final):
+    m = re.search(r"/web/(\d{4})(\d{2})(\d{2})", final or "")
+    return f"{m[1]}-{m[2]}-{m[3]}" if m else ""
+
+
+async def _archived(rt, url, target, raw, label):
+    page = await _load_once(rt, target, "en", raw, False)
+    if page.error:
+        return page
+    when = _snapshot_date(page.via or target)
+    note = f"read from an archived copy on {label}" + (f" of {when}" if when else "") + "; the live page refused or failed"
+    return page.model_copy(update={"url": url, "via": page.via or target, "notes": [note, *page.notes]})
+
+
+async def _jina(rt, url):
+    """the page as text through r.jina.ai, which loads it in a real browser
+    (javascript run) and returns readable text. spaced as its own host."""
+    try:
+        resp = await rt.http.get("fetch", f"https://r.jina.ai/{url}", lang="en", document=False,
+                                 bucket="fetch:r.jina.ai", gap=3.2, rotate=False,
+                                 extra_headers={"Accept": "text/plain", "X-Return-Format": "text", "X-Timeout": "30"})
+    except (net.Blocked, net.RateLimited, net.Rejected) as e:
+        return Page(url=url, error=f"jina: {e}")
+    except net.Resting as e:
+        return Page(url=url, error=str(e))
+    except RequestException as e:
+        return Page(url=url, error=network_error(e))
+    text = tidy(resp.text or "")
+    if not text.strip():
+        return Page(url=url, error="jina: empty answer")
+    title = ""
+    first = text.split("\n", 1)[0]
+    if first.lower().startswith("title:"):
+        title = first[6:].strip()
+    wall = _wall(text, text)
+    if wall:
+        return Page(url=url, error=f"jina: the page it rendered is a bot wall ({wall!r})")
+    return Page(url=url, via=f"https://r.jina.ai/{url}", status=resp.status_code, content_type="text/plain",
+                kind="text", title=title, text=text,
+                notes=["read through the jina reader (a real browser ran the page's javascript); the live page refused a plain read"])
+
+
+async def _load_once(rt, url, lang, raw, short=False, profile=None, spaced=True):
+    """one page, loaded directly under one browser profile, paying an anubis
+    toll once if it stands in the way. always a Page."""
     http, config = rt.http, rt.config
     bucket = f"fetch:{(urlsplit(url).hostname or '').lower()}"
 
-    async def load(spaced=True):
-        return await http.navigate("fetch", url, lang=lang, bucket=bucket, max_bytes=config.FETCH_MAX_BYTES,
-                                   readable=readable, spaced=spaced)
+    async def load(spaced=spaced):
+        return await http.navigate("fetch", url, lang=lang or guess_lang(url), bucket=bucket,
+                                   max_bytes=config.FETCH_MAX_BYTES, readable=readable, spaced=spaced,
+                                   impersonate=profile)
 
     try:
         resp, body, cut = await load()
@@ -256,9 +374,14 @@ async def _load(rt, url, lang, raw, short=False):
         return Page(url=url, error=str(e))
     except RequestException as e:
         return Page(url=url, error=network_error(e))
-    return await asyncio.to_thread(_document, url, str(resp.url), resp.status_code,
-                                   resp.headers.get("content-type") or "", body, cut, raw, short,
-                                   net.retry_after_s(resp.headers.get("retry-after")))
+    try:
+        # the extraction has no time bound of its own (a pathological page
+        # can take minutes); the thread runs on, the reply does not wait
+        return await asyncio.wait_for(asyncio.to_thread(
+            _document, url, str(resp.url), resp.status_code, resp.headers.get("content-type") or "", body, cut,
+            raw, short, net.retry_after_s(resp.headers.get("retry-after"))), timeout=40)
+    except TimeoutError:
+        return Page(url=url, status=resp.status_code, error="extracting the text took over 40s; fetch with raw=true for the source")
 
 
 def network_error(e):
@@ -304,8 +427,10 @@ async def _api(rt, route, url, lang):
 
 
 async def _through(rt, url, target, lang, raw, note, short=False):
-    """`target` loaded in place of `url`: cited as `url`, read `via` target."""
-    page = await _load(rt, target, lang, raw, short)
+    """`target` loaded in place of `url`: cited as `url`, read `via` target.
+    no rescue here: an archive of a frontend instance is not the page; the
+    rescue runs on the original url once every route failed (_read)."""
+    page = await _load(rt, target, lang, raw, short, rescue=False)
     if page.error:
         return page
     return page.model_copy(update={"url": url, "via": page.via or target, "notes": [note, *page.notes]})
@@ -367,6 +492,10 @@ def _judge_frontend(site, url, raw):
             return "fail", page.error
         if not frontends.relevant(page, tokens):
             return "fail", "an unrelated page (the instance answers every path with the same page)"
+        if not raw and len(page.text.strip()) < 200:
+            # kittygram answered an instagram profile with "@natgeo" alone
+            # (2026-11-24): kept only when no other route does better
+            return "weak", f"thin: {len(page.text.strip())} characters"
         return "ok", ""
     return judge
 
@@ -448,7 +577,31 @@ async def _read(rt, url, lang, raw):
         return weak.model_copy(update={"tried": tried, "partial": True,
                                        "notes": [*weak.notes, "no other route did better", *notes]})
     log.info("fetch: %s: every %s route failed: %s", url, site.name, "; ".join(tried))
-    return Page(url=url, error=f"{site.name}: no route could read it (see tried)", tried=tried, notes=notes)
+    failed = Page(url=url, error=f"{site.name}: no route could read it (see tried)", tried=tried, notes=notes)
+    # the site's own routes are spent: the generic rescues (profiles,
+    # archives, the reader) on the original url
+    if not _RESCUE.get():
+        return failed
+    return await _rescue(rt, url, lang, raw, False, failed, list(tried))
+
+
+async def _forced(rt, url, lang, raw, route):
+    """the page by exactly the route the caller named."""
+    try:
+        net.check_scheme(url)
+    except net.UnsafeUrl as e:
+        return Page(url=url, error=f"refused: {e}")
+    if route == "direct":
+        return await _load_once(rt, url, lang, raw)
+    if route == "wayback":
+        return await _archived(rt, url, f"https://web.archive.org/web/2id_/{url}", raw, "web.archive.org")
+    if route == "archive_today":
+        return await _archived(rt, url, f"https://archive.ph/newest/{url}", raw, "archive.ph")
+    if route == "jina":
+        return await _jina(rt, url)
+    if route == "browser":
+        return await browser.read(rt, url, lang, raw, _document)
+    return Page(url=url, error=f"unknown route {route!r}; one of {', '.join(ROUTES)}")
 
 
 def _passages(text):
@@ -522,24 +675,40 @@ async def _cached(cache, key, ttl):
         return None
 
 
-async def fetch(rt, url, lang=None, max_chars=None, offset=0, raw=False, focus=None):
+async def fetch(rt, url, lang=None, max_chars=None, offset=0, raw=False, focus=None, rescue=True, route=None,
+                fresh=False):
     """one slice of a page's text as a FetchReply, or with `focus` the
-    passages that mention it. never raises: a failure, including a bug in
-    weltsuche, comes back in `error` and in the log."""
+    passages that mention it. `rescue=False` answers with the first failure
+    instead of trying profiles, archives and the reader; `route` forces one
+    way of reading (see ROUTES); `fresh` skips the cache. never raises: a
+    failure, including a bug in weltsuche, comes back in `error` and in the
+    log."""
     config = rt.config
+    url = (url or "").strip()
+    if url and "://" not in url.split("/")[0] and not url.startswith(("http:", "https:")) and "." in url.split("/")[0]:
+        url = "https://" + url  # "example.com/x": what a person types into the address bar
     lang = (lang or guess_lang(url)).strip().lower().replace("_", "-").split("-")[0][:3] or "en"
     max_chars = max(200, int(max_chars or config.FETCH_MAX_CHARS))
     offset = max(0, int(offset or 0))
-    key = f"fetch|v{DOC_VERSION}|{int(raw)}|{lang}|{url}"
+    route = (route or "auto").strip().lower()
+    key = f"fetch|v{DOC_VERSION}|{int(raw)}|{lang}|{route if route != 'auto' else ''}|{url}"
 
-    page = await _cached(rt.cache, key, config.CACHE_TTL_S)
+    page = None if fresh else await _cached(rt.cache, key, config.CACHE_TTL_S)
     from_cache = page is not None
     if page is None:
+        deadline = getattr(config, "FETCH_DEADLINE_S", 120)
+        token = _RESCUE.set(bool(rescue))
         try:
-            page = await _read(rt, url, lang, raw)
+            async with asyncio.timeout(deadline):
+                page = await (_read(rt, url, lang, raw) if route == "auto" else _forced(rt, url, lang, raw, route))
+        except TimeoutError:
+            page = Page(url=url, error=f"timed out: no route answered within {deadline}s (FETCH_DEADLINE_S); "
+                                       f"worth one retry, or route='wayback' / 'jina' / 'browser', or another source")
         except Exception as e:  # the tool reply names the failure; the log keeps the traceback
             log.exception("fetch: %s", url)
             page = Page(url=url, error=f"internal {type(e).__name__}: {e} (a weltsuche bug; the traceback is in weltsuche.log in the data folder)")
+        finally:
+            _RESCUE.reset(token)
         if page.error:
             log.info("fetch: %s: %s", url, page.error)
         elif not page.partial:
@@ -601,14 +770,36 @@ async def fetch_many(rt, requests, concurrency=3):
     # (found in review 2026-10-05)
     share = min(rt.config.FETCH_MAX_CHARS, max(1, FETCH_MANY_BUDGET_CHARS // max(1, len(requests))))
     sem = asyncio.Semaphore(concurrency)
+    deadline = float(getattr(rt.config, "FETCH_MANY_DEADLINE_S", 240))
+
+    def empty(r, error):
+        return FetchReply(url=r.url, error=error, chars_total=0, offset=0, chars_returned=0, truncated=False)
 
     async def one(r):
         async with sem:
             try:
-                return await fetch(rt, r.url, r.lang, r.max_chars or share, r.offset, r.raw, r.focus)
+                return await fetch(rt, r.url, r.lang, r.max_chars or share, r.offset, r.raw, r.focus,
+                                   rescue=getattr(r, "rescue", True), route=getattr(r, "route", None),
+                                   fresh=getattr(r, "fresh", False))
             except Exception as e:  # one url's failure must not lose the others' pages; logged with its traceback
                 log.exception("fetch_many: %s", r.url)
-                return FetchReply(url=r.url, error=f"internal {type(e).__name__}: {e} (a weltsuche bug; the traceback is in weltsuche.log in the data folder)",
-                                  chars_total=0, offset=0, chars_returned=0, truncated=False)
+                return empty(r, f"internal {type(e).__name__}: {e} (a weltsuche bug; the traceback is in weltsuche.log in the data folder)")
 
-    return await asyncio.gather(*(one(r) for r in requests))
+    # the whole call has a time bound: pages still loading when it runs out
+    # come back as such, with every finished page, instead of the call
+    # waiting for its slowest page
+    tasks = [asyncio.create_task(one(r)) for r in requests]
+    done, pending = await asyncio.wait(tasks, timeout=deadline) if tasks else (set(), set())
+    for t in pending:
+        t.cancel()
+    if pending:
+        await asyncio.gather(*pending, return_exceptions=True)
+    out = []
+    for r, t in zip(requests, tasks):
+        if t in done and not t.cancelled() and t.exception() is None:
+            out.append(t.result())
+        else:
+            out.append(empty(r, f"not finished within the call's {deadline:.0f}s (FETCH_MANY_DEADLINE_S): "
+                                f"still loading when the others were done; fetch it again on its own, "
+                                f"or with route='jina' / 'wayback'"))
+    return out

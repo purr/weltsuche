@@ -11,6 +11,7 @@ import re
 
 from selectolax.parser import HTMLParser
 
+from .. import net
 from .common import ParseError, amount, settle, text
 
 NAME = "ebay"
@@ -35,6 +36,15 @@ _NO_RESULTS = ("no exact matches found", "keine exakten treffer")
 
 def site(region):
     return f"https://www.{SITES.get(region, 'ebay.com')}/"
+
+
+# when akamai refuses this client, engines.run finds listings through web
+# engines instead: site:<the country's ebay>, item pages only
+FALLBACK_KEEP = ("/itm/",)
+
+
+def fallback_domain(region):
+    return SITES.get(region, "ebay.com")
 
 
 def query_params(query, params):
@@ -74,4 +84,11 @@ async def search(http, query, lang, region, n, params=None):
     base = site(region)
     resp = await http.get(NAME, base + "sch/i.html", lang=lang, referer=base, params=query_params(query, params or {}),
                           check=False)
+    if resp.status_code == 403 and "akamai" in (resp.headers.get("server") or "").lower():
+        # 2026-11-24: akamai answered 403 to every ebay host (de, com, co.uk,
+        # at, ch, com.au, m.ebay.de), the front page and rss output included,
+        # and to every client, curl and powershell as well: the ip is refused,
+        # not the fingerprint, and no other profile helps
+        raise net.Blocked(f"ebay: akamai refuses this ip (http 403 from {resp.url}); "
+                          f"no ebay host or profile answers it, use site:{base[12:-1]} on a web engine for listings")
     return settle(resp, lambda html: parse(html, base), query)[:n]

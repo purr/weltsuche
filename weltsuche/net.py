@@ -6,9 +6,12 @@ matches the language being searched, and a referer that says the request came
 from the engine's own page. requests to one bucket (an engine, or one host for
 page fetches) are spaced and jittered.
 
-what this deliberately does not do: rotate fingerprints or proxies, retry into
-a block, or solve captchas. a 429 or a challenge page is a signal to stop for a
-while, and the breaker in `state.py` does exactly that.
+a block is not the end: a challenge page or 403 is retried at once under the
+other browser profiles (IMPERSONATE_FALLBACKS: safari, firefox, chrome on
+android ...), each with its own cookie jar, and only when every profile was
+refused does the breaker in `state.py` rest the engine. fetch goes further
+(archives, readers; see fetch.py). a 429 still means a pause: hammering a rate
+limit only lengthens it.
 """
 
 import asyncio
@@ -402,12 +405,32 @@ class Http:
                 raise Resting(f"resting {left}s: {reason}")
             yield
 
+    def profiles(self):
+        """browser profiles to try in order: the configured one first, then
+        IMPERSONATE_FALLBACKS. a site that walls one fingerprint off often
+        lets another through (amazon, ebay, zhihu, cloudflare sites)."""
+        out = [self.config.IMPERSONATE]
+        for p in getattr(self.config, "IMPERSONATE_FALLBACKS", ()):
+            if p not in out:
+                out.append(p)
+        return out
+
+    def session_name(self, name, impersonate=None):
+        """the session and cookie-jar name for `name` under a browser profile:
+        another profile is its own session (`name@profile`), since cookies a
+        site set for one fingerprint look odd under another."""
+        if not impersonate or impersonate == self.config.IMPERSONATE or "@" in name:
+            return name
+        return f"{name}@{impersonate}"
+
     def session(self, name):
-        """the session `name`, made on first use. its cookies come from the
-        cookie file before every request (_sync_cookies)."""
+        """the session `name` (see session_name), made on first use. its
+        cookies come from the cookie file before every request
+        (_sync_cookies)."""
+        profile = name.split("@", 1)[1] if "@" in name else self.config.IMPERSONATE
         if name not in self._sessions:
             self._sessions[name] = AsyncSession(
-                impersonate=self.config.IMPERSONATE,
+                impersonate=profile,
                 timeout=self.config.TIMEOUT_S,
                 allow_redirects=True,
                 max_redirects=MAX_REDIRECTS,
@@ -544,7 +567,30 @@ class Http:
 
     async def request(self, name, method, url, *, lang, referer=None, params=None, data=None, json_body=None,
                       document=True, cookies=None, check=True, allow_redirects=True, extra_headers=None,
-                      spaced=True, query="", bucket=None, gap=None):
+                      spaced=True, query="", bucket=None, gap=None, impersonate=None, rotate=True):
+        """one request; on a block (challenge page, captcha, 403) the same
+        request again under each other browser profile (IMPERSONATE_FALLBACKS),
+        right away, before anything is reported as blocked. `impersonate`
+        forces one profile and turns rotation off. the Blocked raised when
+        every profile failed names each try."""
+        profiles = [impersonate] if impersonate else (self.profiles() if rotate and check else [self.config.IMPERSONATE])
+        failures = []
+        for i, profile in enumerate(profiles):
+            try:
+                return await self._request_once(
+                    self.session_name(name, profile), method, url, lang=lang, referer=referer, params=params,
+                    data=data, json_body=json_body, document=document, cookies=cookies, check=check,
+                    allow_redirects=allow_redirects, extra_headers=extra_headers, spaced=spaced and i == 0,
+                    query=query, bucket=bucket or name, gap=gap)
+            except Blocked as e:
+                failures.append(f"{profile}: {e}")
+                if i + 1 < len(profiles):
+                    log.info("net: %s blocked as %s, trying %s", name, profile, profiles[i + 1])
+        raise Blocked("; ".join(failures) if len(failures) > 1 else failures[0].split(": ", 1)[1])
+
+    async def _request_once(self, name, method, url, *, lang, referer=None, params=None, data=None, json_body=None,
+                            document=True, cookies=None, check=True, allow_redirects=True, extra_headers=None,
+                            spaced=True, query="", bucket=None, gap=None):
         """one spaced, jittered request through the session `name`.
 
         `name` picks the session and cookie jar (an engine, or "fetch");
@@ -579,7 +625,7 @@ class Http:
     async def post(self, name, url, **kw):
         return await self.request(name, "POST", url, **kw)
 
-    async def navigate(self, name, url, *, lang, bucket, max_bytes, readable, spaced=True):
+    async def navigate(self, name, url, *, lang, bucket, max_bytes, readable, spaced=True, impersonate=None):
         """load an arbitrary page for `fetch`, the way a browser does.
 
         redirects are followed here rather than by curl, so every hop is
@@ -596,6 +642,7 @@ class Http:
         do not wait for each other. returns (response, body, cut), `cut`
         saying why the body is incomplete ("" when whole).
         """
+        name = self.session_name(name, impersonate)
         async with (self._slot(bucket) if spaced else nullcontext()):
             s, before = await self._sync_cookies(name)
             started = time.monotonic()

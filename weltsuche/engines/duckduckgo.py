@@ -58,6 +58,12 @@ def parse(html):
     return hits
 
 
-async def search(http, query, lang, region, n):
-    resp = await http.get(NAME, URL, lang=lang, referer=HOME, params={"q": query, "kl": region_code(lang, region)}, check=False)
+PARAMS = {"time": ("day", "week", "month", "year")}
+
+
+async def search(http, query, lang, region, n, params=None):
+    q = {"q": query, "kl": region_code(lang, region)}
+    if (params or {}).get("time"):
+        q["df"] = params["time"][0]  # d, w, m, y
+    resp = await http.get(NAME, URL, lang=lang, referer=HOME, params=q, check=False)
     return settle(resp, parse, query)[:n]

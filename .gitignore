@@ -12,8 +12,11 @@ __pycache__/
 # never committed, even by accident
 .env
 
-# the parser test suite: saved result pages, kept locally, not published
-tests/
+# saved result pages and live captures: kept locally, not published (they are
+# captures of real sessions). the tests themselves are committed: the last
+# suite lived only on one machine and was lost with it (2026-11)
+tests/fixtures/
+tests/live/
 
 # editors and os
 .idea/

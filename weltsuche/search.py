@@ -90,7 +90,55 @@ def merge(per_engine, max_results, weights=None):
     return [merged[k] for k in order[:max_results]]
 
 
-async def search(rt, query, lang=None, region=None, engines_arg=None, max_results=None, params=None):
+# engines whose query language takes google-style operators (site:,
+# -site:, filetype:, quotes, OR); the others get the bare query and their
+# results are filtered here instead
+DORK_ENGINES = {"startpage", "duckduckgo", "brave", "bing", "yahoo", "yandex", "so360", "marginalia", "naver",
+                "seznam", "daum", "baidu"}
+TIMES = ("day", "week", "month", "year")
+
+
+def _domain(d):
+    d = (d or "").strip().lower()
+    d = d.split("://", 1)[-1].split("/", 1)[0]
+    return d[4:] if d.startswith("www.") else d
+
+
+def _on(url, domains):
+    host = (urlsplit(url).hostname or "").lower()
+    return any(host == d or host.endswith("." + d) for d in domains)
+
+
+def dorked(query, sites, exclude, filetype):
+    """the query with the operators for `sites`, `exclude` and `filetype`
+    added, as google, bing and duckduckgo read them."""
+    q = query
+    if sites:
+        q += " " + (f"site:{sites[0]}" if len(sites) == 1 else "(" + " OR ".join(f"site:{s}" for s in sites) + ")")
+    for s in exclude:
+        q += f" -site:{s}"
+    if filetype:
+        q += f" filetype:{filetype}"
+    return q
+
+
+def _filtered(hits, sites, exclude, filetype):
+    out = []
+    for h in hits:
+        if sites and not _on(h.url, sites):
+            continue
+        if exclude and _on(h.url, exclude):
+            continue
+        if filetype:
+            path = urlsplit(h.url).path.lower()
+            if not (path.endswith("." + filetype) or f".{filetype}?" in h.url.lower()):
+                continue
+        out.append(h)
+    return out
+
+
+async def search(rt, query, lang=None, region=None, engines_arg=None, max_results=None, params=None,
+                 sites=None, exclude_sites=None, filetype=None, time=None):
     config = rt.config
     lang, region = parse_lang(config, lang, region)
     if not query.strip():
@@ -102,13 +150,37 @@ async def search(rt, query, lang=None, region=None, engines_arg=None, max_result
     n_each = max(1, int(config.PER_ENGINE_RESULTS))
     max_results = max(1, int(max_results or config.MAX_RESULTS))
     weights = {name: getattr(mod, "WEIGHT", 1.0) for name, mod in engines.MODULES.items()}
+    sites = [d for d in map(_domain, sites or []) if d]
+    exclude = [d for d in map(_domain, exclude_sites or []) if d]
+    filetype = (filetype or "").strip().lower().lstrip(".") or None
+    notes = []
+    params = dict(params or {})
+    if time:
+        t = str(time).strip().lower()
+        if t in TIMES:
+            params["time"] = t
+        else:
+            notes.append(f"time={time!r} ignored: one of {', '.join(TIMES)}")
+    dork = dorked(query, sites, exclude, filetype)
+
+    def engine_params(name):
+        # the freshness filter is only sent to the engines that take it: for
+        # the others it would be listed as "not used" on every status line
+        allowed = getattr(engines.MODULES.get(name), "PARAMS", None) or {}
+        return {k: v for k, v in params.items() if k != "time" or "time" in allowed} or None
 
     results = await asyncio.gather(*(
-        engines.run(name, rt.http, rt.breakers, rt.cache, config, query, lang, region, n_each, params)
+        engines.run(name, rt.http, rt.breakers, rt.cache, config, dork if name in DORK_ENGINES else query,
+                    lang, region, n_each, engine_params(name))
         for name in names
     ))
-    per_engine = [(status.engine, hits) for hits, status in results]
+    per_engine = [(status.engine, _filtered(hits, sites, exclude, filetype) if (sites or exclude or filetype) else hits)
+                  for hits, status in results]
     statuses = [status for _, status in results]
+    if params.get("time"):
+        undated = [n for n in names if "time" not in (getattr(engines.MODULES.get(n), "PARAMS", None) or {})]
+        if undated:
+            notes.append(f"time={params['time']} not applied by {', '.join(undated)} (no date filter there)")
     merged = merge(per_engine, max_results, weights)
 
     answered = [s.engine for s in statuses if s.ok and s.count]
@@ -119,7 +191,9 @@ async def search(rt, query, lang=None, region=None, engines_arg=None, max_result
         query=query, lang=lang, region=region, results=merged, engines=statuses,
         summary=f"{len(merged)} results from {', '.join(answered) or 'no engine'}"
                 + (f"; nothing found by {', '.join(empty)}" if empty else "")
-                + (f"; no answer from {', '.join(failed)} (see engines)" if failed else ""),
+                + (f"; no answer from {', '.join(failed)} (see engines)" if failed else "")
+                + (f"; searched as {dork!r} on the web engines" if dork != query else "")
+                + "".join(f"; {n}" for n in notes),
     )
 
 
@@ -131,7 +205,8 @@ async def search_many(rt, queries, concurrency=3):
     async def one(q):
         async with sem:
             try:
-                return await search(rt, q.query, q.lang, q.region, q.engines, q.max_results, q.params)
+                return await search(rt, q.query, q.lang, q.region, q.engines, q.max_results, q.params,
+                                    q.sites, q.exclude_sites, q.filetype, q.time)
             except Exception as e:  # one query's failure must not lose the others' answers; logged with its traceback
                 log.exception("search_many: %r", q.query)
                 return SearchReply(query=q.query, lang=q.lang or "", region=q.region or "", results=[], engines=[],

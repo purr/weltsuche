@@ -28,6 +28,13 @@ ROOM_TYPES = {"entire": "Entire home/apt", "private": "Private room", "shared": 
 PARAMS = {"checkin": date, "checkout": date, "adults": int, "children": int, "price_min": float, "price_max": float,
           "room_type": tuple(ROOM_TYPES)}
 
+# when airbnb refuses this client, rooms through web engines instead
+FALLBACK_KEEP = ("/rooms/",)
+
+
+def fallback_domain(region):
+    return "airbnb.com"
+
 
 def query_params(params):
     out = {k: params[k] for k in ("checkin", "checkout", "adults", "children") if k in params}

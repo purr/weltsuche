@@ -9,6 +9,7 @@ its mind. duckduckgo serves the same index without the games.
 """
 
 import base64
+import time as _time
 from urllib.parse import parse_qs, urlparse
 
 from selectolax.parser import HTMLParser
@@ -56,11 +57,25 @@ def parse(html):
     return hits
 
 
-async def search(http, query, lang, region, n):
+PARAMS = {"time": ("day", "week", "month", "year")}
+
+
+def _time_filter(time):
+    """bing's freshness filter: ez1 day, ez2 week, ez3 month, and a range of
+    days since the epoch for a year."""
+    if time == "year":
+        today = int(_time.time() // 86400)
+        return f'ex1:"ez5_{today - 365}_{today}"'
+    return f'ex1:"ez{ {"day": 1, "week": 2, "month": 3}[time] }"'
+
+
+async def search(http, query, lang, region, n, params=None):
     cc = region.upper()
-    params = {"q": query, "setlang": lang, "count": n, "first": 1, "FORM": "QBLH"}
+    q = {"q": query, "setlang": lang, "count": n, "first": 1, "FORM": "QBLH"}
     if cc:
         # without a country, bing picks the market from the language alone
-        params.update(cc=cc, mkt=f"{lang}-{cc}")
-    resp = await http.get(NAME, URL, lang=lang, referer=HOME, params=params, check=False)
+        q.update(cc=cc, mkt=f"{lang}-{cc}")
+    if (params or {}).get("time"):
+        q["filters"] = _time_filter(params["time"])
+    resp = await http.get(NAME, URL, lang=lang, referer=HOME, params=q, check=False)
     return settle(resp, parse, query)[:n]

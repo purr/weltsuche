@@ -30,19 +30,21 @@ from pydantic import ValidationError
 
 from .. import net
 from ..models import EngineStatus, Hit
-from . import (airbnb, amazon, arxiv, baidu, bing, brave, codeberg, crates, csdn, duckduckgo, ebay, github,
-               github_code, gitlab, grepapp, hackernews, habr, juejin, kleinanzeigen, naver, naver_blog, npm, pubmed,
-               qiita, stackexchange, startpage, v2ex, velog, wikipedia, yandex, zenn)
+from . import (airbnb, amazon, arxiv, baidu, bing, brave, codeberg, crates, crossref, csdn, daum, duckduckgo, ebay,
+               github, github_code, gitlab, grepapp, hackernews, habr, juejin, kleinanzeigen, marginalia, naver,
+               naver_blog, npm, openalex, pubmed, qiita, semanticscholar, seznam, so360, stackexchange, startpage, v2ex,
+               velog, wikipedia, yahoo, yandex, zenn)
 from .common import NeedsLogin, ParseError, QueryError, check_params, clean_hits, looks_relevant
 
 log = logging.getLogger("weltsuche.engines")
 
 # every engine module by its NAME
 MODULES = {m.NAME: m for m in (
-    duckduckgo, bing, brave, startpage, baidu, yandex, naver, naver_blog, wikipedia,
+    duckduckgo, bing, brave, startpage, yahoo, marginalia, baidu, so360, yandex, naver, naver_blog, daum, seznam,
+    wikipedia,
     github, github_code, grepapp, codeberg, gitlab, npm, crates,
     hackernews, stackexchange, qiita, zenn, juejin, csdn, v2ex, habr, velog,
-    pubmed, arxiv,
+    pubmed, arxiv, openalex, crossref, semanticscholar,
     amazon, ebay, kleinanzeigen, airbnb,
 )}
 
@@ -61,6 +63,46 @@ async def _site_search(carrier, domain, http, query, lang, region, n):
     """`query` on one site through the carrier's index; hits off the site dropped."""
     hits = await carrier.search(http, f"site:{domain} {query}", lang, region, n)
     return [h for h in hits if _on_site(h.get("url") or "", domain)]
+
+
+# carriers for the fallback of an engine whose own site refuses this client:
+# the same query, `site:` the engine's domain, through web engines that index
+# it. tried in this order, the first one with hits wins
+FALLBACK_CARRIERS = ("duckduckgo", "bing", "brave", "startpage", "yahoo")
+
+
+async def _fallback(mod, http, breakers, config, query, lang, region, n):
+    """(hits, how, tried) through FALLBACK_CARRIERS for an engine module with
+    `fallback_domain(region)`, keeping only urls with one of its
+    FALLBACK_KEEP path parts (amazon: /dp/); (None, "", tried) when no
+    carrier had any."""
+    domain_of = getattr(mod, "fallback_domain", None)
+    if mod is None or domain_of is None:
+        return None, "", []
+    domain = domain_of(region)
+    keep = getattr(mod, "FALLBACK_KEEP", ())
+    tried = []
+    for carrier in FALLBACK_CARRIERS:
+        if carrier not in MODULES:
+            continue
+        is_open, reason, left = await breakers.status(carrier)
+        if is_open:
+            tried.append(f"{carrier} resting {left}s")
+            continue
+        try:
+            raw = await _site_search(MODULES[carrier], domain, http, query, lang, region, max(n * 2, 10))
+        except net.Blocked as e:
+            await breakers.open(carrier, config.BREAKER_BLOCK_S, str(e))
+            tried.append(f"{carrier}: blocked")
+            continue
+        except Exception as e:  # noqa: BLE001 - a fallback carrier's failure only ends its own try
+            tried.append(f"{carrier}: {net.describe(e)}")
+            continue
+        raw = [h for h in raw if not keep or any(k in (h.get("url") or "") for k in keep)]
+        if raw:
+            return clean_hits(raw, n), f"{carrier} with site:{domain}", tried
+        tried.append(f"{carrier}: no {domain} hits")
+    return None, "", tried
 
 
 async def _cached(cache, key, ttl):
@@ -110,9 +152,19 @@ async def run(name, http, breakers, cache, config, query, lang, region, n, param
     def failed(note):
         return [], EngineStatus(engine=name, ok=False, count=0, note=note + via)
 
+    async def rescued(note):
+        """the engine did not answer: its site through web engines instead,
+        when it has a fallback; otherwise the failure as it is."""
+        hits, how, tried = await _fallback(mods.get(name), http, breakers, config, query, lang, region, n)
+        if hits:
+            return hits, EngineStatus(engine=name, ok=True, count=len(hits),
+                                      note=f"own search unavailable ({note[:160]}); these are {how} results: titles "
+                                           f"and snippets only, no live prices or filters; fetch a hit for its page")
+        return failed(note + (f"; fallback: {', '.join(tried)}" if tried else ""))
+
     is_open, reason, left = await breakers.status(breaker)
     if is_open:
-        return failed(f"resting {left}s: {reason}")
+        return await rescued(f"resting {left}s: {reason}")
 
     started = time.monotonic()
     try:
@@ -128,7 +180,7 @@ async def run(name, http, breakers, cache, config, query, lang, region, n, param
         return failed(f"{what}, resting {seconds}s, retry after that: {e}")
     except net.Blocked as e:
         await breakers.open(breaker, config.BREAKER_BLOCK_S, str(e))
-        return failed(f"blocked, resting {config.BREAKER_BLOCK_S}s: {e}")
+        return await rescued(f"blocked under every browser profile, resting {config.BREAKER_BLOCK_S}s: {e}")
     except TooManyRedirects as e:
         # an engine that sends a client round in circles is not answering it;
         # asking again at once only repeats the circle (startpage did, after

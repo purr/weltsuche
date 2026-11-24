@@ -1,6 +1,6 @@
 [project]
 name = "weltsuche"
-version = "0.2.0"
+version = "0.3.0"
 description = "multilingual web search and page reading for claude code, as an mcp server"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -21,6 +21,9 @@ dependencies = [
     "charset_normalizer>=3.4,<4",
     # reply and state models (weltsuche/models.py), v2 api
     "pydantic>=2.7,<3",
+    # a hardened firefox for the pages nothing lighter reads (the "browser"
+    # rescue and route); its browser build downloads itself on first use
+    "camoufox>=0.4,<1",
 ]
 
 [tool.uv]
@@ -33,3 +36,14 @@ package = false
 # imports the way `uv run` does
 venvPath = "."
 venv = ".venv"
+
+[dependency-groups]
+# the plugin runs with --no-dev; `uv run pytest` in a checkout brings these
+dev = [
+    "pytest>=8,<10",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+addopts = "-p no:cacheprovider"

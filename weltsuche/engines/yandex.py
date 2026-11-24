@@ -1,5 +1,15 @@
-"""yandex. captchas automated clients readily; when it does, the breaker parks
-it for an hour and the other engines carry the query."""
+"""yandex, through its mobile results page (`/search/touch/`) as safari on an
+iphone.
+
+the desktop page (`/search/`) answered every desktop fingerprint, chrome,
+firefox, safari and edge, on yandex.ru, yandex.com and ya.ru, with its
+captcha on the first request, from a residential ip that no other engine
+refused (2026-11-24). the touch page, asked for by an iphone safari
+fingerprint, answered the same queries from the same ip with results; a
+desktop fingerprint asking for the touch page got the captcha too, so it is
+the pair that counts. its results are `div.serp-item` cards, the desktop's
+were `li.serp-item`; the parser takes both. yandex.com.tr captchaed the
+touch page as well, so turkish goes through yandex.com."""
 
 from urllib.parse import parse_qs, urlsplit
 
@@ -9,6 +19,11 @@ from .common import ParseError, settle, text
 
 NAME = "yandex"
 HOME = "https://yandex.com/"
+# the curl_cffi fingerprint yandex's touch page lets through (see above)
+IMPERSONATE = "safari_ios"
+# yandex burns a client that asks often (about 20 requests in a few minutes
+# turned the touch page into a captcha too, 2026-11-24): spaced wide
+GAP_S = 20.0
 
 # yandex's own widgets (the alice ai answer, its services) share the organic
 # markup; they are not web results
@@ -28,7 +43,7 @@ def unwrap(url):
 def parse(html):
     tree = HTMLParser(html)
     hits = []
-    for node in tree.css("li.serp-item"):
+    for node in tree.css("li.serp-item, div.serp-item"):
         a = node.css_first("a.OrganicTitle-Link") or node.css_first("h2 a") or node.css_first("a[href^='http']")
         if a is None:
             continue
@@ -48,11 +63,12 @@ def parse(html):
         if "ничего не нашлось" in low or "nothing found" in low:
             return []
         if len(html) > 20000:
-            raise ParseError("no li.serp-item on a full page")
+            raise ParseError("no .serp-item on a full page")
     return hits
 
 
 async def search(http, query, lang, region, n):
     host = "https://yandex.ru" if lang in ("ru", "uk", "be", "kk") else "https://yandex.com"
-    resp = await http.get(NAME, f"{host}/search/", lang=lang, referer=host + "/", params={"text": query, "lang": lang}, check=False)
+    resp = await http.get(NAME, f"{host}/search/touch/", lang=lang, referer=host + "/", impersonate=IMPERSONATE,
+                          gap=GAP_S, params={"text": query, "lang": lang}, check=False)
     return settle(resp, parse, query)[:n]

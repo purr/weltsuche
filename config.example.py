@@ -24,13 +24,27 @@ are.
 #               asked (the cookie lives minutes); honours language and region
 #   duckduckgo  bing index, html.duckduckgo.com, honours a region code
 #   brave       own index, honours a country
+#   yahoo       bing index ranked yahoo's way, regional sites per country;
+#               answers only a safari fingerprint
+#   marginalia  own index of the small, text-heavy web (blogs, personal
+#               sites, forums, old pages): obscure topics. NOT a default: it
+#               rests often while bots crowd it; in the "deep" set
 #   baidu       china
+#   so360       360 search (so.com), china's second index
 #   yandex      russia; captchas sometimes, the breaker handles it
 #   naver       korea's own search engine (web results)
 #   naver_blog  naver's blog results: korean reviews and experience reports
+#   daum        korea's second engine: tistory blogs, cafes, dcinside threads
+#   seznam      czech index: czech and slovak pages
 #   wikipedia   the language edition's search api, structured and reliable
 #   bing        bing index directly. NOT a default: serves decoy results to
 #               clients it distrusts; the decoy check drops them
+# checked and left out (2026-11-24): google direct (javascript-only results
+# page; startpage carries google's index), mojeek, ecosia, qwant, presearch
+# (javascript challenges or captchas for every plain client), sogou (captcha),
+# mullvad leta (gone), metager (key needed), yep (api moved), coc coc (only
+# obfuscated redirect links), searxng public instances (their limiter
+# refuses clients like this one; format=json is off on nearly all)
 # code and developer engines (json apis, none is a default; reach them by
 # name or through ENGINE_SETS below):
 #   github       repositories; takes github qualifiers (topic:, language:,
@@ -51,6 +65,11 @@ are.
 #   velog        korean developer blogs
 #   pubmed       biomedical and life-science papers (english titles)
 #   arxiv        preprints: physics, mathematics, computer science
+#   openalex     250 million scholarly works of every field and language,
+#                citation counts, open-access links
+#   crossref     every doi a publisher registered: articles, chapters, reports
+#   semanticscholar  ai2's paper index; the keyless api shares one rate pool
+#                and often answers 429, so it is in no set: ask by name
 # shop and stay engines (none a default; they take `params`: prices, sort,
 # condition, sold, place, dates, guests; the search tool lists them):
 #   amazon       the store of the region (de: amazon.de, gb: amazon.co.uk)
@@ -59,10 +78,12 @@ are.
 #   airbnb       stays; the query is the place
 # plus the site engines of SITE_ENGINES.
 ENGINES_BY_LANG = {
-    "*": ["startpage", "duckduckgo", "brave", "wikipedia"],
-    "zh": ["baidu", "startpage", "duckduckgo", "wikipedia"],
-    "ru": ["yandex", "startpage", "duckduckgo", "wikipedia"],
-    "ko": ["naver", "naver_blog", "startpage", "wikipedia"],
+    "*": ["startpage", "duckduckgo", "brave", "yahoo", "wikipedia"],
+    "zh": ["baidu", "so360", "startpage", "duckduckgo", "wikipedia"],
+    "ru": ["yandex", "startpage", "duckduckgo", "yahoo", "wikipedia"],
+    "ko": ["naver", "naver_blog", "daum", "startpage", "wikipedia"],
+    "cs": ["seznam", "startpage", "duckduckgo", "yahoo", "wikipedia"],
+    "sk": ["seznam", "startpage", "duckduckgo", "yahoo", "wikipedia"],
 }
 
 # default region (iso 3166-1 alpha-2, lowercase) per language, for engines that
@@ -101,8 +122,22 @@ ENGINE_SETS = {
     },
     # libraries in the package registries
     "packages": {"*": ["npm", "crates"]},
-    # papers: medicine and biology, physics, mathematics, computer science
-    "science": {"*": ["pubmed", "arxiv"]},
+    # papers: medicine and biology, physics, mathematics, computer science,
+    # and every other field through openalex and crossref
+    "science": {"*": ["pubmed", "arxiv", "openalex", "crossref"]},
+    # every web engine that serves the language, for questions where the
+    # defaults found too little: obscure, poorly indexed or niche topics.
+    # slower, and the ones that rest often (marginalia, bing) are in it
+    "deep": {
+        "*": ["startpage", "duckduckgo", "brave", "yahoo", "bing", "marginalia", "wikipedia"],
+        "zh": ["baidu", "so360", "startpage", "duckduckgo", "yahoo", "bing", "wikipedia"],
+        "ru": ["yandex", "startpage", "duckduckgo", "brave", "yahoo", "bing", "wikipedia"],
+        "ko": ["naver", "naver_blog", "daum", "startpage", "duckduckgo", "yahoo", "wikipedia"],
+        "cs": ["seznam", "startpage", "duckduckgo", "brave", "yahoo", "bing", "wikipedia"],
+        "sk": ["seznam", "startpage", "duckduckgo", "brave", "yahoo", "bing", "wikipedia"],
+    },
+    # what people say: reddit threads and hacker news discussions
+    "forums": {"*": ["reddit", "hackernews"]},
     # products and second-hand offers; the region picks the store
     "shopping": {"*": ["amazon", "ebay"], "de": ["amazon", "ebay", "kleinanzeigen"]},
 }
@@ -116,6 +151,10 @@ ENGINE_SETS = {
 SITE_ENGINES = {
     "gitee": ("startpage", "gitee.com"),      # china's largest code host
     "gitcode": ("startpage", "gitcode.com"),  # csdn's code host, many mirrors
+    # reddit's own search is behind a javascript bot check, and every redlib
+    # instance now sits behind anubis or gandalf (2026-11-24); duckduckgo's
+    # index of reddit carries the search, fetch reads the threads
+    "reddit": ("duckduckgo", "reddit.com"),
 }
 
 # the github login the github engines use. "gh" borrows the github cli's
@@ -148,7 +187,8 @@ ENGINE_GAP_S = 5.0
 JITTER_S = (0.4, 1.6)
 
 # how long an engine stays off after a 429 / rate-limit signal, and after a
-# captcha or challenge page. a block is respected, never retried into.
+# captcha or challenge page that every browser profile ran into
+# (IMPERSONATE_FALLBACKS); the other engines carry the query meanwhile.
 BREAKER_RATE_LIMIT_S = 600
 BREAKER_BLOCK_S = 3600
 # how long an engine stays off after a network error (timeout, dns, reset):
@@ -166,6 +206,12 @@ TIMEOUT_S = 25
 # other values: "chrome124", "safari", "firefox", "edge".
 IMPERSONATE = "chrome"
 
+# when a site or engine answers IMPERSONATE with a challenge page, captcha or
+# 403, the same request goes out again at once under each of these profiles
+# (each with its own cookie jar) before anything counts as blocked. a site
+# that walls one fingerprint off often lets another through.
+IMPERSONATE_FALLBACKS = ["safari", "firefox", "chrome_android", "safari_ios", "edge"]
+
 
 # ===========================================================================
 # fetch
@@ -179,6 +225,32 @@ FETCH_MAX_CHARS = 12000
 # a pdf past it is refused, since a cut pdf cannot be parsed. datasheets and
 # papers run to 20 or 30 mb.
 FETCH_MAX_BYTES = 32_000_000
+
+# a page that cannot be read directly (bot wall, 403, 401, 451, 999,
+# javascript-only page, dead site, every site route failed) is not given up:
+# these rescues run in order, each failure listed in `tried`.
+#   "profiles"  the page again under IMPERSONATE_FALLBACKS
+#   "wayback"   the newest web.archive.org snapshot, original markup
+#   "jina"      r.jina.ai, a public reader that renders javascript and returns
+#               text; it sees the url you read (nothing else). remove it to
+#               keep every read between you and the site or the archive.
+#   "browser"   a real headless browser (camoufox, a hardened firefox): runs
+#               the page's javascript with a human fingerprint, from this
+#               machine. slowest (first start about 10 s), most thorough.
+#   "archive_today"  archive.ph's newest snapshot (often captcha-walled itself)
+FETCH_RESCUE = ["profiles", "jina", "browser", "wayback", "archive_today"]
+
+# seconds a page gets in the browser after it loaded, for its scripts
+BROWSER_WAIT_S = 4
+
+# hard upper bound for one fetch, every route and rescue included, seconds.
+# a fetch past it answers with what was tried and why it stopped, instead of
+# hanging the tool call.
+FETCH_DEADLINE_S = 120
+
+# hard upper bound for one fetch_many or research call, seconds: pages still
+# loading then come back as "not finished", with every finished page
+FETCH_MANY_DEADLINE_S = 240
 
 
 # ===========================================================================

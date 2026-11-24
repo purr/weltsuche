@@ -17,6 +17,10 @@ class Query(BaseModel):
     engines: list[str] | None = Field(None, description="engine names or engine set names (the search tool lists both) to use instead of the default engines for the language")
     max_results: int | None = Field(None, ge=1, le=30, description="merged results to return; the server's MAX_RESULTS when omitted")
     params: dict[str, str | int | float | bool] | None = Field(None, description="filters for the engines that take them (the search tool lists them per engine: prices, sort, condition, sold, place, dates, guests); other engines ignore them")
+    sites: list[str] | None = Field(None, description="only results from these domains (e.g. [\"reddit.com\", \"github.com\"]): sent as site: dorks to the web engines and enforced on every engine's results")
+    exclude_sites: list[str] | None = Field(None, description="drop results from these domains (sent as -site: and enforced)")
+    filetype: str | None = Field(None, description="only this file type, e.g. pdf, docx, xlsx, ppt (filetype: dork, enforced on the url where engines ignore it)")
+    time: str | None = Field(None, description="freshness: day, week, month or year, on the engines that filter by date (startpage/google, duckduckgo, brave, bing, yahoo)")
 
 
 class FetchRequest(BaseModel):
@@ -29,6 +33,24 @@ class FetchRequest(BaseModel):
     offset: int = Field(0, description="where in the text to start")
     raw: bool = Field(False, description="the html source instead of the extracted text")
     focus: str | None = Field(None, description="a few words (in the page's language) of what you look for; only the matching passages come back")
+    rescue: bool = Field(True, description="when the page refuses or fails: try other browser profiles, the jina reader, a real browser and the archives (each attempt listed in `tried`); false answers with the first failure, fast")
+    route: str | None = Field(None, description="force one way of reading: direct, wayback, archive_today, jina, browser (a real headless browser that runs javascript); default auto")
+    fresh: bool = Field(False, description="skip the cache (pages are cached a day): for prices, live data, a page that just changed")
+
+
+class Link(BaseModel):
+    url: str
+    text: str = ""
+
+
+class LinksReply(BaseModel):
+    """the links of a page, or the urls of a site's sitemap."""
+    url: str
+    via: str = ""
+    total: int = 0
+    links: list[Link] = Field(default_factory=list)
+    notes: list[str] = Field(default_factory=list)
+    error: str = ""
 
 
 class Hit(BaseModel):
@@ -102,6 +124,17 @@ class FetchReply(Page):
     next_offset: int | None = None
 
 
+class ResearchReply(BaseModel):
+    """`research`: every search, compact, and the best pages already read.
+    `pages` carry the full fetch replies (focus applied); `skipped` names
+    every result url that was not read and why (duplicate, the per-site cap,
+    the read limit), so nothing disappears unexplained."""
+    searches: list[SearchReply]
+    pages: list[FetchReply]
+    skipped: list[str] = Field(default_factory=list)
+    summary: str
+
+
 class BreakerStatus(BaseModel):
     """a bucket's breaker as engines_status and --status show it."""
     open: bool
@@ -114,6 +147,10 @@ class StatusReply(BaseModel):
     engines: list[str]
     breakers: dict[str, BreakerStatus]
     cache: dict[str, int]
+    # hosts and frontend instances that are resting, with why and how long
+    resting: dict[str, BreakerStatus] = Field(default_factory=dict)
+    engine_sets: dict[str, list[str]] = Field(default_factory=dict)
+    browser: str = ""
 
 
 class BucketState(BaseModel):
