@@ -204,6 +204,22 @@ def test_domain_normalisation():
     assert search._domain("https://www.Example.com/path") == "example.com"
 
 
+def test_search_engine_deadline(monkeypatch):
+    from weltsuche.models import EngineStatus
+
+    async def fake_run(name, http, breakers, cache, cfg, query, lang, region, n, params=None):
+        if name == "slow":
+            await asyncio.sleep(5)
+        return [Hit(title="t " + query, url=f"https://{name}.org/{query}")], EngineStatus(engine=name, ok=True, count=1)
+
+    monkeypatch.setattr(engines_mod, "run", fake_run)
+    rt = SimpleNamespace(config=config(SEARCH_ENGINE_DEADLINE_S=0.3), http=None, breakers=None, cache=None)
+    r = asyncio.run(search.search(rt, "q", "en", None, ["fast", "slow"], 5))
+    notes = {s.engine: s for s in r.engines}
+    assert notes["fast"].ok and not notes["slow"].ok and "timed out" in notes["slow"].note
+    assert [h.url for h in r.results] == ["https://fast.org/q"]
+
+
 # -- research ------------------------------------------------------------------------
 
 def _reply(q, urls):

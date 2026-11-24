@@ -5,7 +5,7 @@ import logging
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from . import engines, net
-from .models import SearchReply
+from .models import EngineStatus, SearchReply
 
 log = logging.getLogger("weltsuche.search")
 
@@ -169,11 +169,23 @@ async def search(rt, query, lang=None, region=None, engines_arg=None, max_result
         allowed = getattr(engines.MODULES.get(name), "PARAMS", None) or {}
         return {k: v for k, v in params.items() if k != "time" or "time" in allowed} or None
 
-    results = await asyncio.gather(*(
-        engines.run(name, rt.http, rt.breakers, rt.cache, config, dork if name in DORK_ENGINES else query,
-                    lang, region, n_each, engine_params(name))
-        for name in names
-    ))
+    deadline = float(getattr(config, "SEARCH_ENGINE_DEADLINE_S", 60))
+
+    async def bounded(name):
+        # one engine's queue (spacing behind sibling searches), toll or slow
+        # answer never holds the whole search: past the deadline it answers
+        # as timed out and the others carry the query
+        try:
+            return await asyncio.wait_for(
+                engines.run(name, rt.http, rt.breakers, rt.cache, config, dork if name in DORK_ENGINES else query,
+                            lang, region, n_each, engine_params(name)), deadline)
+        except TimeoutError:
+            log.warning("engine %s: no answer within %.0fs for %r", name, deadline, query)
+            return [], EngineStatus(engine=name, ok=False, count=0,
+                                    note=f"timed out after {deadline:.0f}s (SEARCH_ENGINE_DEADLINE_S): the engine "
+                                         f"or its queue was too slow; the others carried the query, worth a retry later")
+
+    results = await asyncio.gather(*(bounded(name) for name in names))
     per_engine = [(status.engine, _filtered(hits, sites, exclude, filetype) if (sites or exclude or filetype) else hits)
                   for hits, status in results]
     statuses = [status for _, status in results]

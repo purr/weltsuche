@@ -168,6 +168,11 @@ GITHUB_AUTH = "gh"
 MAX_RESULTS = 10
 PER_ENGINE_RESULTS = 10
 
+# the longest one engine may take for one search, its queue behind other
+# searches included, seconds. past it the engine answers "timed out" and the
+# others carry the query: a search never hangs on its slowest engine.
+SEARCH_ENGINE_DEADLINE_S = 60
+
 
 # ===========================================================================
 # politeness / anti-block

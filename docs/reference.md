@@ -241,11 +241,16 @@ the code engines use apis.
   `BREAKER_NETWORK_S`. any other 4xx rests nothing: the query caused it.
   refusal phrases only
   count on a page that yielded no results, so a snippet quoting "captcha" does
-  not park an engine. a block is respected, never retried into. no proxy
-  rotation, no captcha solving. the one challenge it does answer is anubis's
-  proof-of-work toll (startpage, and pages `fetch` reads), which asks for
-  compute, not for a human. javascript bot checks (reddit's) are not
-  answered; such sites are read through their routes instead.
+  not park an engine. before a block counts, the request goes out again at
+  once under each profile of `IMPERSONATE_FALLBACKS` (own session and cookie
+  jar each); only when all were refused does the engine rest, and a shop
+  engine with a fallback (amazon, ebay, airbnb) answers through web engines
+  with `site:` meanwhile. no captcha solving. the one challenge it does
+  answer is anubis's proof-of-work toll (startpage, and pages `fetch`
+  reads), which asks for compute, not for a human. javascript bot checks
+  (reddit's) are not answered; such sites are read through their routes,
+  and `fetch`'s rescue chain (profiles, jina reader, the camoufox browser,
+  wayback, archive.today, `FETCH_RESCUE`) takes every other refused page.
 - a results page where no hit mentions the query is a decoy and is dropped,
   not cached. a parser that finds hits but no usable link reports markup
   drift, not "no results".

@@ -16,10 +16,16 @@ when a number here and the code disagree, the code is newer.
 - claude does the translating: it writes each query natively. the tool never
   translates (a translation api would need a key, a dependency and another
   rate limit, and mangles jargon and brand names such as 拓品 for topping).
-- one client that looks like one person at a browser: curl_cffi chrome
-  impersonation, a persistent cookie jar, spacing and circuit breakers. no
-  proxy rotation, no captcha solving, no bypassing of javascript bot checks.
-  a proof-of-work toll (anubis) asks for compute, not for a human, and is paid.
+- one client that looks like a person at a browser: curl_cffi impersonation,
+  a persistent cookie jar per profile, spacing and circuit breakers. a
+  refusal is not the end (since 2026-11-24): the request goes out again under
+  other browser profiles, and a page is looked for through the jina reader,
+  a real browser and the archives before anything is reported as unreadable.
+  no captcha solving. a proof-of-work toll (anubis) asks for compute, not
+  for a human, and is paid.
+- never silent: every engine, page or result that did not make it into a
+  reply is named there with the reason (`engines[].note`, `tried`,
+  `skipped`, `error`).
 - run next to claude code's own WebSearch, not instead of it: an english
   question to WebSearch returns english, mostly us sources; weltsuche's
   english engines rest now and then after rate limits; each covers the
@@ -493,3 +499,24 @@ frontend rules learnt the hard way:
   (51,179 characters) was saved to a file by claude code, so no page
   arrived. the share is capped at `FETCH_MAX_CHARS` and the tool declares
   its own reply limit. what the review left open is in section 8.
+- 2026-11-24: rebuilt after the maintainer's machine was lost (local test
+  suite and uncommitted patches gone; tests are committed now). policy
+  change: a block is no longer final. measured that day: startpage sent
+  every search to its block page because of our own 14-key `preferences`
+  cookie (three keys pass), brave hides result urls behind `/go/v1/`
+  redirects (resolved one by one, at most 6: ten at once earned a 429),
+  amazon eu stores and ebay wall this ip under every profile (amazon.com
+  and .co.jp answer), yandex answers only its touch page to safari_ios,
+  nitter instances sit behind "gandalf" (was read as the page), zhihu
+  question pages need a login for every client and a real browser, google
+  direct gets its javascript page under every profile tried. added:
+  profile rotation in net.py (IMPERSONATE_FALLBACKS); the fetch rescue
+  chain (profiles, jina reader, camoufox, wayback, archive.today) with
+  `rescue`, `route`, `fresh` and hard deadlines; shop engines answering
+  through `site:` searches when walled; engines yahoo (safari only), so360,
+  daum, seznam, marginalia, openalex, crossref, semanticscholar, reddit
+  (site engine); sets `deep`, `forums`; `time`, `sites`, `exclude_sites`,
+  `filetype` on every search; tools `research` and `links`; the skill's
+  playbooks. rejected after live tests: mojeek, ecosia, qwant, presearch,
+  sogou (captchas), mullvad leta (gone), metager (key), public searxng
+  (0 of 40 served json), lightpanda (no native windows build).

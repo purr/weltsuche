@@ -3,17 +3,29 @@
 multilingual web search and page reading for claude code, as a plugin: an mcp
 server plus the skill that tells claude how to use it.
 
-- search per language and region: google (through startpage), baidu, yandex,
-  naver, duckduckgo, brave and wikipedia, merged and ranked.
+- `research`: several searches and the best pages they found, read, in one
+  tool call (with `focus`, only the passages that matter): the fewest
+  turns and tokens per question.
+- search per language and region: google (through startpage), duckduckgo,
+  brave, bing, yahoo, baidu, so.com, yandex, naver, daum, seznam, marginalia
+  and wikipedia, merged and ranked. `sites`, `exclude_sites`, `filetype` and
+  `time` (day, week, month, year) on every search; dorks pass through.
 - read pages with a browser fingerprint: articles, pdfs, legacy charsets,
   anubis-gated sites. walled sites (reddit, x, youtube with transcripts,
   instagram, tiktok, threads, bluesky, telegram, stack exchange, naver blog)
   are read through their apis, embeds or public frontends.
+- a page that refuses is not given up: other browser profiles, the jina
+  reader, a real headless browser (camoufox, downloads itself once) and the
+  archives (wayback, archive.today) are tried in turn, and the reply lists
+  every route that failed and why. nothing is skipped silently.
+- `links`: a page's links (regex filter) or a whole site's sitemap.
 - search code, packages, developer communities and papers: github, gitee,
-  codeberg, gitlab, grep.app, npm, crates.io, hacker news, stack overflow,
-  juejin, csdn, v2ex, qiita, zenn, velog, habr, pubmed, arxiv.
+  codeberg, gitlab, grep.app, npm, crates.io, hacker news, reddit, stack
+  overflow, juejin, csdn, v2ex, qiita, zenn, velog, habr, pubmed, arxiv,
+  openalex, crossref, semantic scholar.
 - search shops and stays with their own filters: amazon, ebay, kleinanzeigen,
-  airbnb.
+  airbnb. a shop that walls the client off answers through web engines
+  (`site:amazon.de ...`) instead of with nothing.
 - `fetch` with `focus` returns only the passages of a long page or pdf that
   mention a few words.
 - no accounts, no api keys. github code search borrows the github cli's login
@@ -91,6 +103,8 @@ uv run python -m weltsuche check
 `--param name=value` (repeatable); `fetch` takes `--lang`, `--max-chars n`,
 `--offset n`, `--raw`, `--focus "words"`. `--data DIR` picks another data
 folder, `--debug` logs everything.
+
+tests: `uv run pytest` (offline, no network).
 
 ## if something does not work
 
