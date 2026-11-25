@@ -5,28 +5,69 @@ frontend, and the paths they map to, are in sites.py.
 instances come and go (anonymousoverflow: 1 of 34 answered on 2026-09-29), so
 none is hard-coded. the list is libredirect's data.json, which its maintainers
 refresh daily; it is cached for a day. instances named in FRONTENDS_PREFERRED
-come first. an instance that fails is parked for FRONTEND_REST_S (a breaker
-named "frontend:<host>", shared by every process), so later reads skip it.
+come first. an instance that fails is parked (a breaker named
+"frontend:<host>", shared by every process) for as long as its failure is
+likely to last (rest_s), so later reads skip it.
 """
 
 import logging
 import re
 from urllib.parse import urlsplit
 
+from . import net
+
 log = logging.getLogger("weltsuche.frontends")
 
 LIST_URL = "https://raw.githubusercontent.com/libredirect/instances/main/data.json"
 LIST_CACHE_KEY = "frontends|libredirect"
 
-# how long a failed instance is skipped. most failures seen were dead hosts
-# (dns, tls, 5xx), which do not come back within the hour.
+# how long a failed instance is skipped, by the kind of failure. a wall, a
+# refusal or an unrelated page (an instance that answers every path alike)
+# does not change within the day, nor does a bad certificate. a timeout or a
+# reset may be this machine's network or the instance's passing load, and a
+# server error or a 429 passes too: six hours for any of those parked
+# working instances after one slow answer (the open issue of 2026-11-24). a
+# dns or connect failure is a dead host only while this machine's network
+# is known to work (net.network_state): one local outage had parked every
+# instance it met for six hours (review 2026-10-03, here since 2026-11-24)
 FRONTEND_REST_S = 6 * 3600
+FRONTEND_REST_DEAD_S = 6 * 3600
+FRONTEND_REST_BUSY_S = 1800
+FRONTEND_REST_NETWORK_S = 600
 
-# instances tried per frontend per read; other routes of the site come after
-MAX_TRIES = 3
+# instances tried per frontend per read; other routes of the site come after.
+# most redlib and nitter instances sat behind walls on 2026-11-24 and fail
+# in a second, so a fourth try costs little
+MAX_TRIES = 4
 
 # path words every url of a kind shares; they say nothing about the content
-_STOP = {"comments", "status", "statuses", "watch", "shorts", "video", "videos", "questions", "wiki", "user", "users", "posts", "reel", "reels"}
+_STOP = {"comments", "status", "statuses", "watch", "shorts", "video", "videos", "questions", "wiki", "user", "users",
+         "posts", "post", "reel", "reels", "search", "hashtag", "profile", "explore"}
+
+# network failures in curl's own words (net.describe keeps them): a tls
+# error belongs to the instance; a dns or connect failure to the instance
+# or to this machine's network
+_TLS = ("certificate", "ssl", "tls connect")
+_UNREACHABLE = ("could not resolve", "dnserror", "no route to host", "connection refused", "failed to connect")
+_BUSY = re.compile(r"\bhttp (?:429|5\d\d)\b")
+
+
+def rest_s(reason):
+    """(seconds, kind) an instance rests after failing for `reason`, a fetch
+    error or a judge's verdict; (0, kind) when the failure says nothing about
+    the instance (a bucket already resting, a weltsuche bug)."""
+    r = (reason or "").lower()
+    if r.startswith(("resting", "internal")) or "extracting the text took" in r:
+        return 0, "not the instance's fault"
+    if r.startswith("network error") or "timed out" in r or "timeout" in r:
+        if any(d in r for d in _TLS):
+            return FRONTEND_REST_DEAD_S, "dead host"
+        if any(d in r for d in _UNREACHABLE) and net.network_state()[0] == "ok":
+            return FRONTEND_REST_DEAD_S, "dead host"
+        return FRONTEND_REST_NETWORK_S, "network"
+    if _BUSY.search(r):
+        return FRONTEND_REST_BUSY_S, "busy"
+    return FRONTEND_REST_S, "refused or unrelated"
 
 
 def expected_tokens(url):
@@ -66,7 +107,10 @@ def _bucket(instance):
 
 
 async def park(rt, instance, reason):
-    await rt.breakers.open(_bucket(instance), FRONTEND_REST_S, reason)
+    """rest the instance for as long as its failure is likely to last."""
+    seconds, kind = rest_s(reason)
+    if seconds:
+        await rt.breakers.open(_bucket(instance), seconds, f"{kind}: {reason}"[:300])
 
 
 async def _instance_list(rt):
