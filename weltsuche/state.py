@@ -50,6 +50,10 @@ BUCKET_IDLE_S = 86400
 # how long a transient windows sharing violation is retried, in total
 SHARING_RETRY_S = 2.0
 
+# the share of the cache's cap a process stores between two counts of the
+# folder (Cache._trim): a count lists every entry, too slow for every store
+TRIM_SHARE = 0.1
+
 
 class StateUnavailable(Exception):
     """a state file exists but cannot be read right now."""
@@ -157,28 +161,28 @@ class Breakers:
             return StateFile(version=STATE_VERSION)
 
     @contextmanager
-    def _state(self, write):
-        """the state under both locks; written back when `write` is set."""
+    def _changed(self):
+        """the state under both locks, written back after."""
         with self._lock, file_lock(self.path):
             state = self._read()
             yield state
-            if write:
-                write_json_atomic(self.path, state.model_dump())
+            write_json_atomic(self.path, state.model_dump())
 
     def _bucket(self, name):
         """the state of one bucket, or a fresh one when the file cannot be
         read (spacing and breakers are protections; a read failure must not
         stop a search, and is logged)."""
         try:
-            with self._state(write=False) as state:
-                return state.engines.get(name, BucketState())
+            # no lock for a read: writes are atomic (os.replace), and a lock
+            # held ten seconds by another process read as a closed breaker (review 2026-11-25)
+            return self._read().engines.get(name, BucketState())
         except (StateUnavailable, OSError) as e:
             log.warning("state: cannot read %s for %s (%s); going ahead without it", self.path.name, name, e)
             return BucketState()
 
     def _update(self, name, change, what):
         try:
-            with self._state(write=True) as state:
+            with self._changed() as state:
                 change(state, state.engines.setdefault(name, BucketState()))
         except (StateUnavailable, OSError) as e:
             log.warning("state: could not record %s for %s (%s)", what, name, e)
@@ -189,8 +193,8 @@ class Breakers:
     async def open(self, name, seconds, reason):
         await asyncio.to_thread(self._open, name, seconds, reason)
 
-    async def reserve(self, name, gap):
-        return await asyncio.to_thread(self._reserve, name, gap)
+    async def reserve(self, name, gap, limit=None):
+        return await asyncio.to_thread(self._reserve, name, gap, limit)
 
     async def all(self):
         return await asyncio.to_thread(self._all)
@@ -203,34 +207,41 @@ class Breakers:
 
     def _open(self, name, seconds, reason):
         def change(state, b):
-            b.open_until, b.reason = time.time() + seconds, reason
+            # a shorter rest never cuts a longer one short: a 120 s network
+            # error ended an hour's block, and Retry-After: 0 cleared it (review 2026-11-25)
+            until = time.time() + seconds
+            if until > b.open_until:
+                b.open_until, b.reason = until, reason
         self._update(name, change, "a breaker")
         log.warning("breaker: %s off for %ds (%s)", name, seconds, reason)
 
-    def _reserve(self, name, gap):
+    def _reserve(self, name, gap, limit=None):
         """claim the next request slot of `name`, at least `gap` seconds after
         the last one claimed by any process, and return how long to wait for
         it. claiming and waiting in one locked step is what keeps processes
         apart: reading the last time and writing the new one separately let
-        several of them compute the same moment and fire together."""
+        several of them compute the same moment and fire together. None, and
+        nothing claimed, when the slot lies more than `limit` seconds ahead."""
         slot = [time.time()]
 
         def change(state, b):
             now = time.time()
             slot[0] = max(now, b.last_request + gap)
+            if limit is not None and slot[0] - now > limit:
+                slot[0] = None
+                return
             b.last_request = slot[0]
             state.engines = {
                 k: e for k, e in state.engines.items()
                 if k == name or e.open_until > now or now - e.last_request < BUCKET_IDLE_S
             }
         self._update(name, change, "a request slot")
-        return max(0.0, slot[0] - time.time())
+        return None if slot[0] is None else max(0.0, slot[0] - time.time())
 
     def _all(self):
         """{bucket: BreakerStatus} for every bucket in the file."""
         try:
-            with self._state(write=False) as state:
-                engines = dict(state.engines)
+            engines = dict(self._read().engines)
         except (StateUnavailable, OSError) as e:
             log.warning("state: cannot read %s (%s)", self.path.name, e)
             return {}
@@ -249,10 +260,18 @@ class Breakers:
 class Cache:
     """json blobs keyed by a string, one file each, ttl checked on read. a
     cache that cannot be read or written costs a repeat request, never an
-    answer, so its failures are logged and passed over."""
+    answer, so its failures are logged and passed over.
 
-    def __init__(self, directory):
+    at most `max_bytes` on disk (CACHE_MAX_MB), the oldest entries out
+    first: counted at start and whenever this process has stored a
+    TRIM_SHARE of it since, so several processes overshoot by their shares
+    at most. None leaves the folder unbounded."""
+
+    def __init__(self, directory, max_bytes=None):
         self.dir = Path(directory)
+        self.max_bytes = max_bytes
+        self._written = 0  # bytes this process stored since it last counted the folder
+        self._written_lock = threading.Lock()  # puts run in worker threads
 
     async def get(self, key, ttl):
         return await asyncio.to_thread(self._get, key, ttl)
@@ -265,6 +284,9 @@ class Cache:
 
     async def prune(self, ttl):
         return await asyncio.to_thread(self._prune, ttl)
+
+    async def trim(self):
+        return await asyncio.to_thread(self._trim)
 
     def _path(self, key):
         return self.dir / (hashlib.sha256(key.encode("utf-8")).hexdigest()[:32] + ".json")
@@ -280,10 +302,22 @@ class Cache:
         return obj.get("value")
 
     def _put(self, key, value):
+        path = self._path(key)
         try:
-            write_json_atomic(self._path(key), {"version": CACHE_VERSION, "ts": time.time(), "key": key, "value": value})
+            write_json_atomic(path, {"version": CACHE_VERSION, "ts": time.time(), "key": key, "value": value})
+            size = path.stat().st_size
         except OSError as e:
             log.warning("cache: could not store %s (%s)", key[:80], e)
+            return
+        if self.max_bytes is None:
+            return
+        with self._written_lock:
+            self._written += size
+            due = self._written > self.max_bytes * TRIM_SHARE
+            if due:
+                self._written = 0
+        if due:
+            self._trim()
 
     def _files(self):
         # temp files of writes in flight are not entries
@@ -300,7 +334,8 @@ class Cache:
         return {"files": files, "bytes": size}
 
     def _prune(self, ttl):
-        """delete entries older than ttl. called at startup, cheap."""
+        """delete entries older than ttl: for a cache whose entries all share
+        one ttl. weltsuche's own holds entries of several (runtime.start)."""
         cutoff = time.time() - ttl
         n = 0
         for f in self._files():
@@ -311,3 +346,38 @@ class Cache:
             except OSError:
                 pass  # another process removed it first; that is the outcome we wanted
         return n
+
+    def _trim(self):
+        """delete the oldest entries (by when they were stored) until the
+        folder holds max_bytes at most; how many went. one process at a time,
+        under trim.lock, counted afresh under it: two processes that counted
+        at once each deleted what only one had to (2026-10-30)."""
+        if self.max_bytes is None:
+            return 0
+        removed = 0
+        try:
+            with file_lock(self.dir / "trim"):
+                entries = []
+                for f in self._files():
+                    try:
+                        st = f.stat()
+                    except FileNotFoundError:
+                        continue  # removed by another process between the listing and the stat
+                    entries.append((st.st_mtime, st.st_size, f))
+                total = sum(size for _, size, _ in entries)
+                for _, size, f in sorted(entries, key=lambda entry: entry[0]):
+                    if total <= self.max_bytes:
+                        break
+                    try:
+                        f.unlink()
+                        removed += 1
+                    except FileNotFoundError:
+                        pass  # gone already, and its bytes with it
+                    except OSError:
+                        continue  # being read right now (windows); the next oldest goes instead
+                    total -= size
+        except OSError as e:
+            log.warning("cache: could not trim %s (%s)", self.dir, e)
+        if removed:
+            log.info("cache: removed the %d oldest entries, past %.0f mb", removed, self.max_bytes / 1e6)
+        return removed

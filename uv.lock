@@ -2233,15 +2233,18 @@ wheels = [
 [[package]]
 name = "weltsuche"
 version = "0.3.0"
-source = { virtual = "." }
+source = { editable = "." }
 dependencies = [
     { name = "camoufox" },
     { name = "charset-normalizer" },
+    { name = "cryptography" },
     { name = "curl-cffi" },
     { name = "mcp" },
+    { name = "playwright" },
     { name = "pydantic" },
     { name = "pypdf" },
     { name = "selectolax" },
+    { name = "tld" },
     { name = "trafilatura" },
 ]
 
@@ -2254,11 +2257,14 @@ dev = [
 requires-dist = [
     { name = "camoufox", specifier = ">=0.4,<1" },
     { name = "charset-normalizer", specifier = ">=3.4,<4" },
+    { name = "cryptography", specifier = ">=44,<52" },
     { name = "curl-cffi", specifier = ">=0.11,<1" },
     { name = "mcp", specifier = ">=1.20,<2" },
+    { name = "playwright", specifier = ">=1.62,<1.63" },
     { name = "pydantic", specifier = ">=2.7,<3" },
-    { name = "pypdf", specifier = ">=5,<7" },
+    { name = "pypdf", specifier = ">=6.19,<7" },
     { name = "selectolax", specifier = ">=0.4.12,<1" },
+    { name = "tld", specifier = ">=0.13,<1" },
     { name = "trafilatura", specifier = ">=2.0,<3" },
 ]
 

@@ -1,6 +1,6 @@
 """configuration and where things live.
 
-config.example.py (committed, at the repository root) holds every key with
+config.example.py (committed, inside the package) holds every key with
 its default and a comment. changed values go in config.py inside the data
 directory, which first start creates as a copy of the example with every
 setting commented out: a key that is not set there keeps the example's
@@ -15,17 +15,25 @@ data/ in the checkout.
 
 import ast
 import importlib.util
-import logging
 import os
+import re
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 
-log = logging.getLogger("weltsuche.settings")
+from curl_cffi.requests import BrowserType
+from curl_cffi.requests.impersonate import resolve_latest_browser_type
 
-ROOT = Path(__file__).resolve().parent.parent
-EXAMPLE = ROOT / "config.example.py"
-DEFAULT_DATA = ROOT / "data"
+from . import engines, fetch, tor
+
+PACKAGE = Path(__file__).resolve().parent
+# inside the package so that an installed wheel carries it too
+EXAMPLE = PACKAGE / "config.example.py"
+# a checkout keeps its data beside the code (data/, gitignored); an installed
+# package sits in site-packages, which is no place for state
+_CHECKOUT = PACKAGE.parent
+DEFAULT_DATA = (_CHECKOUT / "data" if (_CHECKOUT / "pyproject.toml").is_file()
+                else Path.home() / ".local" / "share" / "weltsuche")
 
 
 class ConfigError(Exception):
@@ -105,13 +113,71 @@ def load(data_dir):
     data_dir.mkdir(parents=True, exist_ok=True)
     path = data_dir / "config.py"
     if not path.exists():
+        # app.run logs that it was created once its log is up: logged here,
+        # the line went to logging's last-resort handler, which drops INFO (2026-11-24)
         _seed(path)
-        log.info("settings: created %s, every setting commented out", path)
     defaults, own = _keys(EXAMPLE), _keys(path)
     faults = [f"{key} {fault}" for key, fault in _faults(own, defaults)]
+    config = SimpleNamespace(**{**defaults, **own})
+    if not faults:
+        faults = config_faults(config)
     if faults:
         raise ConfigError(f"{path}: " + "; ".join(faults))
+    # the caller reports them: logged here, before app.run sets up its log,
+    # the line skipped weltsuche.log and went to a cli command's stderr (2026-11-25)
     unknown = sorted(own.keys() - defaults.keys())
-    if unknown:
-        log.warning("settings: %s sets keys weltsuche does not know: %s", path, ", ".join(unknown))
-    return SimpleNamespace(**{**defaults, **own}), path, unknown
+    return config, path, unknown
+
+
+POSITIVE = ("TIMEOUT_S", "ENGINE_GAP_S", "CACHE_TTL_S", "BREAKER_NETWORK_S", "BREAKER_RATE_LIMIT_S", "BREAKER_BLOCK_S",
+            "FETCH_MAX_CHARS", "FETCH_MAX_BYTES", "FETCH_DEADLINE_S", "FETCH_MANY_DEADLINE_S", "SEARCH_ENGINE_DEADLINE_S",
+            "TOLL_WAIT_MAX_S", "WARM_UP_EVERY_S", "MEMORY_CAP_MB", "CACHE_MAX_MB", "PAGES_IN_FLIGHT", "PDF_MAX_BYTES",
+            "ONION_SEARCH_DEADLINE_S", "CRAWL_DEADLINE_S", "FILES_DEADLINE_S", "MAPS_DEADLINE_S")
+SAFE_SEARCH = ("off", "moderate", "strict")
+LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
+
+
+def _profile(name):
+    return isinstance(name, str) and resolve_latest_browser_type(name) in {b.value for b in BrowserType}
+
+
+def config_faults(config):
+    """one line for every value the tools cannot run with. load() refuses
+    them, and so does a Runtime built on a config from elsewhere: a value out
+    of range failed every tool call far from its cause while `check` said
+    Ready (found in review 2026-10-30)."""
+    faults = [f"{key} must be > 0" for key in POSITIVE if getattr(config, key) <= 0]
+    # proc.contain takes whole mb only: 4096.0 passed the shape check and
+    # then stopped every command with a ValueError traceback (2026-11-25)
+    if isinstance(config.MEMORY_CAP_MB, float):
+        faults.append("MEMORY_CAP_MB must be a whole number of mb")
+    if config.SITE_GAP_S < 0:
+        faults.append("SITE_GAP_S must be >= 0")
+    for name, gap in config.ENGINE_GAPS.items():
+        if name not in engines.MODULES:
+            faults.append(f"ENGINE_GAPS: {name!r} is not a web engine")
+        elif gap < 0:
+            faults.append(f"ENGINE_GAPS[{name!r}] must be >= 0")
+    # a misspelt engine kept the budget of 1 every unnamed engine gets, unsaid
+    for name, budget in config.FILES_ENGINE_BUDGET.items():
+        if name not in engines.MODULES:
+            faults.append(f"FILES_ENGINE_BUDGET: {name!r} is not a web engine")
+        elif budget < 0:
+            faults.append(f"FILES_ENGINE_BUDGET[{name!r}] must be >= 0")
+    bad = [p for p in [config.IMPERSONATE, *config.IMPERSONATE_FALLBACKS] if not _profile(p)]
+    if bad:
+        faults.append(f"IMPERSONATE / IMPERSONATE_FALLBACKS: {', '.join(map(repr, bad))} not a browser profile curl_cffi knows")
+    bad = [r for r in config.FETCH_RESCUE if r not in fetch.RESCUES]
+    if bad:
+        faults.append(f"FETCH_RESCUE: {', '.join(map(repr, bad))} not one of {', '.join(fetch.RESCUES)}")
+    if tor.setup_fault(config.TOR):
+        faults.append(tor.setup_fault(config.TOR))
+    if config.SAFE_SEARCH not in SAFE_SEARCH:
+        faults.append(f"SAFE_SEARCH is {config.SAFE_SEARCH!r}; it takes {', '.join(SAFE_SEARCH)}")
+    # "verbose" stopped the start with a traceback in logging.basicConfig (review 2026-11-25)
+    if str(config.LOG_LEVEL).upper() not in LOG_LEVELS:
+        faults.append(f"LOG_LEVEL is {config.LOG_LEVEL!r}; it takes {', '.join(LOG_LEVELS)}")
+    # "" searched https://.wikipedia.org, "english" searched as "eng" (review 2026-11-25)
+    if not re.fullmatch(r"[a-z]{2,3}", config.DEFAULT_LANG):
+        faults.append(f"DEFAULT_LANG is {config.DEFAULT_LANG!r}; it takes a lowercase language code like \"en\" or \"de\"")
+    return faults

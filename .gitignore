@@ -3,7 +3,7 @@
 .venv/
 
 # runtime data of a checkout: config.py, state, cache, cookies, log
-data/
+/data/
 
 # python
 __pycache__/

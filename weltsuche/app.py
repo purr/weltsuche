@@ -3,16 +3,19 @@
     python -m weltsuche serve                 the mcp server over stdio (what claude code starts)
     python -m weltsuche search WORDS...       one search, results as text
     python -m weltsuche fetch URL             one page, text as it would reach the model
-    python -m weltsuche status                engines resting, cache size, where the data lives
+    python -m weltsuche call TOOL '{...}'     one mcp tool with json arguments, its reply as a model gets it
+    python -m weltsuche status                engines resting, cache size, tor, where the data lives
     python -m weltsuche check                 prove the install works, change nothing
 
 run from a checkout with `uv run python -m weltsuche ...`; uv builds the
 environment on first use. `--data DIR` picks the data directory (the plugin
-passes ${CLAUDE_PLUGIN_DATA}); `--debug` logs everything.
+passes ${CLAUDE_PLUGIN_DATA}); `--debug` logs everything, and to stderr too
+(without it only `serve` writes log lines to stderr).
 """
 
 import argparse
 import asyncio
+import json
 import logging
 import logging.handlers
 import os
@@ -20,12 +23,16 @@ import queue
 import sys
 from pathlib import Path
 
-from . import engines, settings, ui
+from mcp.server.fastmcp.exceptions import ToolError
+
+from . import engines, proc, settings, ui
 from .engines import github
 from .fetch import fetch
 from .runtime import Runtime
 from .search import search
-from .server import serve
+from .server import build, serve
+
+log = logging.getLogger("weltsuche.app")
 
 REQUIRED = ("mcp", "curl_cffi", "trafilatura", "selectolax", "pypdf", "charset_normalizer", "pydantic")
 
@@ -50,10 +57,21 @@ def _param(text):
     return name.strip(), value
 
 
+def _arguments(text):
+    """a tool's arguments: one json object, as an mcp client sends them."""
+    try:
+        value = json.loads(text)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(f"not json: {e}") from None
+    if not isinstance(value, dict):
+        raise argparse.ArgumentTypeError("the arguments must be a json object, {...}")
+    return value
+
+
 def _parser():
     p = argparse.ArgumentParser(prog="weltsuche", description="multilingual web search and page reading, as an mcp server for claude code")
     p.add_argument("--data", metavar="DIR", help=f"data directory: config.py, state, cache, cookies, log (default: {settings.DEFAULT_DATA})")
-    p.add_argument("--debug", action="store_true", help="log everything")
+    p.add_argument("--debug", action="store_true", help="log everything, and to stderr too")
     sub = p.add_subparsers(dest="command", required=True, metavar="COMMAND")
     sub.add_parser("serve", help="run the mcp server over stdio (claude code starts this)")
     s = sub.add_parser("search", help="one search, results as text")
@@ -71,6 +89,10 @@ def _parser():
     f.add_argument("--offset", type=int, default=0, help="where in the text to start")
     f.add_argument("--raw", action="store_true", help="the html source instead of the text")
     f.add_argument("--focus", help="only the passages that mention these words")
+    c = sub.add_parser("call", help="one mcp tool with its json arguments, its reply exactly as a model gets it")
+    c.add_argument("tool", help="the tool's name, as the mcp server lists it (search, fetch_many, research, ...)")
+    c.add_argument("arguments", nargs="?", default="{}", type=_arguments,
+                   help="the arguments as one json object, e.g. '{\"query\": \"uv workspaces\"}'")
     sub.add_parser("status", help="engines resting, cache size, where the data lives")
     sub.add_parser("check", help="prove the install works, change nothing")
     return p
@@ -85,12 +107,12 @@ def _utf8_streams():
             reconfigure(encoding="utf-8", errors="replace")
 
 
-def _setup_logging(config, debug, data_dir):
-    """logs to stderr and to weltsuche.log, written by a listener thread: a
-    log call on the event loop only queues the record, and the file and the
-    pipe are written off the loop. returns the listener, which `run` stops,
-    and so flushes, on the way out."""
-    level = "DEBUG" if debug else str(getattr(config, "LOG_LEVEL", "INFO")).upper()
+def _setup_logging(config, debug, data_dir, to_stderr):
+    """logs to weltsuche.log, and to stderr when `to_stderr`, written by a
+    listener thread: a log call on the event loop only queues the record,
+    and the file and the pipe are written off the loop. returns the
+    listener, which `run` stops, and so flushes, on the way out."""
+    level = "DEBUG" if debug else str(config.LOG_LEVEL).upper()
     log_file = data_dir / "weltsuche.log"
     try:
         if log_file.exists() and log_file.stat().st_size > LOG_ROTATE_BYTES:
@@ -98,11 +120,16 @@ def _setup_logging(config, debug, data_dir):
     except PermissionError:
         pass  # another weltsuche process holds the file open (windows); a later start rotates it
     formatter = logging.Formatter("%(asctime)s %(process)d %(levelname).1s %(name)s: %(message)s", datefmt="%Y-%m-%d %H:%M:%S")
-    writers = [logging.StreamHandler(sys.stderr), logging.FileHandler(log_file, encoding="utf-8")]
+    writers = [logging.FileHandler(log_file, encoding="utf-8"), *([logging.StreamHandler(sys.stderr)] if to_stderr else [])]
     for writer in writers:
         writer.setFormatter(formatter)
     listener = logging.handlers.QueueListener(queue.SimpleQueue(), *writers)
-    logging.basicConfig(handlers=[logging.handlers.QueueHandler(listener.queue)], level=level)
+    enqueue = logging.handlers.QueueHandler(listener.queue)
+    # the queue handler formats a record before queueing it, and basicConfig
+    # gives a handler without a formatter its "LEVEL:name:message" one: every
+    # line carried its level and name twice (seen 2026-11-24)
+    enqueue.setFormatter(logging.Formatter("%(message)s"))
+    logging.basicConfig(handlers=[enqueue], level=level)
     for noisy in ("trafilatura", "htmldate", "charset_normalizer", "mcp"):
         logging.getLogger(noisy).setLevel(logging.ERROR if level != "DEBUG" else logging.INFO)
     listener.start()
@@ -115,13 +142,18 @@ def _engine_problems(config):
     problems = []
     modules = engines.MODULES
     known = set(engines.names(config))
-    for name, (carrier, domain) in config.SITE_ENGINES.items():
+    for name, value in config.SITE_ENGINES.items():
+        key = f"SITE_ENGINES[{name!r}]"
+        carrier, domains = engines.site_engine(value)
         if name in modules:
-            problems.append((f"SITE_ENGINES[{name!r}]", "shadows the engine of the same name"))
+            problems.append((key, "shadows the engine of the same name"))
         if carrier not in modules:
-            problems.append((f"SITE_ENGINES[{name!r}]", f"carrier {carrier!r} is not a web engine: {', '.join(sorted(modules))}"))
-        if not domain or "/" in domain:
-            problems.append((f"SITE_ENGINES[{name!r}]", f"{domain!r} is not a bare domain"))
+            problems.append((key, f"carrier {carrier!r} is not a web engine: {', '.join(sorted(modules))}"))
+        if not domains:
+            problems.append((key, "names no domain"))
+        for domain in domains:
+            if not domain or "/" in domain or " " in domain:
+                problems.append((key, f"{domain!r} is not a bare domain"))
     groups = [("ENGINES_BY_LANG", config.ENGINES_BY_LANG)]
     for set_name, by_lang in config.ENGINE_SETS.items():
         if set_name in known:
@@ -162,10 +194,10 @@ def check(config, config_path, unknown, data_dir):
         (ui.ok if signed_in else ui.warn)("github", "signed in through the gh cli" if signed_in else
                                           "gh cli missing or not logged in: anonymous, no github_code (gh auth login)")
 
-    for name in ("ENGINE_GAP_S", "CACHE_TTL_S", "TIMEOUT_S", "BREAKER_NETWORK_S"):
-        value = getattr(config, name)
-        if value <= 0:
-            problems.append((name, "must be > 0"))
+    # the faults load() and Runtime refuse, also for a config that did not come through load()
+    problems += [("config", fault) for fault in settings.config_faults(config)]
+    # check itself runs uncapped, so the line also says what a command gets
+    ui.info("memory cap", f"MEMORY_CAP_MB {config.MEMORY_CAP_MB} for every other command; this check: {proc.describe()}")
 
     try:
         probe = data_dir / ".write-probe"
@@ -227,6 +259,19 @@ async def _command(args, config, data_dir):
             page = await fetch(rt, args.url, args.lang, args.max_chars, args.offset, args.raw, args.focus)
             _print_page(page)
             return FAILED if page.error else OK
+        if args.command == "call":
+            # through the server's own call_tool, so the arguments meet the same checks as a model's
+            try:
+                out = await build(rt).call_tool(args.tool, args.arguments)
+            except ToolError as e:
+                sys.stderr.write(f"weltsuche: call {args.tool}: {e}\n")
+                return FAILED
+            blocks = out[0] if isinstance(out, tuple) else out
+            text = "\n".join(b.text for b in blocks if getattr(b, "text", None) is not None)
+            ui.write(text + "\n")
+            # a refused argument or a failed tool is a reply with an error at
+            # its top, which exited 0 like an answer (review 2026-11-25)
+            return FAILED if _top_error(text) else OK
         # status
         ui.info("data", str(data_dir))
         ui.info("engines", ", ".join(engines.names(config)))
@@ -235,25 +280,51 @@ async def _command(args, config, data_dir):
             (ui.warn if b.open else ui.ok)(name, f"resting {b.seconds_left}s: {b.reason}" if b.open else f"ok, last request {b.last_request_ago_s}s ago")
         c = await rt.cache.stats()
         ui.info("cache", f"{c['files']} entries, {c['bytes'] / 1e6:.1f} MB")
+        ui.info("tor", await rt.onion.status())
         return OK
     finally:
         if args.command != "serve":
             await rt.close()
 
 
+def _top_error(text):
+    """the error a tool's json reply carries at its top level, or ""."""
+    try:
+        reply = json.loads(text)
+    except ValueError:
+        return ""
+    return (reply.get("error") or "") if isinstance(reply, dict) else ""
+
+
 def run(argv=None):
     args = _parser().parse_args(argv)
     _utf8_streams()
     data_dir = Path(args.data) if args.data else settings.DEFAULT_DATA
+    first_start = not (data_dir / "config.py").exists()
     try:
         config, config_path, unknown = settings.load(data_dir)
     except (settings.ConfigError, OSError) as e:
         sys.stderr.write(f"weltsuche: {e}\n")
         return CONFIG
-    listener = _setup_logging(config, args.debug, data_dir)
+    # a command's stdout is its reply; its log lines on stderr landed in the
+    # same output for a model that ran it in a shell, which took them for
+    # part of the reply (weak-model trial 2026-10-30). the server keeps
+    # stderr (its client shows the startup lines), --debug brings it back
+    listener = _setup_logging(config, args.debug, data_dir, to_stderr=args.command == "serve" or args.debug)
+    if first_start:
+        log.info("settings: first start, created %s with every setting commented out; the defaults work as they are",
+                 config_path)
+    if unknown:
+        log.warning("settings: %s sets keys weltsuche does not know: %s", config_path, ", ".join(unknown))
     try:
         if args.command == "check":
             return check(config, config_path, unknown, data_dir)
+        try:
+            proc.contain(config.MEMORY_CAP_MB)
+            log.info("memory: %s", proc.describe())
+        except OSError as e:
+            log.warning("memory: no cap of %d mb on this process (%s); c code that runs away can take the "
+                        "machine's memory", config.MEMORY_CAP_MB, e)
         return asyncio.run(_command(args, config, data_dir))
     except KeyboardInterrupt:
         return OK

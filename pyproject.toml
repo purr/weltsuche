@@ -15,8 +15,9 @@ dependencies = [
     # fast html parser for result pages and visible text; 0.4.12 is the version
     # strip_tags(recursive=) and insert_after(str) were verified against
     "selectolax>=0.4.12,<1",
-    # text out of pdf links
-    "pypdf>=5,<7",
+    # text out of pdf links. 6.19 has apply_configuration and
+    # Configuration.jbig2dec_binary (checked 2026-11-24)
+    "pypdf>=6.19,<7",
     # charset guess for pages that declare none and are not utf-8
     "charset_normalizer>=3.4,<4",
     # reply and state models (weltsuche/models.py), v2 api
@@ -24,12 +25,28 @@ dependencies = [
     # a hardened firefox for the pages nothing lighter reads (the "browser"
     # rescue and route); its browser build downloads itself on first use
     "camoufox>=0.4,<1",
+    # aes-cbc for the slowAES cookie wall of free web hosts (tolls.py)
+    "cryptography>=44,<52",
+    # the public suffix list: one browser context and cookie file per
+    # registrable domain (browser.site_of); pre-1.0, so the major is pinned
+    "tld>=0.13,<1",
+    # the browser api camoufox drives, imported by browser.py itself; the
+    # bounds follow camoufox 0.5.9's own pin (<1.63), 1.62 is what it locked
+    "playwright>=1.62,<1.63",
 ]
 
-[tool.uv]
-# run from the checkout (uv run --directory ... python -m weltsuche); nothing
-# is built or installed as a package
-package = false
+[project.scripts]
+# `uvx --from git+https://github.com/purr/weltsuche weltsuche serve`, or
+# `weltsuche serve` after an install
+weltsuche = "weltsuche.app:run"
+
+[build-system]
+requires = ["uv_build>=0.9,<0.14"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+# the package sits at the repository root, not under src/
+module-root = ""
 
 [tool.pyright]
 # where uv puts the environment, so editors and language servers resolve the
