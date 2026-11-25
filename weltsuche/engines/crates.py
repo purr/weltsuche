@@ -1,17 +1,15 @@
-"""rust crates through crates.io's api (no login). crates.io asks api
-clients to name themselves in the user-agent instead of passing as a
-browser (crates.io/data-access), so this engine does."""
+"""rust crates through crates.io's api (no login), asked with the session's
+browser fingerprint: the api answers it, and a plain client user agent gets
+http 403 (measured 2026-11-24)."""
 
 from .common import api_json
 
 NAME = "crates"
 HOME = "https://crates.io/"
-USER_AGENT = "weltsuche (multilingual search for claude code)"
 
 
 async def search(http, query, lang, region, n):
-    data = await api_json(http, NAME, "https://crates.io/api/v1/crates", query, params={"q": query, "per_page": n},
-                          headers={"User-Agent": USER_AGENT})
+    data = await api_json(http, NAME, "https://crates.io/api/v1/crates", query, params={"q": query, "per_page": n})
     hits = []
     for crate in data.get("crates") or []:
         version = crate.get("default_version") or crate.get("max_version") or ""

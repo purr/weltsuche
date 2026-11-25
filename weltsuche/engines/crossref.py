@@ -4,29 +4,50 @@ json api, no login."""
 
 import re
 
-from .common import api_json
+from .common import api_json, plain, since_date
 
 NAME = "crossref"
 HOME = "https://search.crossref.org/"
 API = "https://api.crossref.org/works"
 
+# `time` as the filter from-pub-date:yyyy-mm-dd
+PARAMS = {"time": ("day", "week", "month", "year")}
+
 _TAGS = re.compile(r"<[^>]+>")
 _FIELDS = "DOI,title,author,issued,container-title,abstract,is-referenced-by-count,type,URL"
 
+# a table or figure of a paper has a doi of its own (peerj registers each);
+# 2 of the 5 hits for "crispr off-target" were one (2026-10-30)
+_PARTS = ("component",)
+
+
+def _date(item):
+    parts = ((item.get("issued") or {}).get("date-parts") or [[]])[0] or []
+    return "-".join(f"{p:02d}" for p in parts if isinstance(p, int))
+
+
+def _author(a):
+    # an organisation as author has a name and no given or family name
+    return a.get("name") or " ".join(p for p in (a.get("given"), a.get("family")) if p)
+
 
 def to_hit(item):
-    title = " ".join((item.get("title") or [""])[:1])
-    authors = [" ".join(p for p in (a.get("given"), a.get("family")) if p) for a in item.get("author") or []]
-    year = ((item.get("issued") or {}).get("date-parts") or [[None]])[0][0]
-    facts = [" ".join(_TAGS.sub(" ", item.get("abstract") or "").split())[:240], str(year or ""),
+    authors = [_author(a) for a in item.get("author") or []]
+    cited = item.get("is-referenced-by-count")
+    facts = [" ".join(_TAGS.sub(" ", item.get("abstract") or "").split())[:240], _date(item),
              ", ".join(authors[:3]) + (" et al." if len(authors) > 3 else ""),
-             " ".join((item.get("container-title") or [""])[:1]), item.get("type") or "",
-             f"{item.get('is-referenced-by-count', 0)} citations"]
+             plain(" ".join((item.get("container-title") or [""])[:1])), item.get("type") or "",
+             f"{cited} citations" if isinstance(cited, int) else ""]
     doi = item.get("DOI")
-    return {"title": title, "url": f"https://doi.org/{doi}" if doi else item.get("URL") or "",
+    # crossref titles carry markup such as <i>
+    return {"title": plain(" ".join((item.get("title") or [""])[:1])),
+            "url": f"https://doi.org/{doi}" if doi else item.get("URL") or "",
             "snippet": " · ".join(f for f in facts if f)}
 
 
-async def search(http, query, lang, region, n):
-    data = await api_json(http, NAME, API, query, params={"query": query, "rows": n, "select": _FIELDS})
-    return [to_hit(i) for i in (data.get("message") or {}).get("items") or []]
+async def search(http, query, lang, region, n, params=None):
+    args = {"query": query, "rows": n, "select": _FIELDS}
+    if (params or {}).get("time"):
+        args["filter"] = f"from-pub-date:{since_date(params['time']).isoformat()}"
+    data = await api_json(http, NAME, API, query, params=args)
+    return [to_hit(i) for i in (data.get("message") or {}).get("items") or [] if i.get("type") not in _PARTS]

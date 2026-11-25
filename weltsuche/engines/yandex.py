@@ -3,19 +3,21 @@ iphone.
 
 the desktop page (`/search/`) answered every desktop fingerprint, chrome,
 firefox, safari and edge, on yandex.ru, yandex.com and ya.ru, with its
-captcha on the first request, from a residential ip that no other engine
-refused (2026-11-24). the touch page, asked for by an iphone safari
+captcha on the first request, from an ip that no other engine refused
+(2026-11-24). the touch page, asked for by an iphone safari
 fingerprint, answered the same queries from the same ip with results; a
 desktop fingerprint asking for the touch page got the captcha too, so it is
 the pair that counts. its results are `div.serp-item` cards, the desktop's
 were `li.serp-item`; the parser takes both. yandex.com.tr captchaed the
 touch page as well, so turkish goes through yandex.com."""
 
-from urllib.parse import parse_qs, urlsplit
+import time
+from datetime import timedelta
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 from selectolax.parser import HTMLParser
 
-from .common import ParseError, settle, text
+from .common import ParseError, safe_value, settle, since_date, text
 
 NAME = "yandex"
 HOME = "https://yandex.com/"
@@ -24,6 +26,22 @@ IMPERSONATE = "safari_ios"
 # yandex burns a client that asks often (about 20 requests in a few minutes
 # turned the touch page into a captcha too, 2026-11-24): spaced wide
 GAP_S = 20.0
+
+# `time` as yandex's own operator date:>yyyymmdd (the date a page was added,
+# yandex's help "поиск по дате, языку и типу файла"), in the form dorks.py
+# writes for an after: date, so both paths agree. not checked on a results
+# page: the one try drew the captcha (2026-11-24)
+PARAMS = {"time": ("day", "week", "month", "year")}
+# safe search, the family setting in yandex's `yp` cookie:
+# yp=<expiry>.sp.family:0 off, 1 moderate (the default), 2 family, with the
+# colon literal as 4get sends it (searxng's old sp.family%3A0 went out under
+# a cookie named "cookie", searxng commit 77d07c8); not checked on a results
+# page (captcha, 2026-11-24). a url cannot set it, so the browser rescue
+# keeps yandex's default
+# no moderate: it is the engine's default, so SAFE_SEARCH=moderate (the
+# default) sends nothing and the request stays the one sent before; with
+# it every search carried a parameter it never had (review 2026-11-24)
+SAFE = {"off": "0", "strict": "2"}
 
 # yandex's own widgets (the alice ai answer, its services) share the organic
 # markup; they are not web results
@@ -67,8 +85,27 @@ def parse(html):
     return hits
 
 
-async def search(http, query, lang, region, n):
+def dated(query, params):
+    """the query with the date operator of a `time` in `params`: date:> is
+    exclusive, so it names the day before the first day kept."""
+    if not (params or {}).get("time"):
+        return query
+    return f"{query} date:>{since_date(params['time']) - timedelta(days=1):%Y%m%d}"
+
+
+async def search(http, query, lang, region, n, params=None):
     host = "https://yandex.ru" if lang in ("ru", "uk", "be", "kk") else "https://yandex.com"
+    family = safe_value(SAFE, params)
+    cookies = {"yp": f"{int(time.time()) + 365 * 86400}.sp.family:{family}"} if family else None
     resp = await http.get(NAME, f"{host}/search/touch/", lang=lang, referer=host + "/", impersonate=IMPERSONATE,
-                          gap=GAP_S, params={"text": query, "lang": lang}, check=False)
+                          gap=GAP_S, params={"text": dated(query, params), "lang": lang}, cookies=cookies,
+                          check=False)
     return settle(resp, parse, query)[:n]
+
+
+def browser_url(query, lang, region, params=None):
+    """the desktop results page, for the real browser when this client is
+    blocked (engines.run). the browser is a desktop firefox, and the desktop
+    page is what one opens; `parse` reads its li.serp-item cards."""
+    host = "https://yandex.ru" if lang in ("ru", "uk", "be", "kk") else "https://yandex.com"
+    return f"{host}/search/?{urlencode({'text': dated(query, params), 'lang': lang})}"

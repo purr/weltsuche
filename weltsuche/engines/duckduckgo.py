@@ -1,6 +1,6 @@
 """duckduckgo, html endpoint. bing index. honours a region code (kl)."""
 
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import parse_qs, urlencode, urlparse
 
 from selectolax.parser import HTMLParser
 
@@ -27,19 +27,21 @@ def region_code(lang, region):
 
 
 def unwrap(href):
-    """ddg wraps every result in //duckduckgo.com/l/?uddg=<url>."""
+    """ddg wraps every result in //duckduckgo.com/l/?uddg=<url>, the url
+    encoded once, which parse_qs decodes. a second unquote decoded the
+    target's own escapes: an indexed %0A came out as a line break, and a
+    hit could open a block of its own in the reply (found in review
+    2026-10-30); C%2B%2B became C++."""
     if href.startswith("//"):
         href = "https:" + href
     p = urlparse(href)
     if p.netloc.endswith("duckduckgo.com") and p.path.startswith("/l/"):
-        return unquote(parse_qs(p.query).get("uddg", [""])[0])
+        return parse_qs(p.query).get("uddg", [""])[0]
     return href
 
 
 def parse(html):
     tree = HTMLParser(html)
-    if tree.css_first("div.no-results"):
-        return []
     hits = []
     for node in tree.css("div.result"):
         if "result--ad" in (node.attributes.get("class") or ""):
@@ -53,7 +55,14 @@ def parse(html):
             "url": unwrap(a.attributes.get("href") or ""),
             "snippet": text(snippet),
         })
-    if not hits and len(html) > 5000:
+    # ddg's "no results" is a span.no-results in a div.result--no-result now
+    # (2026-10-30), no longer the div.no-results looked for before: every
+    # page without results (about 9.4 kb) raised "markup may have changed",
+    # 136 times in two weeks of one host's log, and each started the site:
+    # fallback of the reddit site engine. the same block closes a page that
+    # has hits ("no more results found for ..."), so it means "none" only on
+    # a page where nothing else was found
+    if not hits and len(html) > 5000 and tree.css_first(".no-results") is None:
         raise ParseError("no div.result on a full page")
     return hits
 
@@ -67,3 +76,12 @@ async def search(http, query, lang, region, n, params=None):
         q["df"] = params["time"][0]  # d, w, m, y
     resp = await http.get(NAME, URL, lang=lang, referer=HOME, params=q, check=False)
     return settle(resp, parse, query)[:n]
+
+
+def browser_url(query, lang, region, params=None):
+    """the html endpoint's results page, for the real browser when this
+    client is blocked (engines.run)."""
+    q = {"q": query, "kl": region_code(lang, region)}
+    if (params or {}).get("time"):
+        q["df"] = params["time"][0]
+    return f"{URL}?{urlencode(q)}"

@@ -1,13 +1,21 @@
 """baidu. the first request of a fresh session opens the homepage, the way a
 person does, so the search carries a BAIDUID cookie."""
 
+import time
+from urllib.parse import urlencode
+
 from selectolax.parser import HTMLParser
 
-from .common import ParseError, settle, text
+from .common import SINCE_DAYS, ParseError, settle, text
 
 NAME = "baidu"
 HOME = "https://www.baidu.com/"
 URL = "https://www.baidu.com/s"
+
+# the time filter of baidu's search tools, `gpc`: a range of unix seconds
+# (searxng's baidu engine; a day of 蒙娜丽莎 was a tile maker's quarterly
+# report of that week, not the painting, 2026-10-30)
+PARAMS = {"time": ("day", "week", "month", "year")}
 
 # baidu's class names carry a build hash (content-right_8Zs40), so match on the
 # stable prefix. the last entries are the older markup, still seen on some
@@ -57,9 +65,23 @@ def parse(html):
     return hits
 
 
-async def search(http, query, lang, region, n):
+def period(params):
+    """the gpc range of a `time` in `params`, {} without one."""
+    if not (params or {}).get("time"):
+        return {}
+    now = int(time.time())
+    return {"gpc": f"stf={now - SINCE_DAYS[params['time']] * 86400},{now}|stftype=1"}
+
+
+async def search(http, query, lang, region, n, params=None):
     if not await http.has_cookie(NAME, "BAIDUID"):
         await http.get(NAME, HOME, lang="zh", check=False)
-    params = {"wd": query, "ie": "utf-8", "rn": n, "tn": "baidu"}
-    resp = await http.get(NAME, URL, lang="zh", referer=HOME, params=params, check=False)
+    args = {"wd": query, "ie": "utf-8", "rn": n, "tn": "baidu", **period(params)}
+    resp = await http.get(NAME, URL, lang="zh", referer=HOME, params=args, check=False)
     return settle(resp, parse, query)[:n]
+
+
+def browser_url(query, lang, region, params=None):
+    """the results page as baidu's own search box opens it, for the real
+    browser when this client is blocked (engines.run)."""
+    return f"{URL}?{urlencode({'wd': query, 'ie': 'utf-8', **period(params)})}"

@@ -14,15 +14,20 @@ import asyncio
 import logging
 import shutil
 import time
+import weakref
 
 from .. import net
-from .common import NeedsLogin, QueryError, decode_json
+from .common import NeedsLogin, QueryError, decode_json, since_date
 
 log = logging.getLogger("weltsuche.engines.github")
 
 NAME = "github"
 HOME = "https://github.com/"
 API = "https://api.github.com"
+
+# `time` as github's own qualifier, pushed:>=yyyy-mm-dd: repositories with a
+# push in the period (the last push, not the creation)
+PARAMS = {"time": ("day", "week", "month", "year")}
 
 # seconds between two searches, (signed in, anonymous), from github's search
 # limits: 30 a minute signed in, 10 anonymous, code search 10 and signed in
@@ -36,6 +41,7 @@ GAP_S = {"github": (2.0, 6.0), "github_code": (6.0, 6.0)}
 TOKEN_RECHECK_S = 300
 
 _token = {}
+_token_locks = weakref.WeakKeyDictionary()
 
 
 # how long `gh auth token` may take before weltsuche searches anonymously
@@ -71,10 +77,19 @@ async def read_gh_token():
 async def token(config):
     """the github token to send, "" for anonymous. read once per process,
     and again every TOKEN_RECHECK_S while there is none."""
-    stale = not _token.get("value") and time.monotonic() - _token.get("at", 0.0) > TOKEN_RECHECK_S
-    if "value" not in _token or stale:
-        _token["value"] = await read_gh_token() if config.GITHUB_AUTH == "gh" else ""
-        _token["at"] = time.monotonic()
+    def due():
+        stale = not _token.get("value") and time.monotonic() - _token.get("at", 0.0) > TOKEN_RECHECK_S
+        return "value" not in _token or stale
+
+    if due():
+        # one read at a time: concurrent first calls each started `gh auth
+        # token` (review 2026-11-25). a lock per event loop, since one bound to
+        # a finished loop raises on the next
+        lock = _token_locks.setdefault(asyncio.get_running_loop(), asyncio.Lock())
+        async with lock:
+            if due():
+                _token["value"] = await read_gh_token() if config.GITHUB_AUTH == "gh" else ""
+                _token["at"] = time.monotonic()
     return _token["value"]
 
 
@@ -98,11 +113,12 @@ def _raise_for(resp, signed_in):
         _token.clear()
         raise net.Blocked("github rejected the gh login (http 401); run gh auth refresh")
     if status == 422:
-        message = ""
         try:
-            message = resp.json().get("message", "")
+            said = resp.json()
         except ValueError:
-            pass  # no json body; the status says enough
+            said = {}  # no json body; the status says enough
+        # a list or null body raised AttributeError, a weltsuche bug in the status (review 2026-11-25)
+        message = said.get("message", "") if isinstance(said, dict) else ""
         raise QueryError(f"github: {message or 'unprocessable query'}")
     net.classify(resp, markers=False)
 
@@ -131,7 +147,9 @@ async def api(http, engine, path, params, *, accept="application/vnd.github+json
     return decode_json(resp)
 
 
-async def search(http, query, lang, region, n):
+async def search(http, query, lang, region, n, params=None):
+    if (params or {}).get("time"):
+        query = f"{query} pushed:>={since_date(params['time']).isoformat()}"
     data = await api(http, NAME, "/search/repositories", {"q": query, "per_page": n})
     hits = []
     for repo in data.get("items") or []:

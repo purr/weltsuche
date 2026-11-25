@@ -21,9 +21,13 @@ def parse(html):
             raise ParseError("no ArticleSearchSearchPage payload on a full page")
         return []
     try:
-        items = (json.loads(node.text()).get("searchResult") or {}).get("items") or []
+        payload = json.loads(node.text())
     except ValueError as e:
         raise ParseError(f"the search payload is not json: {e}") from e
+    if not isinstance(payload, dict):
+        # a list or null raised AttributeError, a weltsuche bug in the status (review 2026-11-25)
+        raise ParseError(f"the search payload is a json {type(payload).__name__}, not an object")
+    items = (payload.get("searchResult") or {}).get("items") or []
     hits = []
     for item in items:
         user = (item.get("author") or {}).get("urlName", "")

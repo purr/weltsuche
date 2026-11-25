@@ -35,6 +35,8 @@ async def search(http, query, lang, region, n):
             said = resp.json()
         except ValueError:
             said = {}  # no json: classify judges the status
+        if not isinstance(said, dict):
+            said = {}  # a list or null: no throttle answer, classify judges the status (review 2026-11-25)
         if said.get("error_name") == "throttle_violation":
             wait = _AVAILABLE_IN.search(said.get("error_message") or "")
             raise net.RateLimited(f"stack exchange quota: {said.get('error_message')}", int(wait.group(1)) if wait else None)

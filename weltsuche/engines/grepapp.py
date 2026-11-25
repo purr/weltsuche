@@ -2,12 +2,23 @@
 no login. best for literal strings (a function name, an error message), not
 for natural-language questions."""
 
+from urllib.parse import quote
+
 from selectolax.parser import HTMLParser
 
 from .common import api_json
 
 NAME = "grepapp"
 HOME = "https://grep.app/"
+GITHUB = "https://github.com/"
+
+
+def site(region):
+    """github.com, where its hits are, for a failed search's next step: by
+    HOME it named site:grep.app, a search front end with no code pages of
+    its own in a web index (review 2026-10-31: bing had no grep.app page for
+    asyncio.TaskGroup)."""
+    return GITHUB
 
 
 def code_lines(snippet):
@@ -26,6 +37,8 @@ async def search(http, query, lang, region, n):
     hits = []
     for hit in ((data.get("hits") or {}).get("hits") or [])[:n]:
         repo, branch, path = hit.get("repo", ""), hit.get("branch", ""), hit.get("path", "")
-        hits.append({"title": f"{repo}: {path}", "url": f"https://github.com/{repo}/blob/{branch}/{path}",
+        # escaped: a "#" or "?" in a path (src/C#/Foo.cs) cut the link short
+        # at a fragment or a query (review 2026-10-31)
+        hits.append({"title": f"{repo}: {path}", "url": f"{GITHUB}{repo}/blob/{quote(branch)}/{quote(path)}",
                      "snippet": code_lines((hit.get("content") or {}).get("snippet"))})
     return hits

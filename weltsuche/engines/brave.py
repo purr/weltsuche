@@ -13,10 +13,13 @@ to the page when fetched.
 import asyncio
 import logging
 import random
+from urllib.parse import urlencode
 
+from selectolax.lexbor import LexborHTMLParser
 from selectolax.parser import HTMLParser
 
-from .common import ParseError, settle, text
+from ..text import strip
+from .common import ParseError, safe_value, settle, text
 
 log = logging.getLogger("weltsuche.engines.brave")
 
@@ -61,9 +64,13 @@ def parse(html):
         hits.append({"title": _title(node, a), "url": href, "snippet": _snippet(node)})
     if not hits:
         # brave's script bundle carries these phrases on every page, so only
-        # the page's visible text counts (found in review 2026-09-29)
-        tree.strip_tags(["script", "style", "noscript", "template"], recursive=True)
-        low = text(tree.body).lower()
+        # the page's visible text counts (found in review 2026-09-29).
+        # text.strip on a lexbor tree: strip_tags freed the matches inside
+        # a match twice, a double free in the modest backend (2026-10-20)
+        page = LexborHTMLParser(html)
+        scope = page.body or page.root
+        strip(scope, "script, style, noscript, template")
+        low = text(scope).lower()
         if "no results found" in low or "not many great matches" in low:
             return []
         if len(html) > 20000:
@@ -88,11 +95,14 @@ async def _resolve(http, href, referer, lang):
 
 
 PARAMS = {"time": ("day", "week", "month", "year")}
+# safe search, its `safesearch` cookie (strict, moderate, off); moderate is
+# brave's default and what is sent without a level
+SAFE = {"off": "off", "moderate": "moderate", "strict": "strict"}
 
 
 async def search(http, query, lang, region, n, params=None):
     # "all" is brave's own setting for results from every country
-    cookies = {"country": region or "all", "safesearch": "moderate", "useLocation": "0"}
+    cookies = {"country": region or "all", "safesearch": safe_value(SAFE, params) or "moderate", "useLocation": "0"}
     q = {"q": query, "source": "web"}
     if (params or {}).get("time"):
         q["tf"] = "p" + params["time"][0]  # pd, pw, pm, py
@@ -116,3 +126,14 @@ async def search(http, query, lang, region, n, params=None):
 
 
 RESOLVE_MAX = 6
+
+
+def browser_url(query, lang, region, params=None):
+    """the results page, for the real browser when this client is blocked
+    (engines.run). its hits link through /go/v1/ there too; engines.run makes
+    them absolute against the page, and such a redirect still opens the hit.
+    the country rides in a cookie, which a url cannot set."""
+    q = {"q": query, "source": "web"}
+    if (params or {}).get("time"):
+        q["tf"] = "p" + params["time"][0]
+    return f"{URL}?{urlencode(q)}"

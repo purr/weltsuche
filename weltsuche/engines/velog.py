@@ -1,6 +1,7 @@
 """velog, korea's developer blog platform, through its public graphql api
 (no login)."""
 
+import html
 from urllib.parse import quote
 
 from .common import QueryError, api_json
@@ -20,7 +21,10 @@ async def search(http, query, lang, region, n):
     hits = []
     for post in ((data.get("data") or {}).get("searchPosts") or {}).get("posts") or []:
         user = (post.get("user") or {}).get("username", "")
-        facts = [post.get("short_description") or "", f"{post.get('likes', 0)} likes", (post.get("released_at") or "")[:10]]
-        hits.append({"title": post.get("title") or "", "url": f"https://velog.io/@{user}/{quote(post.get('url_slug') or '')}",
+        # the api's text comes html-escaped: "https&#x3A;//github.com/..." (2026-11-24)
+        facts = [html.unescape(post.get("short_description") or ""), f"{post.get('likes', 0)} likes",
+                 (post.get("released_at") or "")[:10]]
+        hits.append({"title": html.unescape(post.get("title") or ""),
+                     "url": f"https://velog.io/@{user}/{quote(post.get('url_slug') or '')}",
                      "snippet": " · ".join(f for f in facts if f)})
     return hits

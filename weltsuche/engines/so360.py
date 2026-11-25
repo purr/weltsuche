@@ -4,6 +4,7 @@ it does not captcha a plain query the way sogou does (measured 2026-11-24).
 a result links through so.com/link; the target is in `data-mdurl`."""
 
 import re
+from urllib.parse import urlencode
 
 from selectolax.parser import HTMLParser
 
@@ -42,3 +43,9 @@ def parse(html):
 async def search(http, query, lang, region, n):
     resp = await http.get(NAME, URL, lang=lang, referer=HOME, params={"q": query}, check=False)
     return settle(resp, parse, query)[:n]
+
+
+def browser_url(query, lang, region, params=None):
+    """the results page, for the real browser when this client is blocked
+    (engines.run)."""
+    return f"{URL}?{urlencode({'q': query})}"

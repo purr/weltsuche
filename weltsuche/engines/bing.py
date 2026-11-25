@@ -10,11 +10,11 @@ its mind. duckduckgo serves the same index without the games.
 
 import base64
 import time as _time
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlencode, urlparse
 
 from selectolax.parser import HTMLParser
 
-from .common import ParseError, settle, text
+from .common import ParseError, safe_value, settle, text
 
 NAME = "bing"
 HOME = "https://www.bing.com/"
@@ -58,6 +58,17 @@ def parse(html):
 
 
 PARAMS = {"time": ("day", "week", "month", "year")}
+# filters=ex1:"ez1" comes back to this client unapplied: a page labelled
+# "past 24 hours" with the same ten results as without it ("mona lisa",
+# en-us, 2026-10-30 and again 2026-11-24). a filter that says it worked while
+# it did not misleads, so every value is named in the status and not sent
+# (engines.run); browser_url keeps it for the real browser
+UNAPPLIED = {"time": PARAMS["time"]}
+# safe search, bing's `adlt` (strict, demote the default, off)
+# no moderate: it is the engine's default, so SAFE_SEARCH=moderate (the
+# default) sends nothing and the request stays the one sent before; with
+# it every search carried a parameter it never had (review 2026-11-24)
+SAFE = {"off": "off", "strict": "strict"}
 
 
 def _time_filter(time):
@@ -77,5 +88,21 @@ async def search(http, query, lang, region, n, params=None):
         q.update(cc=cc, mkt=f"{lang}-{cc}")
     if (params or {}).get("time"):
         q["filters"] = _time_filter(params["time"])
+    if safe_value(SAFE, params):
+        q["adlt"] = safe_value(SAFE, params)
     resp = await http.get(NAME, URL, lang=lang, referer=HOME, params=q, check=False)
     return settle(resp, parse, query)[:n]
+
+
+def browser_url(query, lang, region, params=None):
+    """the results page with language, market and freshness, for the real
+    browser when this client is blocked (engines.run)."""
+    q = {"q": query, "setlang": lang, "FORM": "QBLH"}
+    cc = (region or "").upper()
+    if cc:
+        q.update(cc=cc, mkt=f"{lang}-{cc}")
+    if (params or {}).get("time"):
+        q["filters"] = _time_filter(params["time"])
+    if safe_value(SAFE, params):
+        q["adlt"] = safe_value(SAFE, params)
+    return f"{URL}?{urlencode(q)}"

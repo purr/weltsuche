@@ -50,9 +50,13 @@ def state(html):
     if node is None:
         return None
     try:
-        return json.loads(node.text())
+        data = json.loads(node.text())
     except ValueError as e:
         raise ParseError(f"the data-deferred-state script is not json: {e}") from e
+    if not isinstance(data, dict):
+        # a list raised AttributeError in _presentation, a weltsuche bug in the status (review 2026-11-25)
+        raise ParseError(f"the data-deferred-state script is a json {type(data).__name__}, not an object")
+    return data
 
 
 def _presentation(data):
@@ -74,8 +78,13 @@ def listing_id(result):
 
 def parse(html, stay=""):
     """hits of a search page; `stay` is the dates and guests to put on each
-    room link, so a fetch of it shows the same stay."""
+    room link, so a fetch of it shows the same stay. a page without the data
+    script is no results page: airbnb's hand-over to its regional host (an
+    838-byte form, tolls.AUTO_FORM) read as "no results" (2026-11-24)."""
     data = state(html)
+    if data is None:
+        raise ParseError("the page carries no data-deferred-state script: no results page (a wall, a hand-over "
+                         "to another airbnb host, or the markup changed)")
     results = ((_presentation(data).get("staysSearch") or {}).get("results") or {}).get("searchResults")
     if results is None:
         if len(html) > 20000:
@@ -111,8 +120,15 @@ async def search(http, query, lang, region, n, params=None):
 
 def room_text(html):
     """(title, text) of a room page from its data: kind, capacity, ratings,
-    superhost, and the description."""
-    sections = (_presentation(state(html)).get("stayProductDetailPage") or {}).get("sections") or {}
+    superhost, and the description; ("", "") when the data names no room.
+    ParseError for a page without the data script, which is no room page:
+    the hand-over to de.airbnb.com was reported as a room that is gone
+    (2026-11-24)."""
+    data = state(html)
+    if data is None:
+        raise ParseError("the page carries no data-deferred-state script: airbnb answered with another page "
+                         "(a wall, or a hand-over to another airbnb host), not the room")
+    sections = (_presentation(data).get("stayProductDetailPage") or {}).get("sections") or {}
     meta = sections.get("metadata") or {}
     share = meta.get("sharingConfig") or {}
     facts = ((meta.get("loggingContext") or {}).get("eventDataLogging")) or {}

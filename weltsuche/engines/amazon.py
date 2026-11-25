@@ -7,6 +7,8 @@ store's front page first, as a person arrives, and keeps the cookies it is
 given there. a sponsored hit links through a click tracker, so every hit is
 cited as the store's /dp/ page; the snippet says when it is an ad."""
 
+from urllib.parse import urlencode
+
 from selectolax.parser import HTMLParser
 
 from .. import net
@@ -43,7 +45,7 @@ def wall(status, headers, html):
     """which of amazon's walls this answer is, or None for a real page. pure,
     so a saved answer can be tested.
 
-    measured 2026-11-24 from a us residential ip: amazon.com and amazon.co.jp
+    measured 2026-11-24: amazon.com and amazon.co.jp
     answered every search and product page; the european stores (de, co.uk,
     fr, it) answered with one of these instead, and each used to read as
     something it is not: the aws waf challenge (http 202, header
@@ -68,7 +70,7 @@ def wall(status, headers, html):
 def _check_wall(resp):
     reason = wall(resp.status_code, resp.headers, resp.text)
     if reason:
-        raise net.Blocked(f"amazon {reason} from {resp.url}")
+        raise net.Blocked(f"amazon {reason} from {net.brief_url(resp.url)}")
 
 
 def query_params(query, params):
@@ -124,6 +126,14 @@ async def search(http, query, lang, region, n, params=None):
     resp = await http.get(NAME, base + "s", lang=lang, referer=base, params=query_params(query, params or {}), check=False)
     _check_wall(resp)
     return settle(resp, lambda html: parse(html, base), query)[:n]
+
+
+def browser_url(query, lang, region, params=None):
+    """the store's results page, for the real browser when this client is
+    walled (engines.run): amazon.de answered aws waf's javascript challenge
+    under every profile, and the browser's page gave 10 hits through parse
+    (2026-11-24), where the site: fallback has titles only, no prices."""
+    return f"{store(region)}s?{urlencode(query_params(query, params or {}))}"
 
 
 def product_text(html):

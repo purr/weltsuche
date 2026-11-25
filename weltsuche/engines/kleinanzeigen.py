@@ -13,10 +13,11 @@ price, "Direkt kaufen" / "Versand möglich"."""
 
 import json
 import re
-from urllib.parse import quote
+from urllib.parse import quote, urljoin
 
-from selectolax.parser import HTMLParser
+from selectolax.lexbor import LexborHTMLParser
 
+from ..text import strip
 from .common import ParseError, QueryError, amount, api_json, settle
 
 NAME = "kleinanzeigen"
@@ -60,15 +61,18 @@ async def place_id(http, place, query):
 
 def parse(html):
     hits = []
-    for ad in HTMLParser(html).css("article[data-adid]"):
+    for ad in LexborHTMLParser(html).css("article[data-adid]"):
         href = ad.attributes.get("data-href") or ""
         ld = ad.css_first('script[type="application/ld+json"]')
         try:
             about = json.loads(ld.text()) if ld is not None else {}
         except ValueError:
             about = {}  # a broken json-ld: title and lines come from the visible text
-        for junk in ad.css("script, img, svg"):
-            junk.decompose()
+        if not isinstance(about, dict):
+            about = {}  # a json-ld list or null raised AttributeError below (review 2026-11-25)
+        # the outermost only: an svg can hold a script, and decomposing both
+        # was a double free in the modest backend (2026-10-20)
+        strip(ad, "script, img, svg")
         # the ad's own elements: traverse() walks on into the next ads, and an
         # ad without a date took its neighbour's (found in review 2026-10-03)
         lines = [" ".join(node.text(deep=False).split()) for node in ad.css("*")]
@@ -79,7 +83,9 @@ def parse(html):
                  next((line for line in lines if _DATE.match(line)), ""),
                  " ".join((about.get("description") or "").split())[:200]]
         title = about.get("title") or next((line for line in lines if line not in facts and not line.isdigit()), "")
-        hits.append({"title": title, "url": HOME.rstrip("/") + href, "snippet": " · ".join(f for f in facts if f)})
+        # joined: an absolute or relative data-href glued to HOME gave
+        # https://www.kleinanzeigen.dehttps://... (review 2026-11-25)
+        hits.append({"title": title, "url": urljoin(HOME, href), "snippet": " · ".join(f for f in facts if f)})
     if not hits:
         if _NO_RESULTS in html.lower():
             return []

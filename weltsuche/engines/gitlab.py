@@ -8,9 +8,10 @@ HOME = "https://gitlab.com/"
 
 async def search(http, query, lang, region, n):
     projects = await api_json(http, NAME, "https://gitlab.com/api/v4/projects", query,
-                              params={"search": query, "order_by": "star_count", "sort": "desc", "per_page": n})
+                              params={"search": query, "order_by": "star_count", "sort": "desc", "per_page": n},
+                              expect=list)
     hits = []
-    for p in projects if isinstance(projects, list) else []:
+    for p in projects:
         facts = [p.get("description") or "", f"★{p.get('star_count', 0)}"]
         if p.get("topics"):
             facts.append("topics: " + ", ".join(p["topics"][:8]))

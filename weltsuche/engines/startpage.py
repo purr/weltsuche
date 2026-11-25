@@ -15,11 +15,12 @@ breaker parks the engine for an hour.
 
 import json
 import time
+from urllib.parse import urlencode
 
 from selectolax.parser import HTMLParser
 
 from .. import anubis, net
-from .common import ParseError, plain, settle
+from .common import ParseError, plain, safe_value, settle
 
 NAME = "startpage"
 HOME = "https://www.startpage.com/"
@@ -161,6 +162,14 @@ def parse(html):
 
 
 PARAMS = {"time": ("day", "week", "month", "year")}
+# safe search, the form's `qadf` (heavy, moderate the default, none).
+# searxng also sets disable_family_filter in the preferences cookie; that
+# waits for a live test that a fourth key does not send searches to
+# /error-pages/blocked like the fourteen-key cookie did
+# no moderate: it is the engine's default, so SAFE_SEARCH=moderate (the
+# default) sends nothing and the request stays the one sent before; with
+# it every search carried a parameter it never had (review 2026-11-24)
+SAFE = {"off": "none", "strict": "heavy"}
 
 
 async def search(http, query, lang, region, n, params=None):
@@ -172,9 +181,25 @@ async def search(http, query, lang, region, n, params=None):
     data = {**FORM_DEFAULTS, **_sc["fields"], "query": query, "sc": sc, "language": ui_lang, "lui": ui_lang}
     if (params or {}).get("time"):
         data["with_date"] = params["time"][0]  # d, w, m, y: startpage's "any time" menu
+    if safe_value(SAFE, params):
+        data["qadf"] = safe_value(SAFE, params)
     resp = await _page(
         http, "POST", URL, lang, data=data, referer=HOME,
         extra_headers={"Origin": HOME.rstrip("/")},
         cookies={"preferences": _preferences(ui_lang, REGION.get((lang, region), "all"))},
     )
     return settle(resp, parse, query)[:n]
+
+
+def browser_url(query, lang, region, params=None):
+    """a GET of the results page, for the real browser when this client is
+    blocked (engines.run): the browser pays the anubis toll with its own
+    script, and the page carries the same AppSerpWeb payload `parse` reads.
+    the region rides in the preferences cookie, which a url cannot set."""
+    ui_lang = LANG.get(lang, "english")
+    q = {"query": query, "cat": "web", "language": ui_lang, "lui": ui_lang}
+    if (params or {}).get("time"):
+        q["with_date"] = params["time"][0]
+    if safe_value(SAFE, params):
+        q["qadf"] = safe_value(SAFE, params)
+    return f"{URL}?{urlencode(q)}"
