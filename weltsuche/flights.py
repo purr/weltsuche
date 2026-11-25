@@ -27,6 +27,7 @@ google picks the return after one is chosen, so the url is given to open it.
 every failure comes back in `error` with its reason, never as an empty list.
 """
 
+import asyncio
 import base64
 import json
 import logging
@@ -38,6 +39,7 @@ from curl_cffi.requests.exceptions import RequestException
 from pydantic import BaseModel, Field
 
 from . import net
+from .maps import CONSENT_COOKIES, MIN_STEP_S, NET_TRIES, REQUEST_CAP_S, _at, _secs, _wall
 
 log = logging.getLogger("weltsuche.flights")
 
@@ -45,9 +47,6 @@ URL = "https://www.google.com/travel/flights"
 SEARCH_URL = "https://www.google.com/travel/flights/search"
 # "show all flights and prices" (fast-flights: querying.py)
 TFU = "EgQIABABIgA"
-# google's consent wall (consent.google.com) is skipped by the cookies a
-# browser holds once its owner chose "reject all"
-CONSENT_COOKIES = {"SOCS": "CAESHAgBEhIaAB", "CONSENT": "PENDING+987"}
 SESSION = "flights"
 CACHE_TTL_S = 1800  # fares move; half an hour, and `fresh` skips it
 DOC_VERSION = 1
@@ -56,7 +55,23 @@ SEATS = {"economy": 1, "premium-economy": 2, "premium_economy": 2, "premium": 2,
 ROUND_TRIP, ONE_WAY = 1, 2
 ADULT, CHILD = 1, 2
 _IATA = re.compile(r"^[A-Z]{3}$")
+# an airline's iata designator: two letters or digits (LH, U2, 4U)
+_CARRIER = re.compile(r"^[A-Z0-9]{2}$")
+ALLIANCES = ("STAR_ALLIANCE", "ONEWORLD", "SKYTEAM")
+# one search, every profile tried included: the profile loop had no bound,
+# and six network faults of curl's 25 s each were 150 s (review 2026-11-25).
+# maps.py's deadline numbers, so both google tools stop alike
+DEADLINE_S = 100
 _DS1 = re.compile(r"key:\s*'ds:1'.*?data:", re.S)
+# google's "Verifying..." interstitial (2026-11-24, after a few searches in a
+# row): a botguard script computes a snapshot, stores it as the SG_SS cookie
+# and reloads. no results in it; it passed again on its own minutes later, and
+# under another fingerprint (its own cookie jar) at once
+_VERIFYING = ("please wait while we verify your session", "verifying your request", "'sg_ss='", "sgsync-verification")
+VERIFYING_WALL = ("google's 'Verifying your session' check (a javascript botguard page, served after several "
+                  "searches in a row)")
+# rest after every profile met that check: it lifted within minutes
+VERIFYING_REST_S = 90
 
 
 # -- models ---------------------------------------------------------------------
@@ -210,15 +225,6 @@ def _read_varint(raw, i):
 
 # -- reading the page ---------------------------------------------------------------
 
-def _at(obj, *path):
-    """obj[a][b]... or None where the payload is shorter or not a list."""
-    for i in path:
-        if not isinstance(obj, list) or not -len(obj) <= i < len(obj):
-            return None
-        obj = obj[i]
-    return obj
-
-
 def _hm(value):
     """a time as google sends it: [h, m] with trailing zeros dropped and a
     leading zero as null ([8] is 08:00, [null, 31] is 00:31)."""
@@ -260,6 +266,8 @@ def payload_of(html):
         low = html[:200000].lower()
         if "unusual traffic" in low or "/sorry/" in low:
             raise FlightsError("blocked: google's 'unusual traffic' page")
+        if any(marker in low for marker in _VERIFYING):
+            raise FlightsError(f"blocked: {VERIFYING_WALL}")
         if "consent.google" in low and "before you continue" in low:
             raise FlightsError("consent wall: google asked for cookie consent instead of the results")
         raise FlightsError(f"no ds:1 data block on the page ({len(html)} bytes): google flights changed its page, or served a javascript shell")
@@ -346,7 +354,7 @@ def _codes(value, what):
     codes = [c.strip().upper() for c in re.split(r"[,\s/;]+", value or "") if c.strip()]
     bad = [c for c in codes if not _IATA.match(c)]
     if not codes:
-        raise ValueError(f"{what}: no airport code given (iata codes like VIE, or several: VIE,BTS)")
+        raise ValueError(f"{what}: no airport code given (iata codes like JFK, or several: JFK,EWR)")
     if bad:
         raise ValueError(f"{what}: {', '.join(bad)} is not a three-letter iata airport code")
     return codes
@@ -362,34 +370,38 @@ def _day(value, what):
     return day
 
 
-def _cheapest(flights):
-    priced = [(f.price, i) for i, f in enumerate(flights) if isinstance(f.price, (int, float))]
+def _cheapest(found, shown):
+    """the cheapest of every itinerary found, and where it stands in `shown`
+    (the list max_results cut): taken from `shown` alone, it named the
+    cheapest of the first few, not of the search (review 2026-11-25)."""
+    priced = [(f.price, i) for i, f in enumerate(found) if isinstance(f.price, (int, float))]
     if not priced:
         return ""
     price, i = min(priced)
-    f = flights[i]
+    f = found[i]
+    at = next((k for k, s in enumerate(shown) if s is f), None)
+    where = f"flights[{at}]" if at is not None else "not among the flights shown; raise max_results to see it"
     stops = "nonstop" if not f.stops else f"{f.stops} stop{'s' if f.stops > 1 else ''}"
     return (f"{price} {f.currency}: {', '.join(f.airlines) or '?'}, {stops}, {f.departure} -> {f.arrival}, "
-            f"{f.duration} (flights[{i}])")
+            f"{f.duration} ({where})")
 
 
-def _wall(resp):
-    """why a response is no results page, or "" for one worth parsing."""
-    final = str(resp.url)
-    if "consent.google." in final:
-        return "consent wall (consent.google.com)"
-    if "/sorry/" in final or resp.status_code == 429:
-        return f"google's 'unusual traffic' block (http {resp.status_code})"
-    if resp.status_code == 403:
-        return "http 403"
-    return ""
+def _carriers(airlines):
+    """the airline codes and alliances asked for, upper case; ValueError
+    names one that is neither (it went into the search as it was)."""
+    carriers = [a.strip().upper() for a in (airlines or []) if a and a.strip()]
+    bad = [a for a in carriers if not _CARRIER.match(a) and a not in ALLIANCES]
+    if bad:
+        raise ValueError(f"airlines: {', '.join(bad)} is not a two-character iata airline code (LH, U2) "
+                         f"or one of {', '.join(ALLIANCES)}")
+    return carriers
 
 
 async def flights(rt, origin, destination, date, return_date=None, adults=1, children=0, seat="economy",
                   max_stops=None, currency="EUR", lang="en", max_results=15, airlines=None, max_price=None,
                   fresh=False):
     """google flights for one search, as a FlightsReply. `origin` and
-    `destination` take iata codes, several comma-separated ("VIE,BTS");
+    `destination` take iata codes, several comma-separated ("JFK,EWR");
     `return_date` makes it a round trip; `max_stops` 0 is nonstop only;
     `airlines` iata airline codes or alliances (STAR_ALLIANCE, ONEWORLD,
     SKYTEAM); `max_price` in `currency`. never raises: every failure comes
@@ -413,8 +425,10 @@ async def flights(rt, origin, destination, date, return_date=None, adults=1, chi
             raise ValueError("max_stops: 0 (nonstop) to 3, or none for any")
         if not re.fullmatch(r"[A-Z]{3}", currency):
             raise ValueError(f"currency {currency!r} is not a three-letter code like EUR or USD")
-        carriers = [a.strip().upper() for a in (airlines or []) if a and a.strip()]
+        carriers = _carriers(airlines)
         max_price = int(max_price) if max_price else None
+        if max_price is not None and max_price < 0:
+            raise ValueError(f"max_price {max_price} is below 0")
     except (ValueError, TypeError) as e:
         return FlightsReply(error=f"not searched: {e}")
     max_results = max(1, min(int(max_results or 15), 60))
@@ -445,31 +459,52 @@ async def flights(rt, origin, destination, date, return_date=None, adults=1, chi
             except ValueError:
                 pass  # a cache entry of an older shape: searched again
 
-    tried = []
+    tried, faults = [], 0
     html = found = airports = None
+    end = asyncio.get_running_loop().time() + DEADLINE_S
     for i, profile in enumerate(rt.http.profiles()):
+        left = end - asyncio.get_running_loop().time()
+        if left < MIN_STEP_S:
+            tried.append(f"no further profile tried: the search's {DEADLINE_S}s were used up")
+            break
+        wait = min(REQUEST_CAP_S, left)
         try:
-            resp = await rt.http.get(SESSION, URL, lang=lang, params=params, check=False, impersonate=profile,
-                                     cookies=CONSENT_COOKIES, referer="https://www.google.com/travel/flights",
-                                     spaced=i == 0, bucket=SESSION)
+            async with asyncio.timeout(wait):
+                resp = await rt.http.get(SESSION, URL, lang=lang, params=params, check=False, impersonate=profile,
+                                         cookies=CONSENT_COOKIES, referer="https://www.google.com/travel/flights",
+                                         spaced=i == 0, bucket=SESSION)
         except net.Resting as e:
             return reply.model_copy(update={"error": f"google flights is {e}; retry after that, or open the url"})
-        except RequestException as e:
-            tried.append(f"{profile}: network error: {net.describe(e)}")
+        except (TimeoutError, RequestException) as e:
+            said = f"no answer within {_secs(wait)}" if isinstance(e, TimeoutError) else f"network error: {net.describe(e)}"
+            tried.append(f"{profile}: {said}")
+            faults += 1
+            if faults >= NET_TRIES:
+                # a fault says nothing about the fingerprint (as in maps._google)
+                tried.append(f"no further profile tried after {faults} network faults")
+                break
             continue
         wall = _wall(resp)
         if wall:
             tried.append(f"{profile}: {wall}")
+            if "unusual traffic" in wall:
+                break  # an ip-level block: the other profiles meet it too, and quick asks deepen it
             continue
         if resp.status_code >= 400:
             tried.append(f"{profile}: http {resp.status_code} from {resp.url}")
             if resp.status_code < 500:
                 break  # the request itself was refused; another fingerprint will not change that
+            faults += 1
+            if faults >= NET_TRIES:
+                tried.append(f"no further profile tried after {faults} network faults")
+                break
             continue
         try:
             found, airports = parse_page(resp.text, currency)
         except FlightsError as e:
             tried.append(f"{profile}: {e}")
+            if "unusual traffic" in str(e):
+                break  # an ip-level block, as above
             if str(e).startswith(("blocked", "consent")):
                 continue
             log.info("flights: %s: %s", query, e)
@@ -478,9 +513,15 @@ async def flights(rt, origin, destination, date, return_date=None, adults=1, chi
         break
     if html is None or found is None:
         reason = "; ".join(tried) or "no answer"
+        advice = ""
         if any("unusual traffic" in t for t in tried):
             await rt.breakers.open(SESSION, rt.config.BREAKER_RATE_LIMIT_S, "google's unusual-traffic block")
-        return reply.model_copy(update={"error": f"google flights did not answer with results under any browser profile: {reason}"})
+            advice = f"; resting {rt.config.BREAKER_RATE_LIMIT_S}s, then it can be asked again"
+        elif any("Verifying" in t for t in tried):
+            await rt.breakers.open(SESSION, VERIFYING_REST_S, VERIFYING_WALL)
+            advice = (f"; resting {VERIFYING_REST_S}s (it lifted within minutes when measured), then retry; "
+                      f"meanwhile `url` opens the search in a browser")
+        return reply.model_copy(update={"error": f"google flights did not answer with results under any browser profile: {reason}{advice}"})
 
     notes = [f"answered after: {'; '.join(tried)}"] if tried else []
     if back_day is not None:
@@ -492,7 +533,7 @@ async def flights(rt, origin, destination, date, return_date=None, adults=1, chi
         return reply.model_copy(update={
             "notes": notes,
             "error": "google flights found no itinerary for this search: try other dates, nearby airports "
-                     "(several codes: VIE,BTS), more stops, or open `url` to check"})
+                     "(several codes: JFK,EWR), more stops, or open `url` to check"})
     best = [f for f in found if f.is_best]
     rest = sorted((f for f in found if not f.is_best),
                   key=lambda f: (not isinstance(f.price, (int, float)), f.price if isinstance(f.price, (int, float)) else 0))
@@ -504,7 +545,7 @@ async def flights(rt, origin, destination, date, return_date=None, adults=1, chi
         notes.append(f"{unpriced} itinerar{'ies have' if unpriced > 1 else 'y has'} no fare on google (sold out, or price on request)")
     used = {c for f in ordered for leg in f.legs for c in (leg.from_airport, leg.to_airport)}
     reply = reply.model_copy(update={
-        "total": len(found), "flights": ordered, "cheapest": _cheapest(ordered),
+        "total": len(found), "flights": ordered, "cheapest": _cheapest(found, ordered),
         "airports": {c: n for c, n in (airports or {}).items() if c in used}, "notes": notes,
     })
     await rt.cache.put(key, reply.model_dump())
