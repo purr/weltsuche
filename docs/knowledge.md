@@ -6,7 +6,8 @@ client, what was tried and dropped, which decisions were made and why, the
 gotchas that cost time, and what is still open.
 
 everything here was measured from one connection between 2026-09-27 and
-2026-10-03. sites change; the dates matter.
+2026-10-03, except where a line names a later date (section 10 holds the
+facts of 2026-10 and 2026-11). sites change; the dates matter.
 when a number here and the code disagree, the code is newer.
 
 ## 1. goals
@@ -251,6 +252,24 @@ frontend rules learnt the hard way:
   note.
 
 ## 6. environment and platform gotchas
+
+- **tor.** the expert bundle is pinned (`tor.BUNDLE_VERSION`, `tor.BUNDLES`):
+  a new release means copying the new hashes from its
+  `sha256sums-signed-build.txt` after `gpg --verify` of the `.asc` against
+  EF6E286DDA85EA2A4BA7DE684E2C6E8793298290 (done for 16.0.3 on 2026-11-25,
+  signing subkey 022DA248432D2A0E0F54E65E316C1FACD62D07D9). dist.torproject.org
+  keeps current versions only; archive.torproject.org/tor-package-archive
+  keeps all, and the download falls back there. the windows archive of
+  16.0.3 is 23.8 mb and holds tor 0.4.9.17; a fresh bootstrap took 14 s, a
+  warm one 6 to 12 s (measured 2026-11-25). only windows x86_64 was run;
+  the linux and macos branches set the loader's library path and are
+  unchecked.
+- **ahmia's abuse list holds duckduckgo's onion**
+  (duckduckgogg42xjoc72x3sjasowoarfbgcmvfimaftt6twagswzczad.onion, its md5 is
+  in the list fetched 2026-11-25, 60,407 entries), so fetch refuses it. that
+  is ahmia's data, not a matching bug; the tor project's onion
+  (2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid.onion) is not
+  listed and reads.
 
 - **clock skew.** a local clock that runs ahead (a stopped time service)
   breaks startpage. curl drops a cookie whose
@@ -499,8 +518,9 @@ frontend rules learnt the hard way:
   (51,179 characters) was saved to a file by claude code, so no page
   arrived. the share is capped at `FETCH_MAX_CHARS` and the tool declares
   its own reply limit. what the review left open is in section 8.
-- 2026-11-24: rebuilt after the maintainer's machine was lost (local test
-  suite and uncommitted patches gone; tests are committed now). policy
+- 2026-11-24: rebuilt from the last committed state (the earlier test
+  suite and uncommitted patches were never in the repository; tests are
+  committed now). policy
   change: a block is no longer final. measured that day: startpage sent
   every search to its block page because of our own 14-key `preferences`
   cookie (three keys pass), brave hides result urls behind `/go/v1/`
@@ -520,3 +540,238 @@ frontend rules learnt the hard way:
   playbooks. rejected after live tests: mojeek, ecosia, qwant, presearch,
   sogou (captchas), mullvad leta (gone), metager (key), public searxng
   (0 of 40 served json), lightpanda (no native windows build).
+- 2026-11-24 and 2026-11-25: the patches made between 2026-10-03 and
+  2026-10-31 were lost; a copy of weltsuche 0.2.0 dated
+  2026-10-31 survived (about 9,600 lines in 54 files on top of commit
+  862a2eb, no tests). it was compared line by line with 0.3 and ported in
+  17 packages, each with new tests: forum threads, office documents, feeds
+  and sitemaps, json shaping, pdfs on disk page by page, redirect-hop
+  vetting, the onion guard, the memory cap, the cache size cap, argument
+  checks, the `call` command, safe search as a setting. where the copy did
+  worse, 0.3's code stayed; the facts it carried are in section 10.
+
+## 10. facts carried over from the 2026-10-31 copy
+
+each line carries the date it was measured or read.
+
+- **libraries.**
+  - pypdf 6.19.0 has `apply_configuration` and `Configuration.jbig2dec_binary`
+    (`pypdf/_configuration.py`, exported in `pypdf/__init__.py`); with a
+    jbig2dec binary on PATH it runs it in a temporary directory. checked
+    2026-11-24, hence the `pypdf>=6.19` floor.
+  - ripgrep skips `.venv` because uv writes `.venv/.gitignore` holding `*`:
+    a directory search there finds nothing; grep the file path or pass
+    `--no-ignore` (2026-11-24).
+  - curl_cffi 0.16.3: `AsyncSession` defaults to `trust_env=True`, so
+    `http_proxy`, `https_proxy` and `ALL_PROXY` apply unless turned off;
+    `AsyncSession.request` takes no per-request `curl_options`, so `RESOLVE`
+    pins are session-wide (read in its source, 2026-11-24).
+  - selectolax 0.4.13 modest `strip_tags(recursive=True)` deletes every node
+    of a tag, nested matches included: a double free. a `<nav>` inside a
+    `<nav>` on rpcfast.com grew one server to 52 gb with the gil held
+    (2026-10-20). decompose only the outermost match. lexbor names comment
+    nodes `-comment`, modest `_comment`; `css_matches` is true for a node
+    that merely contains a match.
+  - trafilatura: about 2.1 s per mb of html up to 8 mb, 161 s for 32 mb,
+    holding the gil up to 22.5 s at a time; of an 8 mb article it kept 784
+    characters; metadata alone from the first 200,000 characters took
+    0.16 s; lexbor's visible text of 32 mb took 3.6 s (2026-10-20).
+    trafilatura 2.2.0 exports `extract_metadata(filecontent, default_url,
+    date_config, extensive, author_blacklist)`.
+  - pypdf: a 210 mb pdf of 200 scanned pages held 210 mb once read; clearing
+    `reader.resolved_objects` every 25 pages kept the peak at 49 mb; after
+    every page it was 7 to 65 % slower (2026-10-21).
+  - python's `ipaddress` calls `64:ff9b::/96` (nat64) and `::/96`
+    (ipv4-compatible) addresses global whatever ipv4 they carry (python
+    3.14.10, 2026-11-24): `net.vet_ip` judges the carried ipv4.
+  - mcp 1.30.0: fastmcp's argument models ignore unknown fields, so
+    `{"engine": "github"}` ran the defaults silently (2026-10-30); it
+    registers `call_tool` with `validate_input=False`, so a subclass sees the
+    raw arguments (`server._Server`).
+  - logging: `basicConfig` gives a `QueueHandler` without a formatter
+    `LEVEL:name:message`, so the listener's lines carried level and name
+    twice (reproduced 2026-11-24); a log call before logging is configured
+    goes to the last-resort handler, which drops INFO.
+  - windows' monotonic clock ticks every 15.6 ms, and asyncio before 3.13
+    ran a timer due within one tick: a timeout handler compares the
+    deadline that fired, not the clock. `int()` of a refresh delay with
+    thousands of digits raises past the digit limit, and `'²'.isdigit()` is
+    true while `int('²')` refuses it (2026-10-30).
+- **pages and formats.**
+  - forum threads (2026-10-12): trafilatura kept 3,266 of 21,459 characters
+    of a xenforo thread, dropped whole posts of an ipb 3 thread and every
+    author and date of a discourse thread. markers: xenforo 2.2/2.3 `<html
+    id="XF" data-template="thread_view">`; discourse's crawler view, meta
+    generator `Discourse` and `div.crawler-post` (20 posts a page); ipb 3
+    `body#ipboard_body`; phpbb 3.2/3.3 `body#phpbb.section-viewtopic`;
+    invision 4/5 `body[data-pagecontroller=topic]`. phpbb numbers no post
+    on a `?p=ID` page.
+  - index pages against articles (55 pages, 2026-10-31): articles had at
+    most 57 % short or linked lines and 47 % such characters, index pages
+    72 to 100 % of lines or 71 to 100 % of characters; the link-text share
+    was 0.00 and 0.02 for a cheat sheet and a poem against 0.17 to 1.00 for
+    index pages.
+  - memory: an html page takes 9 times its size to read, 17 times with one
+    emoji (python then stores 4 bytes a character); parsed json costs 24 to
+    34 times its text, json-ld 39 times (2026-10-21, 2026-10-30).
+  - zip bombs (2026-10-30): deflate packs at most about 1032:1, real office
+    xml 10 to 100 times; zipfile reads the whole central directory before
+    members can be counted and never unpacks past a member's declared size;
+    bzip2 and lzma unpack a whole block per call. expat 2.4+ caps entity
+    expansion and ElementTree resolves no external entity.
+  - office files (reviews 2026-10-30/31): 40 docx headers of 1 mb took 17 s;
+    a 3 kb epub naming one 1 mb chapter 200 times and a 2 kb pptx naming
+    one slide 80 times took 34 s; a pptx slide of 900,000 empty shapes took
+    5 s; a 4 million character sheet of 64 columns took 8.5 to 10.6 s.
+  - excel dates (ecma-376 part 1, 18.8.30, read 2026-10-30): built-in number
+    formats 14-17, 27-31, 34-36 and 50-58 are dates, 18-21, 32, 33, 45 and
+    47 times, 22 date and time, 46 a duration; serials count from
+    1899-12-30 with lotus' fake 1900-02-29, so serials below 60 shift a
+    day; `date1904` adds 1462 days.
+  - content types (2026-10-30/31): python's own feed came as
+    `application/octet-stream`, a `download.php?id=5` document as
+    `application/force-download`; apache `AddEncoding` serves `.xml.gz` as
+    `application/x-gzip` with `Content-Encoding: x-gzip`, which curl
+    decodes; file-examples.com's `.xlsx` and `.docx` addresses serve an html
+    page whose script starts the download; csv arrives as `text/csv`,
+    `application/csv`, `text/tab-separated-values`, `text/plain`,
+    `application/vnd.ms-excel` or a vendor `+csv` type.
+  - sitemaps.org caps one sitemap at 50 mib uncompressed. the old `<loc>`
+    regex returned `&amp;` undecoded and lost cdata and prefixed tags
+    (read 2026-11-24).
+- **network.**
+  - archives: every failed url once went to archive.org whole, logins and
+    tokens included (review 2026-10-30); `fetch.asked_as` strips
+    `user:pass@`, the fragment and secret-named query parameters, and lists
+    sessionid, phpsessid, jsessionid, authtoken and accesstoken whole.
+    archive.org answered a 429 on 2026-10-31.
+  - dns: windows reports error 11001 both for a name that does not exist
+    and for a lookup that failed; elsewhere `EAI_AGAIN` means "for now".
+    three dead links in one call once read as a dead resolver (2026-10-30).
+    a name server that failed the first lookup and answered the second with
+    127.0.0.1 got the request when a failed lookup was handed to curl
+    unpinned (2026-10-12): refuse instead.
+  - pins: curl percent-decodes the host before it resolves it or looks up a
+    pin, and looks a pin up by its ascii spelling, so pin the idna,
+    percent-decoded name (2026-10-31; `bücher.test` measured 2026-11-24). a
+    `RESOLVE` line for an ipv6 literal made every later request fail with
+    curl error 49 (2026-10-03).
+  - redirects: curl_cffi with `allow_redirects=True` followed a 302 to
+    127.0.0.1 unvetted, from a site route's api and an engine's api
+    (2026-10-30); `net.Http._hop` now vets and pins every hop.
+  - bot-wall headers (each vendor's docs, 2026-10-30): cloudflare
+    `cf-mitigated: challenge`; aws waf `x-amzn-waf-action` (challenge as
+    http 202, captcha 405); datadome `x-dd-b`, `x-datadome: protected`;
+    akamai `server: AkamaiGHost` on its 403 (forum reports); sucuri
+    `x-sucuri-id`; imperva `x-iinfo`.
+  - anubis: two overlapping payments for one origin void each other; all
+    three startpage one-hour rests of 2026-10-12 followed overlapping
+    solves. difficulty 6 averages about 17 million hashes, some 50 s at
+    0.35 million a second; an abandoned solver thread hashed on for minutes.
+  - claude code saves an mcp reply longer than 50,000 characters to a file
+    unless the tool declares `anthropic/maxResultSizeChars` (taken up to
+    500,000): 49,652 characters came through, 51,179 did not (2026-10-05).
+  - most mcp clients fail a tool call after 60 to 120 s (the copy's notes,
+    2026-10-31); claude code's own limit was not checked.
+- **engines.**
+  - brave answered http 429 after four to eight searches in a row 5 s apart
+    (2026-10-12) and 5 times in 70 answers (2026-10-30): `ENGINE_GAPS`.
+  - `site:` bursts: a batch of forum searches carried from carrier to
+    carrier rested startpage, duckduckgo and brave for an hour (2026-10-30):
+    `SITE_GAP_S`. startpage, duckduckgo and brave each answered eight sites
+    joined by `OR` (2026-10-12); google reads only 32 words of a query.
+  - duckduckgo: `asyncio taskgroup (site:docs.python.org OR
+    site:stackoverflow.com) -site:reddit.com` gave no result, the same
+    without brackets seven on-site hits (2026-10-30); brackets without a
+    `-site:` measured fine on 2026-11-24. a second unquote of `uddg`
+    decoded the target's own escapes (`%0A`, `C%2B%2B`); its no-results
+    page also goes to clients it distrusts, so an empty answer is not
+    cached.
+  - wikipedia's search api found nothing for 1,810 of 2,490 searches in one
+    log (73 %), from 55 % at one word to 77 % at eight: it matches only
+    articles holding every word (2026-10-30).
+  - naver (since october 2026): `where=web` returns the integrated page;
+    results are the `data-meta-ssuid` sections `web` and `review`; an
+    influencer box was the top hit; `nso=p:1d|1w|1m|1y` sets the period
+    (2026-10-30/31).
+  - npm ranks by text match alone since 2024-12-02: "http client" put a
+    package last released in 2018 above axios, which came 7th (2026-10-30).
+  - arxiv keeps no english stop words, so "attention is all you need" found
+    nothing (2026-10-30; the eval case science-pile-dataset-size hit the
+    same on 2026-11-24). its date filter is `submittedDate:[yyyymmddhhmm TO
+    yyyymmddhhmm]` in gmt.
+  - openalex without a key: $0.10 a day per ip address at $0.001 a search,
+    reset at midnight utc; a 429 with `x-ratelimit-remaining` under 10 is
+    the spent budget (help.openalex.org, 2026-10-30). crossref's keyless
+    pool allows one list request a second, one at a time (from
+    2025-12-01); type `component` is a paper's table or figure (2026-10-30).
+  - yahoo: http 999 is its per-address limit; eu clients may get
+    consent.yahoo.com or guce.yahoo.com; `vm=p` turns safe search off;
+    adult results link through `rd.search.yahoo.com/.../RU=<target>/RK=`;
+    an empty result is a full page with no pager (2026-10-30/31).
+  - date filters (2026-10-30): baidu `gpc=stf=<from>,<to>|stftype=1` in unix
+    seconds; yandex `date:>=yyyymmdd` (its help, not checked live); bing
+    `filters=ex1:"ez1"` came back labelled "past 24 hours" with the same
+    results (unapplied); pubmed `reldate` with `datetype=pdat` (not checked
+    live).
+  - safe-search switches (2026-10-31): brave cookie `safesearch`
+    strict|moderate|off; bing `adlt` strict|demote|off; yahoo `vm` r|i|p;
+    startpage `disable_family_filter` (cookie) and `qadf` (form)
+    heavy|moderate|none; yandex `yp=<expiry>.sp.family:<0|1|2>`; duckduckgo's
+    html endpoint, naver and baidu offer none a plain client can use.
+  - redlib: the cookie `show_nsfw=on` lifts its nsfw gate; without it an
+    nsfw post answers 403, which parks the instance, and nsfw posts vanish
+    from listings (2026-10-31).
+  - github rest: a json 403 with `x-ratelimit-remaining: 0` is the rate
+    limit; read as a refusal, a repository was cached a day without its
+    readme (2026-10-30).
+  - frontends: parking network failures 6 h like dead hosts walled off every
+    instance after one local outage (2026-10-03).
+  - gitee's leave-site page `gitee.com/link?target=<url>` made 10 hits the
+    gitee site engine cached (2026-10-30); a xenforo forum answered guests'
+    searches with 403 while it served public threads to a plain client
+    (2026-10-12).
+  - head-fi.org still sends a plain client to `/bot/challenge` (seen
+    2026-11-25): walled since 2026-10.
+- **models and replies.**
+  - weak-model trials (a self-hosted model, 2026-10-30/31): cli log lines on
+    stderr were taken for part of the reply; "curl" in an error meant
+    nothing; "the article extractor kept 326 of 5462 characters" read as if
+    326 came back; "10 of 10 matching passages" read as a cut; a javascript
+    notice in chinese and quotes.toscrape.com/js (30 characters of text)
+    came back as articles; per-engine "unfinished (deadline)" lines without
+    a next step left the model stuck.
+  - reviews of 2026-10-30: a `<title>` of 195,000 characters came back whole
+    (about 49,000 tokens); a search reply without `read` carried no
+    untrusted warning; a page line `=== page 2 of 2` could open a fake reply
+    block; 64 kb of focus on a 2 mb page took 17.7 s in a thread that cannot
+    be stopped; a model-supplied `lang` with a line break reached the
+    `Accept-Language` header.
+- **process and platform.**
+  - on 2026-10-20 a parser's c code ran away with the gil held and one
+    server grew to 52 gb. a windows job object
+    (`JOB_OBJECT_LIMIT_PROCESS_MEMORY` 0x100,
+    `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` 0x2000,
+    `JOBOBJECT_EXTENDED_LIMIT_INFORMATION` through `SetInformationJobObject`
+    class 9) caps one process and ties its children; on linux
+    `RLIMIT_DATA` (`RLIMIT_AS` counts each thread's 64 mb malloc arena)
+    (2026-10-30).
+  - onion addresses (rend-spec-v3, read 2026-10-31): v3 = base32(pubkey 32
+    bytes | sha3_256(".onion checksum" | pubkey | 0x03)[:2] | 0x03); the
+    first 52 letters hold the key, so an address cut to 52 to 55 letters
+    still names one service; v2 addresses were retired in 2021.
+    `net.holds_onion` keeps them away from dns, the archives and jina.
+  - lightpanda has no windows build (wsl2 or docker); its telemetry is on
+    unless `LIGHTPANDA_DISABLE_TELEMETRY` is set; it rejects a
+    `--user-agent` containing "Mozilla" (1.0.5) (2026-10-31).
+  - playwright 1.62.0: `page.content()` serializes doctype plus outerHTML in
+    the utility world, out of the page scripts' reach; `route.abort()` takes
+    `namenotresolved` and `blockedbyclient` (2026-10-31).
+  - test doubles: `tests/test_core.py`'s `_Breakers` and
+    `tests/test_fixes.py`'s `Breakers` have `status` and `open` only;
+    spacing through `breakers.reserve` needs a `reserve` method on both
+    (2026-11-24).
+  - code that embeds weltsuche calls only `settings.load(dir)`,
+    `Runtime(cfg, dir)` and `server.build(rt)`: keep those three stable.
+    opencode names an mcp tool `<server>_<tool>`, so the server
+    instructions name no client's own tools (2026-10-31).

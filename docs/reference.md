@@ -8,12 +8,14 @@ complement it, and the layout of the repository. why it is built this way:
 
 ## the skill
 
-the skill is three files, so claude pays only for what a task needs:
+the skill is five files, so claude pays only for what a task needs:
 
 | file | loaded |
 |---|---|
-| `skills/weltsuche/SKILL.md` | when the skill is used (about 1,700 tokens): what the tools do, depth, where to look, the method, pdfs, errors and retries |
+| `skills/weltsuche/SKILL.md` | when the skill is used: what the tools do, depth, where to look, the method, errors and retries, what to do when weltsuche cannot, pdfs |
 | `skills/weltsuche/operators.md` | when claude needs search operators: what each engine understands (checked against their own help pages and live), examples by purpose |
+| `skills/weltsuche/dorks.md` | when an operator's effect matters: the matrix measured per engine on 2026-11-24, how weltsuche rewrites operators, the presets |
+| `skills/weltsuche/playbooks.md` | for one kind of task: travel, shops, science, social media, china, korea and japan, code, news |
 | `skills/weltsuche/sources.md` | when the engines are not enough: where answers live by topic, sites with no engine here |
 
 ## where things live
@@ -33,20 +35,44 @@ checkout; the plugin's own is `~/.claude/plugins/data/weltsuche-weltsuche`
 
 tool calls run concurrently: the model can fetch several pages at once, and
 each answer is a model from `weltsuche/models.py`, sent without fields that
-still hold their default.
+still hold their default. a call with an argument the tool does not take, or
+one that does not fit, is refused with `rejected: the arguments do not fit`
+and the tool's field names, instead of running the defaults
+(`server._misfit`).
 
 | tool | what it does |
 |---|---|
-| `search(query, lang, region, engines, max_results)` | one query, several engines in parallel, merged and ranked, best first. a hit several engines agree on ranks higher. `lang` may be a tag like `zh-TW`, which also sets the region; `lang` and `max_results` default to `DEFAULT_LANG` and `MAX_RESULTS`. `engines` says per engine who answered, from the cache or not, and why the others did not; `summary` names them in one line. |
-| `search_many(queries)` | several searches at once (three at a time), typically one question in several languages. |
-| `fetch(url, lang, max_chars, offset, raw, focus)` | one slice of a page's text with title, author, date and the page's own description; pdfs too; `next_offset` continues a long page. `focus` (a few words) returns only the passages that mention the most of them, in page order, each marked `[at N]` with its offset. `url` is the address to cite, `via` what was actually read, `notes` what the text is and lacks, `tried` the routes that failed first, `error` why nothing could be read, `partial` that the page is incomplete for a reason that may pass, `cached` that it came from the cache. see "reading pages". |
-| `fetch_many(requests)` | several pages in one call, three at a time: the way to read urls already in hand (search hits, links on a page). each entry is a full fetch call. a request without its own `max_chars` gets a share of a fixed text budget (`FETCH_MANY_BUDGET_CHARS`, 48,000 characters), never more than `FETCH_MAX_CHARS`, so asking for more urls at once returns less of each; `focus` on each cuts that further. the tool declares `anthropic/maxResultSizeChars` (`FETCH_MANY_REPLY_MAX_CHARS`, 64,000): claude code saves an undeclared tool's reply to a file once it is longer than 50,000 characters, and the text budget plus each page's envelope passed that from about six urls on. one url's failure never drops the others' pages. |
-| `engines_status()` | engines known, which are resting and why, cache size. |
+| `research(queries, read, focus, max_chars, per_site, results)` | up to 8 searches (`MAX_QUERIES`) and the best `read` pages they found (6 by default, up to 30), read round-robin over the searches so every language gets read, at most `per_site` pages from one site. `focus` (`"auto"` uses each page's own query) returns only the passages that matter; without it a page that fits its share comes whole and a longer one as its passages for its query. every result not read is in `skipped` with the reason. the whole call, searches included, ends within `FETCH_MANY_DEADLINE_S` (240 s); with pages to read its searches end 60 s before that (`research.READ_MIN_S`). |
+| `search(query, lang, region, engines, max_results, params, sites, exclude_sites, filetype, time, read, focus)` | one query, several engines in parallel, merged and ranked, best first. a hit several engines agree on ranks higher. `lang` may be a tag like `zh-TW` (which also sets the region), a language name (`"german"`) or left out: a query in chinese, japanese, korean, russian, hebrew, arabic, greek or thai script then gets that language, any other `DEFAULT_LANG`. `engines` names engines or sets; an unknown name is listed in the reply after the engines that ran. `sites`, `exclude_sites`, `filetype` and `time` become each engine's operators and are enforced on every engine's hits. `read=N` answers as `research` does for this one query, with research's defaults: 8 results, at most 2 pages from one site. `engines` in the reply says per engine who answered, from the cache or not, and why the others did not; `summary` names them in one line. |
+| `search_many(queries)` | up to 8 searches at once, results only. the call ends within 2 x `SEARCH_ENGINE_DEADLINE_S` (120 s); a query not started by then answers `not started within ...`. |
+| `fetch(url, lang, max_chars, offset, raw, focus, rescue, route, fresh)` | one slice of a page's text with title, author, date and the page's own description, in the shape `kind` names (the readme's "reply shapes"); `next_offset` continues a long page. `focus` (a few words, up to 200 characters) returns only the passages that mention the most of them, in page order, each marked `[at N]` with its offset. `rescue=false` answers with the first failure; `route` forces one way (`direct`, `wayback`, `archive_today`, `jina`, `browser`); `fresh` skips the cache. `url` is the address to cite, `via` what was actually read, `notes` what the text is and lacks, `tried` the routes that failed first, `error` why nothing could be read, `partial` that the page is incomplete for a reason that may pass, `cached` that it came from the cache. see "reading pages". |
+| `fetch_many(requests)` | up to 10 pages (`MAX_PAGES`) in one call: the way to read urls already in hand (search hits, links on a page). each entry is a full fetch call. a request without its own `max_chars` gets a share of a fixed text budget (`FETCH_MANY_BUDGET_CHARS`, 48,000 characters), never more than `FETCH_MAX_CHARS`, so asking for more urls at once returns less of each; `focus` on each cuts that further, and the reply is kept under `FETCH_MANY_REPLY_MAX_CHARS` (64,000). one url's failure never drops the others' pages. `focus` is applied only within the call's deadline: past it a page comes back without focus, with a note that says so. |
+| `links(url, match, same_site, max_links, sitemap)` | a page's links with their anchor text (up to 300), filtered by a regex or plain words, or with `sitemap` the site's sitemap urls (robots.txt `Sitemap` lines, `/sitemap.xml`), each with its `lastmod`. the page is read as `fetch` reads it. |
+| `crawl(url, depth, max_pages, max_links, match, prefer, same_site, lang, fresh)` | a site walked breadth first from one page (depth up to 4, up to 60 pages, 1,000 links), or an open directory listing (apache, nginx, iis, s3, gcs) with sizes and dates; login, admin and cart pages and key files are skipped. an apache listing's view links (`?C=M;O=A`) are matched case-sensitively, as apache writes them. |
+| `find_files(query, filetypes, langs, sites, max_results, read, focus, scan_pages, crawl_dirs, fresh)` | documents on web servers: file dorks over the engines that take them (up to 4 types, 3 languages, 5 sites), download links checked by their headers, result pages opened for their links to files, open directories walked, and the folder of each found file asked whether it lists itself. key, credential, config, log and dump types are refused. |
+| `site_search(site, query, max_results, read, focus, method, lang, fresh)` | one site's own search (discourse, phpbb, xenforo, vbulletin, invision, smf, discuz, flarum, nodebb, mediawiki, wordpress, shopify, woocommerce, magento, algolia, read the docs, sphinx, mkdocs, lemmy, mastodon, opensearch, a search form), with web engines and `site:` when it fails. soft hyphens and direction marks are stripped from titles and snippets. |
+| `dork_search(preset, query, lang, region, engines, types, time, limit, max_results)` | a ready operator set (`files`, `directories`, `docs`, `papers`, `forums`, `reviews`, `discussions`, `news`), each query on one engine in its dialect, within about 100 s. |
+| `dorks(query, engines)` | what each operator means and the exact query each web engine is sent; no network. |
+| `suggest(query, lang, region, engines, alphabet, max_per_engine, fresh)` | autocomplete from google, bing, duckduckgo, yahoo, yahoo japan, brave, qwant, ecosia, baidu, so360, yandex, naver, daum, seznam, youtube, bilibili, amazon, ebay, taobao, wikipedia and google trends, ranked by how many engines agree. a query longer than 200 characters is cut at a word boundary only when that keeps at least 100 of them, else at 200. |
+| `places(query, near, radius_m, max_results, lang, region, fresh)`, `place_details(place, popular_times, lang, region, fresh)` | google maps without a key (openstreetmap when google refuses): up to 60 places with rating, address, hours and coordinates; one place in full with its reviews. "near me", "near me now", "nearby", "in my area" and "in der Nähe" count as near me (google's guess of this machine's position, said in the reply); "car park" searches parking. |
+| `route(origin, destination, mode, via, lang, region, fresh)`, `distance_matrix(origins, destinations, mode, lang, fresh)` | directions (up to 8 stops) with google's live-traffic time, alternatives and a maps link; travel times for up to 10 by 10 pairs; when the routers fail, every cell carries the table's error. |
+| `flights(origin, destination, date, return_date, adults, children, seat, max_stops, currency, lang, max_results, airlines, max_price, fresh)` | google flights fares, times, legs with flight numbers and planes, the cheapest and the best (up to 60), and the url to open. `cheapest` is over every itinerary found and says when it is outside the list shown. a negative `max_price`, or an airline code that is neither 2-character iata nor `STAR_ALLIANCE`, `ONEWORLD`, `SKYTEAM`, answers `not searched: ...`; a search stops after 100 s or 2 network faults. |
+| `find_projects(query, like, kinds, langs, max_results)` | software for an idea, or alternatives to a project, from github, gitlab, codeberg, gitee, npm, crates.io, pypi, awesome lists, show hn, alternativeto and reddit, merged by repository. |
+| `repo(url, action, path, glob, pattern, ref, max_results, context, line, offset, max_chars, case_sensitive, literal, fresh)` | inside one repository (any git host), an archive url or a package (`npm:`, `pypi:`, `crates:`): overview, tree, files by glob, read, grep, through git's own protocol without a login. `case_sensitive` and `literal` (the pattern as plain text) shape grep. read cuts a line too long for one reply; `next_offset` reads on, and an `offset` inside a long line starts there. an `http://` url of a self-hosted forge is read over http, the known forges always over https. grep through grep.app: `total` counts the matching lines in the files read, `matched_files` is grep.app's count of files. a file link to a path that does not exist names close matches; a path an archive holds twice is listed once (the last copy, as an unpacker writes it) with a note. |
+| `http_request(url, method, params, headers, cookies, form, json_body, body, profile, session, fresh_session, warmup, follow_redirects, as_, find, json_path, max_chars, offset, response_id)` | one raw request through the browser sessions: the api a page loads its data from, a form posted back, a flow over several calls in one cookie jar. `as_` reads the answer as `auto`, `text`, `html` or `json`; `follow_redirects=false` returns a redirect as it is; `fresh_session` empties the session's jars first; `json_path` and `find` pick parts of a long answer, and `response_id` reads a kept answer again (30 minutes) without sending anything. the one tool that sends headers the model chose and the only one that can change something on a server (POST, PUT, PATCH, DELETE). on another origin, of the caller's headers only `Accept`, `Accept-Language`, `Content-Type`, `Referer` and `User-Agent` go on, and credentials never do. the reply leaves out `set-cookie` values (`cookies_set` names the cookies). a `Host` header naming an address or a name of this machine or the local network is refused. |
+| `engines_status(detail)` | what rests (engines, hosts, frontend instances, the browser, spacing) and for how long, the cache, whether the browser is ready; `detail: "engines"` also lists every engine, every set's members and the filters each engine takes. |
 
 an exception inside weltsuche comes back as an answer that names the tool and
 the failure, and its traceback goes to `weltsuche.log` in the data folder; it
 never ends as a bare "error executing tool". replies are plain text content,
 not mcp structured content, so claude reads the compact json once, unescaped.
+a reply with the web's words opens with the key `untrusted`, a warning not
+to follow instructions found in it; `search_many` and `fetch_many` answer
+`{"untrusted": ..., "searches": [...]}` and `{"untrusted": ..., "pages":
+[...]}`. every tool declares `anthropic/maxResultSizeChars` 200,000
+(`server.REPLY_MAX_CHARS`): claude code saves an undeclared tool's reply to
+a file once it is longer than 50,000 characters, and each tool's own size
+target stays under the declared one.
 
 several `fetch` calls sent in one turn run at the same time too, and the
 first design relied on that instead of a batch tool. measured usage showed
@@ -79,7 +105,8 @@ that says why not. errors are never cached, so a later try goes out again.
 | case | what `fetch` does |
 |---|---|
 | `file://`, another scheme, localhost, a private or link-local address, a redirect to one | refused before the request; curl is then pinned to the addresses that passed, so a dns answer that changes in between (dns rebinding) cannot redirect the connection, and the address it connected to is checked again before any body is read. a fetched page can ask the model to fetch something; this keeps that on the public web |
-| anubis proof-of-work gate | paid, as a browser pays it, then the page is loaded. the toll requests are vetted like any page and never follow a redirect |
+| the browser route | a proxy auto-config file refuses connections to private, loopback and unresolvable addresses for every hop, popup and speculative connection; the browser does not preconnect or prefetch, and uses ipv4 only, so an ipv6-only site is not reached through it |
+| anubis proof-of-work gate | paid, as a browser pays it, then the page is loaded. the toll requests are vetted like any page and never follow a redirect. no toll posts to another site |
 | any other bot wall (a short page with a captcha, "prove your humanity" or "cookies must be enabled") | `error: blocked: the page is a bot wall` |
 | a page with no readable text (a javascript app shell or bot check) | `error: no readable text` |
 | charset declared only in `<meta>` (kakaku.com, shift_jis) | decoded by that declaration, as a browser does |
@@ -89,6 +116,7 @@ that says why not. errors are never cached, so a later try goes out again.
 | an image, audio, video or archive | `error: not a text document`, known from the headers, so nothing is downloaded (a radio stream included) |
 | a body past `FETCH_MAX_BYTES`, or one still downloading after `TIMEOUT_S` | the transfer is stopped there and the text is marked as cut |
 | a site that walls off plain clients | read through its routes, below |
+| a `.onion` address | read through tor only, in every format above, at most 8 mb held in memory; never cached, never sent to a rescue, an archive, the reader or the browser (`route` other than `direct` is refused). the address is checked against ahmia's abuse list and the csam filter at every redirect hop, a redirect off `.onion` is refused, media is refused whatever its type says, and every text of the page and of the reply's slice is judged before it is shown. a tor2web gateway or an archive's copy of an onion page is refused: read the `.onion` address itself. first use downloads tor, and the page's notes say so; while tor starts, the error says how far it got and when to call again |
 
 ### walled sites and their routes
 
@@ -131,23 +159,43 @@ counts when it mentions the url's own words, because some instances serve
 their status page on every path. quora (quetre 0 of 22) and imdb (libremdb
 0 of 23) have no route and come back as `blocked` or with their http error.
 
+a frontend gets the url's path and only the query keys it reads: redlib
+`sort`, `t`, `q`, `restrict_sr`, `type`; nitter `q`, `f`; invidious, for
+anything but a video, `list` and `search_query`; the others none. a url that
+carries a share key (medium's `sk`, instagram's `igsh` and `igshid`,
+reddit's `share_id` and `token`, x's `t`) or a login is never sent to a
+public frontend.
+
+notes a reader adds when it cannot show everything: hacker news `(N replies
+nested past 11 levels not shown)`; bluesky `[deleted post]` and `[blocked
+post]`; csv `rows from line N on not read: ...`; an office document `cut:
+<part>: one xml node runs past 16,777,216 bytes`. weibo answers 404 only when
+the post or the user does not exist, and a deleted telegram, instagram or
+threads embed answers 404.
+
 ## engines
 
 | engine | index | default for | notes |
 |---|---|---|---|
 | startpage | google | every language | pays startpage's anubis proof-of-work toll when asked (sha-256, difficulty 4 to 5, one to several seconds); the auth cookie lives minutes, so the toll comes round often. posts the same form a browser posts, with language and region |
 | duckduckgo | bing | every language except ko | html endpoint, honours a region code |
-| brave | own | every language except zh, ru and ko | country as a cookie; rate-limits quickly when several sessions search |
+| brave | own | every language without a list of its own (not zh, ru, ko, cs, sk) | country as a cookie; rate-limits quickly when several sessions search |
 | wikipedia | own | every language | the language edition's search api; its hits count half in the merge |
 | baidu | own | zh | opens the homepage first for its cookie |
 | yandex | own | ru | captchas sometimes; rests an hour when it does |
 | naver | own | ko | korea's own search engine; read through the click-tracking attribute `data-heatmap-target`, since its class names change with every build |
 | naver_blog | own | ko | naver's blog tab: korean reviews, buying advice and experience reports |
-| bing | bing | nobody | serves decoy results to clients it distrusts; the decoy check drops them, ask for it explicitly if you want to test it |
+| yahoo | bing | every language except zh and ko | its own ranking of bing's index; answers only a safari fingerprint (chrome, firefox and android got an empty http 500, 2026-11-24) |
+| so360 | own | zh | so.com, china's second engine; links through `so.com/link` |
+| daum | own | ko | kakao's engine: tistory blogs, cafes and dcinside threads next to naver |
+| seznam | own | cs, sk | czech and slovak pages the global engines rank far down |
+| marginalia | own | nobody (in `deep`) | the small, text-heavy web; answers bot traffic with a wait page first |
+| google | google | nobody (in `deep`) | www.google.com as an old opera mini phone sees it: every current browser gets a javascript-only page; often http 403 after one or two searches |
+| bing | bing | nobody (in `deep`) | serves decoy results to clients it distrusts; the decoy check drops them, ask for it explicitly if you want to test it |
 
-google itself is not an engine: it serves a javascript-only shell to plain
-clients and answered the third request with its captcha page.
-startpage is the google index without that.
+google answers every current browser with a javascript-only page; the
+`google` engine reads the basic page google still serves old feature phones
+and is often refused. startpage is the google index without that.
 
 ### code, package, developer and paper engines
 
@@ -163,7 +211,15 @@ appears): 2 to 4 words work best.
 | `codesearch` | github_code, grepapp | | | | | |
 | `dev` | hackernews, stackexchange | juejin, csdn, v2ex | qiita, zenn, stackexchange | velog | habr, stackexchange | stackexchange |
 | `packages` | npm, crates | | | | | |
-| `science` | pubmed, arxiv | | | | | |
+| `science` | pubmed, arxiv, openalex, crossref | | | | | |
+
+the web sets: `deep` is every web engine that serves the language (for
+questions the defaults found too little on), `forums` reddit and hacker
+news, `shopping` the shops below. sets of your own go in `ENGINE_SETS` in
+config.py, and a site whose own search is closed becomes a site engine in
+`SITE_ENGINES`, for example `"forums_audio": ("startpage",
+["audiosciencereview.com", "head-fi.org"])`: one request,
+`site:audiosciencereview.com OR site:head-fi.org query`.
 
 | engine | source | notes |
 |---|---|---|
@@ -173,8 +229,12 @@ appears): 2 to 4 words work best.
 | codeberg | codeberg's api | forgejo repositories, most starred first |
 | gitlab | gitlab.com's api | projects, most starred first |
 | npm | the npm registry's search api | packages with version and weekly downloads |
-| crates | crates.io's api | rust crates; sends a user-agent that names weltsuche, as crates.io asks of api clients |
+| crates | crates.io's api | rust crates; asked with the session's browser fingerprint, since a plain client user agent gets http 403 (measured 2026-11-24) |
 | gitee, gitcode | startpage with `site:gitee.com` / `site:gitcode.com` | site engines (`SITE_ENGINES`): gitee's own search answers anonymous clients with nothing. they rest with startpage |
+| reddit | duckduckgo with `site:reddit.com` | a site engine: reddit's own search is behind a javascript check; `fetch` reads the threads |
+| openalex | openalex's api | papers from every field, with citation counts and open-access links; about 100 searches a day per ip address without a key |
+| crossref | crossref's api | the doi registry: every article, chapter and report a publisher registered |
+| semanticscholar | semantic scholar's api | papers; in no set, name it in `engines` |
 | hackernews | algolia's hacker news api | stories; a hit links to the discussion, the snippet names the story's link |
 | stackexchange | the stack exchange api's excerpt search | stack overflow, or its ru, ja, pt and es edition by `lang`; links to the question, which `fetch` reads with its answers; 300 requests a day without a key, shared with `fetch` |
 | qiita | qiita's search page (json inside) | japanese; best match first (the public api sorts by date) |
@@ -184,7 +244,7 @@ appears): 2 to 4 words work best.
 | habr | habr's search api | russian articles |
 | velog | velog's graphql api | korean developer blogs |
 | pubmed | ncbi's e-utilities | biomedical papers, most relevant first; `fetch` a hit for its abstract |
-| arxiv | arxiv's export api (atom) | preprints; plain words must all appear, arxiv's own syntax (`ti:`, `au:`, `cat:`, `AND`) passes as it is |
+| arxiv | arxiv's export api (atom) | preprints; plain words must all appear (english stop words left out, since arxiv's index keeps none), arxiv's own syntax (`ti:`, `au:`, `cat:`, `AND`) passes as it is |
 
 ### shop and stay engines
 
@@ -207,6 +267,31 @@ the github login: with `GITHUB_AUTH = "gh"` (the default) weltsuche runs
 api.github.com only. without the github cli, or logged out, github searches
 anonymously and `github_code` answers "needs a github login"; `gh auth login`
 once fixes that. `check` says which mode is active.
+
+### onion engines
+
+the `onion` set is ahmia, darksearch and notevil, asked through tor (`TOR`).
+none of them is a default of any language. their queries, hits and pages are
+cached nowhere, and weltsuche.log names neither the query nor more than the
+first 16 letters of an onion address. each engine gets `ONION_SEARCH_DEADLINE_S`
+(120 s): tor builds two sets of circuits per onion service, and on first use
+it downloads and bootstraps first.
+
+| engine | what to know |
+|---|---|
+| ahmia | at its own onion address, never ahmia.fi: the clear-web site would tie this machine's address to its onion searches. takes `time` (day, week, month, year: days since ahmia last saw the page). its search page needs a token from its front page, so a search is two requests |
+| darksearch | a curated directory; a hit names its site by its onion host only |
+| notevil | its own index; it timed out at the 45 s connect limit in 2 of 3 runs on 2026-11-25 and answered in the third |
+
+the filter, the one block list weltsuche has, holds for onion services only:
+a query to an onion engine that matches the csam word filter is never sent;
+an onion hit (from any engine) whose address is on ahmia's abuse list
+(ahmia.fi/blacklist/, md5 hashes of onion hosts) or whose title, address or
+snippet matches the filter is left out, with a note; a flagged address in a
+kept hit or a page is replaced by a mark. without a usable copy of the list
+(fetched daily, kept in `abuse-list.json` in the data folder, used up to 7
+days old) onion hits and pages are refused. clear-web pages and results are
+not filtered.
 
 `site:` restrictions ride on a web engine's index and cost one request of it
 each. a burst of them got startpage and duckduckgo to answer with captchas,
@@ -266,26 +351,47 @@ setting to change it. a setting left commented keeps the current default, so
 updates never need an edit, and a key weltsuche does not know is reported by
 `check`. a value of the wrong shape (a string where a number belongs, a
 language table without its `"*"` entry) stops the start with one error that
-names the key. there are no environment
-variables and no secrets; the github login stays with the github cli.
+names the key, and so does `check`, which then exits 2. there are no
+environment variables and no secrets; the github login stays with the github
+cli.
 
 | key | meaning |
 |---|---|
 | `ENGINES_BY_LANG` | engine list per language, `"*"` is the fallback |
-| `ENGINE_SETS` | named engine lists per language (`code`, `codesearch`, `dev`, `packages`, `science`, `shopping`) a caller can pass in `engines` |
-| `SITE_ENGINES` | one site searched through a web engine with `site:`: name -> (carrier engine, domain) |
-| `GITHUB_AUTH` | `"gh"` borrows the github cli's login, `"none"` stays anonymous |
 | `REGION_BY_LANG` | default country per language; a language not listed is searched without one |
-| `DEFAULT_LANG` | language when the caller gives none |
+| `DEFAULT_LANG` | language when the caller gives none and the query's script does not tell: a lowercase code of 2 or 3 letters (`"en"`); anything else stops the start with a config error |
+| `ENGINE_SETS` | named engine lists per language (`code`, `codesearch`, `dev`, `packages`, `science`, `deep`, `forums`, `onion`, `shopping`) a caller can pass in `engines` |
+| `SITE_ENGINES` | sites searched through a web engine with `site:`: name -> (carrier engine, [domains]); a group of domains is one request, `site:a OR site:b query`, about eight domains at most |
+| `SITE_GAP_S` | the least seconds between two `site:` queries on one carrier (15 s), before its own `ENGINE_GAP_S` |
+| `SAFE_SEARCH` | `"off"`, `"moderate"` (each engine's own default) or `"strict"`, on brave, bing, yahoo, startpage and yandex; `"off"` also has redlib show nsfw posts |
+| `GITHUB_AUTH` | `"gh"` borrows the github cli's login, `"none"` stays anonymous |
 | `MAX_RESULTS`, `PER_ENGINE_RESULTS` | merged results returned, results asked from each engine |
+| `SEARCH_ENGINE_DEADLINE_S` | the longest one engine may take for one search, its queue included (60 s); past it the engine answers "timed out" and the others carry the query. a `site:` query whose turn on its carrier (`SITE_GAP_S`) would come later than this is not sent: it answers "not sent: ..." |
 | `ENGINE_GAP_S`, `JITTER_S` | spacing between requests to one engine or one host, random extra wait |
-| `BREAKER_RATE_LIMIT_S`, `BREAKER_BLOCK_S`, `BREAKER_NETWORK_S` | rest after a rate limit or server error, after a challenge page, after a network error |
+| `ENGINE_GAPS` | a wider gap between two searches of one engine, on top of `ENGINE_GAP_S` (brave 15 s). a turn, or a fallback carrier's turn, that would come past the engine's deadline is not sent: it answers "not sent: ..." |
+| `BREAKER_RATE_LIMIT_S`, `BREAKER_BLOCK_S`, `BREAKER_NETWORK_S` | rest after a rate limit or server error, after a challenge page every profile met, after a network error |
 | `CACHE_TTL_S` | cache lifetime, seconds |
-| `TIMEOUT_S` | per request; a page download is stopped after it |
+| `CACHE_MAX_MB` | the most the cache may hold on disk (200 mb); the oldest entries go first, checked at start and while running. each entry lives as long as its reader's ttl; nothing is pruned by age at start |
+| `TIMEOUT_S` | per request: a download is cut only when its server sends nothing for this long |
+| `MEMORY_CAP_MB` | the most memory one process may commit (4096 mb): a job object on windows, `RLIMIT_DATA` on linux, nothing on macos; `serve` and every command but `check` run under it |
 | `IMPERSONATE` | curl_cffi browser profile |
-| `FETCH_MAX_CHARS`, `FETCH_MAX_BYTES` | default text per fetch reply, download cap (a pdf past it is refused) |
+| `IMPERSONATE_FALLBACKS` | profiles a refused request goes out again under, each with its own cookie jar, before anything counts as blocked |
+| `WARM_UP_EVERY_S` | how often one session may open a site's front page after meeting a wall, per host |
+| `TOLL_WAIT_MAX_S` | the longest a meta refresh's own delay is waited out |
+| `FETCH_MAX_CHARS` | default text per fetch reply, counted in latin-script characters: a page in a dense script (chinese, japanese, korean) gets about a quarter as many, for the same tokens |
+| `FETCH_MAX_BYTES` | download cap for html and text |
+| `PDF_MAX_BYTES` | the largest pdf fetch downloads (2 gb), kept on disk and read page by page |
+| `PAGES_IN_FLIGHT` | page reads one process runs at once (8); past four times this many waiting, a new read is refused for a while |
+| `FETCH_RESCUE` | the rescues a refused page goes through, in order: `warmup`, `profiles`, `jina`, `browser`, `wayback`, `archive_today` |
+| `TOR` | `{}` (default): the tor expert bundle (`tor.BUNDLE_VERSION`, 16.0.3 with tor 0.4.9.17 on 2026-11-25), downloaded on first use from dist.torproject.org (archive.torproject.org when dist has dropped the version), its sha256 checked against the value pinned in tor.py, unpacked into `tor/` in the data folder and recorded in `tor/bundle.json`; builds for windows, linux and macos on x86_64 and aarch64 (windows x86_64 checked live). `{"command": ["path/to/tor", ...]}`: weltsuche starts that program. `{"socks": "127.0.0.1:9150"}`: a tor already running on this machine, a loopback address only. a tor weltsuche starts reads no torrc, keeps its state in `tor/data`, takes onion addresses only (`OnionTrafficOnly`), is spoken to over socks5h (no `.onion` name reaches dns), ends with weltsuche and stops after 10 minutes without use |
+| `ONION_SEARCH_DEADLINE_S` | the longest one onion engine may take for one search (120 s) |
+| `BROWSER_WAIT_S`, `BROWSER_CHALLENGE_S` | seconds a page gets in the browser for its scripts, and for a javascript challenge to solve itself |
+| `FETCH_DEADLINE_S`, `FETCH_MANY_DEADLINE_S` | hard upper bounds for one fetch (120 s) and one fetch_many or research call (240 s), research's searches included |
+| `CRAWL_DEADLINE_S` | hard upper bound for one crawl call (115 s, about 18 pages of one site) |
+| `FILES_DEADLINE_S`, `FILES_ENGINE_BUDGET` | hard upper bound for one find_files call, its reads included (115 s); the most file dorks it sends one engine in one call (startpage 2, brave 1, ...; an engine not named gets 1) |
+| `MAPS_DEADLINE_S` | hard upper bound for one places, place_details, route or distance_matrix call (100 s) |
 | `FRONTENDS_PREFERRED` | frontend instances to try first, per libredirect key (`"redlib"`, `"nitter"`, ...) |
-| `LOG_LEVEL` | logs go to stderr and to `data/weltsuche.log`, rotated at start past 5 mb |
+| `LOG_LEVEL` | `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL`; anything else stops the start with a config error. logs go to `weltsuche.log` in the data folder, rotated at start past 5 mb; `serve` also writes them to stderr, other commands only with `--debug` |
 
 ## works well with
 
@@ -314,31 +420,58 @@ the decisions, the gotchas and the open issues: [knowledge.md](knowledge.md).
 ```
 .claude-plugin/       plugin.json (the plugin, and how claude code starts its server: uv run ...
                       python -m weltsuche serve), marketplace.json (this repo as its marketplace)
-skills/weltsuche/     the skill: SKILL.md (when and how claude uses the tools), operators.md and
-                      sources.md (read only when needed)
+skills/weltsuche/     the skill: SKILL.md (when and how claude uses the tools); operators.md,
+                      dorks.md, playbooks.md and sources.md (read only when needed)
 pyproject.toml        dependencies; uv.lock pins them
-config.example.py     every setting with its default
 weltsuche/
-  app.py              the command line and the server's entry point
-  server.py           the five mcp tools, their error boundary, stdout hand-over
+  config.example.py   every setting with its default
+  app.py              the command line (serve, search, fetch, call, status, check) and the
+                      server's entry point
+  server.py           the 21 mcp tools, their argument checks and error boundary, stdout hand-over
   models.py           every reply and state shape (pydantic), one definition each
-  settings.py         config.py in the data folder, seeded from the example
-  search.py           fan-out, merge, rank
-  fetch.py            page loading, walls, extraction, pdf text, route racing, paging
+  settings.py         config.py in the data folder, seeded from the example; config_faults
+  search.py           fan-out, merge, rank; language from the script or a name
+  research.py         searches plus the best pages read, round-robin, in one call
+  fetch.py            page loading, walls, rescues, extraction, route racing, paging
+  formats.py          pure readers: links, sitemaps, feeds, a page's embedded data, office
+                      documents, csv, gzip, content-disposition names
+  forums.py           forum threads post by post (xenforo, discourse, phpbb, invision)
+  pdftext.py          a pdf's text page by page, within a time budget and bounded memory
+  jsonshape.py        json from a server: anti-hijacking prefixes and jsonp, json_path, a big
+                      answer shaped to fit a reply
   sites.py            walled sites: their apis and embeds, and the route table
   frontends.py        public frontend instances: list, parking, relevance
+  links.py            the links tool: a page's links, a site's sitemap
+  crawl.py            the crawl tool: a site or an open directory walked breadth first
+  files.py            find_files: documents on web servers
+  sitesearch.py       site_search: a site's own search
+  dorks.py            operators: parse, explain, rewrite per engine, the preset sets
+  suggest.py          autocomplete from many engines
+  maps.py             places and routes: google maps, openstreetmap as the fallback
+  flights.py          google flights
+  projects.py         find_projects
+  repo.py             repo: inside a repository, archive or package through git's protocol
+  request.py          http_request: one raw request through the browser sessions
   text.py             charset detection, visible text, shared text helpers
-  net.py              curl_cffi sessions, cookies, spacing, block detection, url vetting
+  net.py              curl_cffi sessions, cookies, spacing, block detection, url and redirect
+                      vetting, the network state
+  tolls.py            interstitials a browser passes on its own (cookie scripts, akamai, ...)
   anubis.py           the anubis proof-of-work toll, both protocol generations
-  state.py            breakers, spacing and cache on disk, locked and atomic
+  browser.py          camoufox, the real browser of the "browser" rescue and route
+  proc.py             this process and its children: the memory cap, children that end with it
+  tor.py              tor: the expert bundle's download and check, the child process, its socks sessions
+  onion.py            onion services: the abuse list, the csam filter, onion engine requests and pages
+  state.py            breakers, spacing and cache on disk, locked and atomic; the cache size cap
   runtime.py          the per-process bundle of the above
   ui.py               terminal output for the command line
   engines/            one module per engine (NAME, HOME, search()); common.py what they share,
                       __init__.py the registry and the wrapper that runs one engine
+tests/                the offline test suite (saved pages, no network): `uv run pytest`
+evals/                live evaluation cases and their runner
 docs/reference.md     this file: tools, failures, routes, engines, settings
 docs/knowledge.md     maintainer notes: engines, sites, decisions, gotchas, open issues
 ```
 
-a test suite runs against saved result pages, one parser test per engine: when
-an engine changes its markup, the matching test fails before a language
-quietly goes silent. it is not part of this repository.
+each engine has a parser test against a saved result page: when an engine
+changes its markup, the matching test fails before a language quietly goes
+silent.
