@@ -1,5 +1,5 @@
 """offline checks of tests/helpers.py: the shared doubles take what the code
-passes them, and the timing check measures the call, not the machine.
+passes them, and the timing check counts the call's own cpu time.
 run: uv run --frozen pytest -q tests/test_helpers.py"""
 
 import time

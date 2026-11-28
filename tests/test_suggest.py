@@ -1065,7 +1065,7 @@ def test_yahoo_japan_page_that_is_a_wall_rests_its_host():
     assert not asked(rt, YJ_API)
 
 
-# -- suggest -----------------------------------------------------------------------------
+# -- baidu's su answer -------------------------------------------------------------------
 
 def test_baidu_su_reads_a_suggestion_with_a_bracket():
     # the pattern stopped at the first ] before a comma: '["a],'

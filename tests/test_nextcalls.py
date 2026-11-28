@@ -85,6 +85,21 @@ def test_next_for_an_http_request_wall_and_not_for_a_post():
     assert nextcalls.for_http(request_mod.HttpReply(status=200, url="https://e.org/api")) == []
 
 
+def test_next_for_an_http_request_keeps_its_session_and_gives_fetch_no_withheld_value():
+    reply = request_mod.HttpReply(status=403, url="https://e.org/api", method="GET", session="shop",
+                                  error="blocked by the site")
+    assert calls_of(nextcalls.for_http(reply)) == [
+        ("http_request", {"url": "https://e.org/api", "warmup": True, "session": "shop"}),
+        ("fetch", {"url": "https://e.org/api"}),
+        ("fetch", {"url": "https://e.org/api", "route": "browser"}),
+    ]
+    # an inspect replay: http_request fills the value in for the session inspect kept it for, fetch never
+    url = "https://a.example/1/indexes/items/query?x-algolia-api-key={withheld:query.x-algolia-api-key}&q=x"
+    reply = request_mod.HttpReply(status=403, url=url, method="GET", session="inspect-a.example", error="http 403")
+    assert calls_of(nextcalls.for_http(reply, private=fetch_mod.private_url(url))) == [
+        ("http_request", {"url": url, "warmup": True, "session": "inspect-a.example"})]
+
+
 def test_next_for_a_site_search_that_found_nothing():
     reply = SiteSearchReply(site="https://forum.e.org/", query="fan noise",
                             error="no search of forum.e.org answered: the site's own search could not be used and the "
@@ -103,6 +118,10 @@ def test_next_for_find_files_that_found_nothing():
         ("dork_search", {"preset": "files", "query": "STM32F103 datasheet", "types": ["pdf"]}),
         ("search", {"query": "STM32F103 datasheet", "filetype": "pdf", "engines": ["deep"]}),
     ]
+    # three asked (files.MAX_LANGS): the first and two new ones, never the call that found nothing
+    reply = files_mod.FilesReply(query="STM32F103 datasheet", filetypes=["pdf"], langs=["de", "fr", "es"])
+    assert calls_of(nextcalls.for_files(reply))[0] == (
+        "find_files", {"query": "STM32F103 datasheet", "filetypes": ["pdf"], "langs": ["de", "en", "ru"]})
 
 
 def test_next_of_research_takes_its_searches_and_pages_in_turn():

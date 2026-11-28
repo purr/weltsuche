@@ -68,7 +68,7 @@ were ported on 2026-11-25. not taken:
 - trafilatura took 80 s on 3.2 mb of html made of 60,000 short paragraphs
   of two links each ("Reply | Quote"), which is under EXTRACT_MAX_CHARS
   (4,000,000), in a thread that holds the gil; 60,000 short paragraphs of
-  running text took 15.6 s (pre-existing, measured 2026-11-28). how: bound
+  running text took 15.6 s (measured 2026-11-28). how: bound
   the extractor by the page's link count as well as its size: count `<a `
   in the html before load_html, and past a measured limit take the
   visible-text path with its note, with a test like
@@ -165,6 +165,49 @@ were ported on 2026-11-25. not taken:
   after dxy's captcha), so that replacement is likely a wasted read. how:
   before pairing, drop the spares whose _site is among the failed pages'
   sites, as per_site drops them, with the reason in their skipped lines.
+- research's token-sized share drops the passages a chinese or korean page
+  is read for: `research._sized` gives a page the token cost of a
+  6000-character english share (text.chars_for), so at read=4 the
+  5,936-character 52audio teardown of eval obscure-redmi-buds4pro-teardown
+  got about 1,880 characters and the 4,846-character clien post of
+  obscure-clien-r-engine-washer 1,995, and focus 'auto' kept 3 of their 11
+  and 9 passages. ranked by the query's words, the passages with the facts
+  asked for came after those that repeat more of them: the SoC and the cell
+  (8th and 9th under the query that names no fact, the cell 10th under the
+  other) and the reassembly step (7th). both cases failed in the runs of
+  2026-11-25 07:43 and 2026-11-27, and passed at the flat share in the run
+  of 2026-11-25 04:08, which gave the 52audio page 10 of its 11 passages
+  and the clien post all 9. how: size the share in `_sized` by the reply's
+  budget in tokens, PAGES_BUDGET_CHARS split over the pages read, with the
+  6000 characters kept as the cap, so a short page in a dense script comes
+  whole while few pages are read and the pages together still cost no more
+  tokens than PAGES_BUDGET_CHARS of english. at read=4 that is 4,875 tokens
+  a page, and both pages fit whole (worked out from the measured shares,
+  not run); the cost is that such a page takes up to four times the tokens
+  of an english one when few pages are read. test it with a 4,000-character
+  chinese page that comes whole among four pages and is cut among 13, and
+  run the evals before and after it.
+- research reads each search's hits in the engines' order, at most per_site
+  from one site, so a site's reference page that ranks below its short
+  pages is not read: in eval dev-curl-retry-all-errors the search limited
+  to curl.se put curl.se/docs/manpage.html, whose --retry-all-errors entry
+  holds both 'combine with --fail' and 'Added in 7.71.0', 4th in four runs
+  from 2026-11-25 to 2026-11-28 (7th in a live check), behind cvssource's
+  retry.md, CURLINFO_RETRY_AFTER.html and optionswhen.html. read=3 took the
+  first two of them and everything.curl.dev's retry.html; the three came
+  whole, 5,748 characters against shares of 18,000, and per_site=2 keeps a
+  larger read from the man page too. how: while the pages read leave a
+  whole share unused, read the next hit of each search limited to sites,
+  past per_site, one round at a time within the call's deadline, each such
+  page with a note that says why it was read; in those four runs that reads
+  optionswhen.html and then the man page (worked out from the saved
+  replies, not run; at 7th place it is not reached). these reads add pages
+  and take no other search's place, unlike reading such a search past
+  per_site in place of the other searches' pages, which read the trap of
+  general-de-geg-2023-bgbl (docs/knowledge.md, "per_site caps every
+  search"). test it with a site search whose first two hits are short pages
+  and whose fourth holds the focus words, and run the evals before and
+  after it.
 - search summary: the hits the escalation steps' filters leave out (deep,
   browser, searxng) and the engines that ignored site: show only in each
   engine's status. the summary's "N hits left out by the site and file
@@ -191,6 +234,12 @@ were ported on 2026-11-25. not taken:
   yet: `inspect` a film page for the api it loads its data from.
 - not checked yet: reddit search through redlib's search page, and
   gitflic.ru (a russian code host) as an engine or a site engine.
+- a read whose time a caller lowered names the wrong setting: research,
+  sitesearch/run.py and papers lower FETCH_DEADLINE_S through `with_limits`,
+  and fetch's timeout message still says "within 40s (FETCH_DEADLINE_S)"
+  while FETCH_DEADLINE_S is 120. papers.py rewrites its own message
+  (`_article_read`, a workaround); the fix is for `with_limits` to carry the
+  name of the limit it applied, and fetch to name that one (2026-11-28).
 
 ## tools
 
@@ -260,8 +309,8 @@ were ported on 2026-11-25. not taken:
   GATE_MAX_BYTES (1 mb); if google's page grows past that, fetch reads it
   as the page again. how: let fetch._gate_html take pages on the consent
   host past GATE_MAX_BYTES, or raise the cap for that host only.
-- camoufox's first download is about 1.3 gb (2,587,913,401 bytes on disk
-  under `%LOCALAPPDATA%\camoufox`, measured 2026-11-27), which
+- camoufox's first download is about 1.3 gb and takes 2,587,913,401 bytes
+  on disk (under `%LOCALAPPDATA%\camoufox`, measured 2026-11-27), which
   `browser.DOWNLOAD_WAIT_S` (90 s) cannot cover: the first read that needs
   the browser answers "still downloading". open: a longer wait or a
   progress note in the reply, and the install moved into the data folder by
@@ -333,8 +382,8 @@ were ported on 2026-11-25. not taken:
   `tests/pages/<engine>/` or one written in the test, like duckduckgo's and
   yahoo's in tests/test_engines_web.py.
 - no item title in tests/pages/bing_news/search.xml has a letter outside
-  ascii, so how the parser decodes one is not under test (2026-11-27; a
-  repr in its copyright line was repaired offline). recapture it from bing
+  ascii, so how the parser decodes one is not under test (2026-11-27; its
+  copyright line is edited by hand). recapture it from bing
   news rss for a german or french query (setlang=de with cc=DE, or
   setlang=fr with cc=FR), saved as the answer's bytes and scrubbed like the
   other fixtures: one live request.
@@ -355,9 +404,9 @@ were ported on 2026-11-25. not taken:
   repo/transport._send and net.navigate. one helper in net.py, with its hop
   vetting, for all three.
 - text.py as the home of INVISIBLE_CHARS and CONTROL_CHARS: they live in
-  projects.py (sitesearch/platforms.py imports them from there), and
-  fetch.py (`_CONTROL`) and dorks.py (`_INVISIBLE`) keep tables of their
-  own.
+  projects.py (sitesearch/platforms.py and sitesearch/run.py import them
+  from there), and fetch.py (`_CONTROL`) and dorks.py (`_INVISIBLE`) keep
+  tables of their own.
 - the engines' browser_url rebuilds the query dict their search() builds:
   build it once and pass it to both.
 - state.py keeps breakers, spacing and the cache in json files under a

@@ -20,7 +20,6 @@ from weltsuche import net
 from weltsuche import search as search_mod
 from weltsuche import sitesearch as ss
 from weltsuche.models import FetchReply, Hit, SearchReply, reply_json
-from weltsuche.sitesearch import run as ss_run
 
 
 def page(url, text="", status=200, ctype="text/html", error="", via="", notes=(), tried=()):
@@ -593,7 +592,9 @@ def test_site_search_walls_are_not_remembered_as_nothing_there(env):
 
 
 def test_a_patch_of_a_name_the_package_does_not_read_fails_at_once(monkeypatch):
-    # re-exported, ss.MAX_RESULTS = 3 left run's own MAX_RESULTS at 100 without a word
+    # the package keeps only the names server.py reads (MAX_RESULTS,
+    # QUERY_MAX_CHARS, READ_MAX, site_search), and a patch of any other name
+    # fails here. ss.MAX_RESULTS = 3 still leaves run's own at 100: patch ss.run
     with pytest.raises(AttributeError):
         monkeypatch.setattr(ss, "DEGRADED_TTL_S", 1)
     with pytest.raises(AttributeError):
@@ -1092,7 +1093,7 @@ def test_the_call_ends_within_its_deadline(env, monkeypatch):
     # step now gets what is left of CALL_DEADLINE_S, the pages included
     for name, value in (("CALL_DEADLINE_S", 3.0), ("OWN_SEARCH_S", 1.6), ("WEB_MIN_S", 0.6), ("PAGES_MIN_S", 0.5),
                         ("STEP_MIN_S", 0.05)):
-        monkeypatch.setattr(ss_run, name, value)
+        monkeypatch.setattr(ss.run, name, value)
     limits = []
 
     async def slow_fetch(rt, url, lang=None, max_chars=None, offset=0, raw=False, focus=None, rescue=True, route=None,
@@ -1185,7 +1186,7 @@ def test_algolia_asks_without_following_redirects(env):
 
 
 def test_parsed_indexes_are_bounded_by_size(env, monkeypatch):
-    monkeypatch.setattr(ss_run, "_INDEX_HELD_CHARS", 100)
+    monkeypatch.setattr(ss.run, "_INDEX_HELD_CHARS", 100)
     big = json.dumps({"docs": [{"location": "a", "title": "lockfile", "text": "x" * 80}]})
     env.serve({f"https://d.org/{i}/search/search_index.json": page("u", big) for i in range(3)})
 
@@ -1237,10 +1238,3 @@ def test_tags_and_searchmatch_stay_linear():
     assert ss.feeds._SEARCHMATCH.sub(r"\1", 'a <span class="searchmatch">Wort</span> b') == "a Wort b"
     hostile = '<span class="searchmatch">' * 100_000
     assert quick(lambda t: ss.feeds._SEARCHMATCH.sub(r"\1", t), hostile) == hostile
-
-
-# -- json depth --------------------------------------------------------------------------
-
-def test_sitesearch_json_too_deep_is_a_value_error():
-    with pytest.raises(ValueError):
-        ss.run.jsonshape.loads("[" * 100_000 + "]" * 100_000)

@@ -51,10 +51,10 @@ def test_close_cancels_its_engine_runs(tmp_path, monkeypatch):
     monkeypatch.setattr(browser, "close", quiet)
 
     async def scenario():
-        run = asyncio.ensure_future(asyncio.sleep(3600))
-        monkeypatch.setitem(search_mod._INFLIGHT, (id(rt), "bing", "en", "us", 10, "q", ()), run)
+        engine_run = asyncio.ensure_future(asyncio.sleep(3600))
+        monkeypatch.setitem(search_mod._INFLIGHT, (id(rt), "bing", "en", "us", 10, "q", ()), engine_run)
         await asyncio.wait_for(rt.close(), 5)
-        return run.cancelled()
+        return engine_run.cancelled()
     assert asyncio.run(scenario()) is True
 
 

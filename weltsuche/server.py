@@ -291,7 +291,7 @@ def build(rt):
         read: int = Field(6, ge=0, le=research_mod.READ_MAX, description="how many result pages to read (round-robin over the searches, so every language gets read); 0 = search only; up to 30 opens nearly every result"),
         focus: str | None = Field(None, max_length=FOCUS_MAX_CHARS, description="only the passages of each page that mention these words; \"auto\" uses each page's own query (in its language). saves most of the tokens on long pages. without focus a page that fits its share comes whole, a longer one as its passages for its own query (for the words its title lacks, when those fill its share; its opening passage first when its title holds the whole query)"),
         # ge=1 as on FetchRequest: research builds one per page, and -1 came back as an internal error (2026-11-24)
-        max_chars: int | None = Field(None, ge=1, description="characters per page (default: a share of the reply budget, at most 6000, less the more pages are read; a chinese, japanese or korean page gets about a third of that in characters, at the same token cost. a max_chars given here is not resized)"),
+        max_chars: int | None = Field(None, ge=1, description="characters per page (default: a share of the reply budget, at most 6000, less the more pages are read; a chinese or japanese page gets about a quarter of that in characters and a korean one about a third, at the same token cost. a max_chars given here is not resized)"),
         per_site: int = Field(research_mod.PER_SITE, ge=1, le=10, description="at most this many pages from one site"),
         results: int = Field(research_mod.RESULTS, ge=1, le=30, description="results shown per search"),
     ) -> str:

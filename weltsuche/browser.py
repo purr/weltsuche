@@ -28,7 +28,7 @@ browser had passed (zhihu's 403, which reloads) still came back as http 403.
 
 the browser binary is downloaded by camoufox itself on first use, once:
 about 1.3 gb to download and 2.4 gb on disk (docs/landscape.md, measured
-again 2026-11-27); `uv run python -m camoufox fetch` does it by hand.
+2026-11-27); `uv run python -m camoufox fetch` does it by hand.
 """
 
 import asyncio
@@ -1037,9 +1037,11 @@ def _crashed(e):
 
 async def _content(tab, until):
     """the rendered dom; a page in the middle of a navigation (a challenge
-    reloading) is asked again until `until`. each read has READ_S. playwright
-    serializes the dom in its utility world, out of the page scripts' reach,
-    so content() is kept over an evaluate in the page's own world."""
+    reloading) is asked again until `until`, and once more past it when the
+    read then finds it still navigating, after a wait of NAVIGATION_SETTLE_S
+    at most. each read has READ_S. playwright serializes the dom in its
+    utility world, out of the page scripts' reach, so content() is kept over
+    an evaluate in the page's own world."""
     error, _ = _errors()
     last = False
     while True:

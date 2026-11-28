@@ -16,7 +16,9 @@ NAME = "youtube"
 HOME = "https://www.youtube.com/"
 API = "https://www.youtube.com/youtubei/v1/search?prettyPrint=false"
 
-# the web client's version youtube's page sent in november 2026
+# a web client version built 2025-11-20 (the date in it); youtube's search api
+# answered it on 2026-11-26. a current one is the INNERTUBE_CLIENT_VERSION of
+# any youtube page (its ytcfg)
 WEB_CLIENT = {"clientName": "WEB", "clientVersion": "2.20251120.01.00"}
 
 # countries youtube has no edition for: asked with gl=CN it answered every

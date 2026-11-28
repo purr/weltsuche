@@ -86,9 +86,8 @@ javascript; the reader and the browser rescues read a page's intro). a site
 not listed here is read directly.
 """
 
-# what fetch.py and code that embeds weltsuche import; tests import the
-# private helpers from their submodules, so a patch reaches the module
-# that calls them
+# what fetch.py and code that embeds weltsuche import; a test patches a
+# private helper in the submodule that calls it, so the patch reaches it
 from .common import Api, ApiError, Load, _html, _json, _request
 from .table import applicable, match
 from .tiktok import tiktok_scope

@@ -87,7 +87,7 @@ def test_an_instance_whose_json_refuses_is_read_as_html_at_once():
     assert rt.http.sent == [("https://b.example/search", "json"), ("https://b.example/search", None)]
     assert found[0][0] == "searxng:b.example" and rt.breakers.opened == []
     # the html page offers json again, and the refusal stands: the next
-    # search asks the html page alone, not the api that trips the limiter
+    # search skips the api that trips the limiter and asks the html page alone
     assert rt.cache.data["searxng|json|b.example"] is False
     asyncio.run(searxng.search(rt, "tokio runtime", "en", "us", 5, None, 30))
     assert rt.http.sent[2:] == [("https://b.example/search", None)] and rt.cache.data["searxng|json|b.example"] is False

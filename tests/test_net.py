@@ -554,14 +554,14 @@ def test_a_numeric_host_is_vetted_before_any_lookup(monkeypatch):
 
     async def public(self, host, port, **kw):
         asked.append(host)
-        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))]
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (PUBLIC_IP, port))]
 
     monkeypatch.setattr(asyncio.BaseEventLoop, "getaddrinfo", public)
     for host in ("2130706433", "0x7f000001"):
         with pytest.raises(net.UnsafeUrl, match="127.0.0.1 is a loopback address"):
             asyncio.run(net.vet_url(f"http://{host}/"))
     assert asked == []
-    assert asyncio.run(net.vet_url("http://e.org/")) == ("e.org", 80, ["93.184.216.34"])
+    assert asyncio.run(net.vet_url("http://e.org/")) == ("e.org", 80, [PUBLIC_IP])
 
 
 def test_has_cookie_matches_a_domain_at_a_dot(tmp_path):

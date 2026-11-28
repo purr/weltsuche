@@ -1,10 +1,10 @@
 """fuzz checks: random and hostile input to every parser must raise nothing
-but the module's own error types, and no call may take longer than LIMIT_S.
+but the module's own error types, and no call may use more cpu than LIMIT_S.
 
-stdlib only. every test seeds its own random.Random with its name, so a run
-is reproducible; ROUNDS sets how many inputs each target gets (raise it for
-a deeper run, e.g. ROUNDS = 400). inputs are byte and character mutations of
-the captured pages under tests/pages and tests/fixtures (a missing,
+no fuzzing library: every test seeds its own random.Random with its name, so
+a run is reproducible; ROUNDS sets how many inputs each target gets (raise it
+for a deeper run, e.g. ROUNDS = 400). inputs are byte and character mutations
+of the captured pages under tests/pages and tests/fixtures (a missing,
 gitignored fixture is skipped), random unicode with surrogates, controls and
 bidi marks, very long tokens, deep nesting, unclosed tags, huge and special
 numbers, and json with null, lists and strings where objects belong. json
@@ -123,7 +123,7 @@ def rand_text(rng, n=None, surrogates=True):
     out = []
     for _ in range(n):
         if rng.random() < 0.15:
-            out.append(rng.choice(HOSTILE[:120]))
+            out.append(rng.choice(HOSTILE))
             continue
         lo, hi = rng.choice(_RANGES)
         ch = rng.randint(lo, hi)
@@ -342,6 +342,12 @@ def test_no_test_module_is_loaded_a_second_time_under_the_tests_package():
     # beside pytest's own test_formats and test_repo, two FakeRepo classes
     # among them; the builders two files share are in tests/helpers.py
     assert sorted(m for m in sys.modules if m.startswith("tests.test_")) == []
+
+
+def test_rand_text_mixes_in_every_hostile_token(rng):
+    # HOSTILE[:120] left the last two tokens out of every text rand_text built
+    text = rand_text(rng, 3000)
+    assert ("{" * 300 in text, "(" * 400 in text) == (True, True)
 
 
 # --- engines -----------------------------------------------------------------
@@ -1146,7 +1152,7 @@ def test_paper_candidate_urls_of_another_shape_are_skipped():
 
 def test_paper_metadata_of_another_shape_is_a_note():
     # europe pmc's authorString as an object raised AttributeError out of the
-    # whole paper read; now that source is left out, and the reply says why
+    # whole paper read: that source is left out, and the reply says why
     found = SimpleNamespace(notes=[], tried=[])
     assert papers._meta_of(found, "europe pmc", papers.europepmc_meta, {"authorString": {"a": 1}}) is None
     assert found.notes and found.notes[0].startswith("metadata: europe pmc: the answer has another shape")

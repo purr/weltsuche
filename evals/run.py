@@ -695,10 +695,6 @@ def digest(tool, data):
             search_lines(s)
         for p in data.get("pages") or []:
             page_lines(p)
-        # research's own count: its skipped list also names the reads in place of failed pages and is cut at
-        # SKIPPED_SHOWN, so its length overstated what was not read
-        if data.get("summary"):
-            lines.append(f"summary: {cut(data['summary'], 240)}")
     elif tool == "search" and isinstance(data, dict):
         search_lines(data)
     elif tool == "search_many" and isinstance(data, list):

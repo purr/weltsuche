@@ -190,7 +190,7 @@ through fields its hits leave out (`HIDDEN_MATCHES`: pubchem answered
 | imdb | aws waf "verify that you're not a robot" | imdb's public graphql api, the one its pages load from (ported 2026-11-25) | libremdb (0 of 23) |
 | bilibili | page metadata is a javascript template | the view and comment apis from a session that opened the home page first for buvid3 (ported 2026-11-25) | the api asked cold (412, "risk control") |
 | zhihu, tieba | 403 | none | zhihu api (403, needs a signed header) |
-| chinese government sites (nhc.gov.cn) | http 412 with ruishu's javascript challenge: a 3,987-byte page whose script (`$_ts`) builds the cookie the reload must carry. 412 was not rescuable, so the page came back as `http 412` with nothing tried (eval run 2026-11-27) | the jina reader read the page; the browser runs the script (2026-11-28) | the warm-up and the five other profiles: 412 again, about 6 s; tolls.RUISHU names the challenge, and fetch skips them |
+| chinese government sites (nhc.gov.cn) | http 412 with ruishu's javascript challenge: a 3,987-byte page whose script (`$_ts`) builds the cookie the reload must carry (eval run 2026-11-27) | the jina reader read the page; the browser runs the script (2026-11-28) | the warm-up and the five other profiles: 412 again, about 6 s; tolls.RUISHU names the challenge, and fetch skips them |
 | reuters, fandom, genius, goodreads, tumblr | read directly | (no route needed) | neuters, breezewiki, dumb, biblioreads: not needed |
 | github repository front pages | the readme amid navigation, no license or push date; a headless session paged through raw api json in eight slices instead | github's api: facts and readme in one reply (`github_repo` in sites/codehosts.py); a reserved path of the same shape (`/topics/x`) gets a 404 there and is read as a page | |
 | github file pages (`/blob/`) | the page chrome and the line numbers, no code | the raw file at `raw.githubusercontent.com/{owner}/{repo}/{ref}/{path}`; codeberg `/src/` -> `/raw/`, gitlab `/-/blob/` -> `/-/raw/` | |
@@ -313,9 +313,9 @@ frontend rules learnt the hard way:
   reference entries (fetch._REFERENCE) after every other match. query_tokens
   cut `E_Sarbeco_F` into "sarbeco", one word for the three primers, so a
   word joined by underscores counts whole too (fetch.focus_tokens). the
-  pattern first proposed (a number, a capitalized word, a comma) also took
-  numbered steps ("1. First, collect") and table rows ("1. Verstappen, Red
-  Bull") for entries (2026-11-28).
+  looser pattern of a number, a capitalized word and a comma took numbered
+  steps ("1. First, collect") and table rows ("1. Verstappen, Red Bull") for
+  entries (2026-11-28).
 - **research's refocus.** a long page read without focus comes as its
   passages for the words of its query that its titles lack only when those
   name more passages than fit, else as its passages for the whole query. on
@@ -327,9 +327,9 @@ frontend rules learnt the hard way:
   at the whole share first and keeps that read when _focus picks the opening
   itself; room kept for the opening up front cost hacker news item 8863 two
   passages (5,656 against 5,998 characters, measured 2026-11-28).
-- **per_site caps every search.** a search limited to sites was briefly
-  read past per_site; in a replay of the eval run's searches (2026-11-28)
-  that changed 4 of 49 research calls, and general-de-geg-2023-bgbl read
+- **per_site caps every search.** a search limited to sites too: in a
+  replay of the eval run's searches (2026-11-28), reading such a search past
+  per_site changed 4 of 49 research calls, and general-de-geg-2023-bgbl read
   the 2026 amendment's pdf, its trap, in place of de.wikipedia. a caller
   who wants more of one site sets per_site.
 

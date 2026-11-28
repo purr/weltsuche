@@ -48,7 +48,8 @@ fetch reads pdf, docx, xlsx, csv and pptx.
 
 what was known on a day: `time` on the search, a date range in the query
 (`after:2024-09-01 before:2024-12-31` for startpage and google), the
-`date` fetch returns from a page's metadata, and the archived page as it
+`date` fetch returns (from a page's metadata, or the extractor's guess when
+the metadata names none), and the archived page as it
 was (`fetch("https://web.archive.org/web/<yyyymmdd>/<url>")`). the full
 recipe with the wayback cdx call is "dated information" in the
 `weltsuche` skill's playbooks.md.

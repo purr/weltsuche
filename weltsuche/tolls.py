@@ -388,7 +388,7 @@ def google_consent_fallback(url, html):
     if not _consent_host(url):
         return None
     for block in _NOSCRIPT.findall(html):
-        # the one reader of a refresh: a copy of its loop here followed one in a comment
+        # refresh_target, which skips a refresh inside a comment or a script of the block
         found = refresh_target(block, url)
         if found and urlsplit(found[1]).hostname == urlsplit(url).hostname:
             return found[1]

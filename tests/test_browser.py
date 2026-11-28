@@ -1,5 +1,7 @@
 """offline tests of the real-browser layer (weltsuche/browser.py): no network,
-no browser. run: uv run --frozen pytest -q tests/test_browser.py"""
+and no browser except in one test, which serves its pages from the route and
+counts connections to a server on 127.0.0.1 (skipped while camoufox is not
+downloaded). run: uv run --frozen pytest -q tests/test_browser.py"""
 
 import asyncio
 import threading
@@ -526,7 +528,7 @@ class NavigatingPage(FakePage):
 def test_a_read_at_the_deadline_mid_navigation_is_tried_once_more(monkeypatch):
     monkeypatch.setattr(browser, "NAVIGATION_PAUSE_S", 0)
     page = NavigatingPage(failures=1)
-    # the deadline has passed: before, the first "navigating" error ended the read
+    # the deadline has passed, and a "navigating" error still gets one more read
     assert asyncio.run(browser._content(browser._Tab(page), time.monotonic() - 1)) == "<html><body>settled</body></html>"
     assert page.waits == [("domcontentloaded", 3000)]
     # once, not again: a page that keeps navigating fails the read

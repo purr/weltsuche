@@ -104,12 +104,15 @@ def rss_date(value):
     not parse."""
     try:
         when = parsedate_to_datetime(value)
-    except (TypeError, ValueError):
+        # a feed's own offset turned to utc: "10:00 +0900" was shown as 10:00 UTC
+        # (review 2026-11-27). a naive time ("-0000") is utc already, and
+        # astimezone would take it for this machine's local time
+        when = when.astimezone(timezone.utc) if when.tzinfo else when
+    # OverflowError: a date that utc puts past the year 9999 ("31 Dec 9999
+    # 23:00 -0900") failed the whole feed as a weltsuche bug
+    except (TypeError, ValueError, OverflowError):
         return (value or "").strip()
-    # a feed's own offset turned to utc: "10:00 +0900" was shown as 10:00 UTC
-    # (review 2026-11-27). a naive time ("-0000") is utc already, and
-    # astimezone would take it for this machine's local time
-    return f"{when.astimezone(timezone.utc) if when.tzinfo else when:%Y-%m-%d %H:%M} UTC"
+    return f"{when:%Y-%m-%d %H:%M} UTC"
 
 
 def safe_value(table, params):

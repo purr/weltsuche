@@ -61,11 +61,10 @@ class QueueHttp:
 
 
 def test_the_sets_hold_only_known_engines_and_neither_is_a_default():
-    from weltsuche import engines
     cfg = settings._keys(settings.EXAMPLE)
     for name in ("medical", "legal"):
         for members in cfg["ENGINE_SETS"][name].values():
-            assert set(members) <= set(engines.MODULES)
+            assert set(members) <= set(engines_mod.MODULES)
     defaults = {e for names in cfg["ENGINES_BY_LANG"].values() for e in names}
     assert not defaults & {"clinicaltrials", "openfda", "ema", "chembl", "courtlistener", "eurlex", "bailii"}
 
@@ -109,7 +108,7 @@ def test_openfda_takes_only_a_field_value_pair_as_its_own_syntax():
 def test_openfda_no_match_is_no_results_but_another_404_is_not():
     assert run(openfda.search(QueueHttp(json_resp(404, '{"error":{"code":"NOT_FOUND","message":"No matches found!"}}')),
                               "qxzvwplorkt", "en", None, 5)) == []
-    with pytest.raises(Exception, match="http 404"):
+    with pytest.raises(net.Rejected, match="http 404"):
         run(openfda.search(QueueHttp(json_resp(404, "<html>gone</html>")), "x", "en", None, 5))
 
 
@@ -220,7 +219,8 @@ def test_pubchem_tries_the_words_when_the_query_is_no_name():
     assert hit == {"title": "Erdafitinib", "url": "https://pubchem.ncbi.nlm.nih.gov/compound/67462786",
                    "snippet": "CID 67462786 · C25H30N6O2 · 446.5 g/mol · InChIKey OLAHOMJCDNXHFI-UHFFFAOYSA-N · "
                               "SMILES CC(C)N"}
-    assert http.sent[0][0].startswith(pubchem.API.format("erdafitinib%20FGFR3", "")[:-5])
+    assert http.sent[0][0].startswith(
+        "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/name/erdafitinib%20FGFR3/property/")
 
 
 # answers that matched through what their hit does not show: a synonym, a
@@ -323,7 +323,8 @@ def test_ema_downloads_its_catalogue_once(monkeypatch):
     http = QueueHttp(json_resp(200, json.dumps({"meta": {"total_records": 3}, "data": EMA_RECORDS})))
     assert [h["title"] for h in run(ema.search(http, "erdafitinib", "en", None, 5))] == ["Balversa", "Padcev"]
     assert [h["title"] for h in run(ema.search(http, "finerenone", "en", None, 5))] == ["Kerendia"]
-    assert [u for u, _ in http.sent] == [ema.CATALOGUE]
+    assert [u for u, _ in http.sent] == [
+        "https://www.ema.europa.eu/en/documents/report/medicines-output-medicines_json-report_en.json"]
 
 
 def test_ema_report_without_records_is_drift_not_no_results(monkeypatch):

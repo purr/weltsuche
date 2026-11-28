@@ -209,6 +209,15 @@ def test_bilibili_refusals():
             bilibili.parse({"code": code, "message": "请求过于频繁，请稍后再试"})
 
 
+def test_bilibili_keeps_a_video_whose_pubdate_cannot_be_dated():
+    # a pubdate in milliseconds lies past the year 50000, where windows raises
+    # OSError; 10**20 raises OverflowError: either failed the whole search as
+    # a weltsuche bug
+    videos = [{"type": "video", "bvid": f"BV{i}", "title": "故宫", "pubdate": pubdate}
+              for i, pubdate in enumerate((1700000000000, 10**20, 1700000000))]
+    assert [h["snippet"] for h in bilibili.parse({"code": 0, "data": {"result": videos}})] == ["", "", "2023-11-14"]
+
+
 def test_bilibili_http_412_is_a_block_not_drift():
     class Refused(BodyHttp):
         async def request(self, name, method, url, **kw):
@@ -285,14 +294,14 @@ def test_openlibrary_docs_under_another_key_are_drift_not_no_results():
     assert asyncio.run(openlibrary.search(BodyHttp(empty), "x", "de", None, 5)) == []
 
 
-# -- sets -------------------------------------------------------------------------------------
+# -- google news links and the google engine --------------------------------------------------
 
-GN_ARTICLE = (f'<c-wiz><div jscontroller="aLI87" data-n-a-id="{GN_ID}" data-n-a-ts="1795656115" '
-              'data-n-a-sg="AdwtSYPHtxCA2n0WiawkgMNpEU0T" data-n-dnlg="false"></div></c-wiz>')
+GN_ARTICLE = (f'<c-wiz><div jscontroller="aLI87" data-n-a-id="{GN_ID}" data-n-a-ts="1700000000" '
+              'data-n-a-sg="AdwtSYtestsignature" data-n-dnlg="false"></div></c-wiz>')
 
 
-GN_BATCH = (')]}\'\n\n[["wrb.fr","Fbv4je","[\\"garturlres\\",\\"https://www.example.com/aktuelles/160210/nacht-'
-            'der-stille\\",1]",null,null,null,"generic"],["di",12],["af.httprm",12,"153652244562839187",19]]')
+GN_BATCH = (')]}\'\n\n[["wrb.fr","Fbv4je","[\\"garturlres\\",\\"https://www.example.com/news/1/an-article\\",1]",'
+            'null,null,null,"generic"],["di",12],["af.httprm",12,"000000000000000000",19]]')
 
 
 def test_a_google_news_link_decodes_to_the_publishers_address():
@@ -313,7 +322,7 @@ def test_a_google_news_link_decodes_to_the_publishers_address():
     assert google_news.article_id("https://news.google.com/articles/abc") == "abc"
     assert google_news.article_id("https://example.org/rss/articles/abc") == ""
     url = asyncio.run(google_news.publisher_url(Http(), GN_LINK, "de"))
-    assert url == "https://www.example.com/aktuelles/160210/nacht-der-stille"
+    assert url == "https://www.example.com/news/1/an-article"
     assert sent[0] == ("GET", f"https://news.google.com/rss/articles/{GN_ID}",
                        {"hl": "de", "gl": "DE", "ceid": "DE:de"}, "firefox")
     method, where, body, _ = sent[1]
@@ -321,7 +330,7 @@ def test_a_google_news_link_decodes_to_the_publishers_address():
     assert unquote(body) == (
         'f.req=[[["Fbv4je","[\\"garturlreq\\",[[\\"X\\",\\"X\\",[\\"X\\",\\"X\\"],null,null,1,1,\\"US:en\\",null,1,'
         'null,null,null,null,null,0,1],\\"X\\",\\"X\\",1,[1,1,1],1,1,null,0,0,null,0],'
-        f'\\"{GN_ID}\\",1795656115,\\"AdwtSYPHtxCA2n0WiawkgMNpEU0T\\"]",null,"generic"]]]')
+        f'\\"{GN_ID}\\",1700000000,\\"AdwtSYtestsignature\\"]",null,"generic"]]]')
     # a page without the signature (a consent page, changed markup) is said so
     with pytest.raises(google_news.NotDecoded, match="carries no signature"):
         asyncio.run(google_news.publisher_url(Http("<html><body>consent</body></html>"), GN_LINK, "de"))

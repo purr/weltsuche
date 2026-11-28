@@ -163,7 +163,7 @@ def test_sitemap_walk_is_bounded_and_names_what_it_left(monkeypatch):
     assert "c2.xml: no answer within" in notes                                # the deadline, not a hang
 
 
-# -- links -------------------------------------------------------------------------------
+# -- sitemap probes and long sources -----------------------------------------------------
 
 def test_sitemap_probes_go_without_rescues(monkeypatch):
     seen = []

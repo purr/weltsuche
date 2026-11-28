@@ -13,7 +13,7 @@ reason:
      its citation_fulltext_html_url and citation_pdf_url
   2. openalex: best_oa_location, then the other open locations
   3. semantic scholar's openAccessPdf
-  4. europe pmc's full-text xml (jats) of a pmc article, then the pmc page
+  4. a pmc article's jats xml (ncbi efetch, then europe pmc), then the pmc page
   5. biorxiv and medrxiv (doi 10.1101/...): the api's latest version
   6. arxiv: the html version, then the pdf
   7. core (api.core.ac.uk): its keyless search answers 10 requests per
@@ -22,8 +22,8 @@ reason:
      a copy kept only when it carries the title
 
 shadow libraries are never asked or read (SHADOW_HOSTS), and every request
-goes out as a person's browser does, not as a crawler. unpaywall is not
-asked: its api wants an email address in every request.
+goes out as a person's browser sends it. unpaywall is not asked: its api
+wants an email address in every request.
 """
 
 import asyncio
@@ -257,7 +257,9 @@ def _scholarly(obj):
 
 def _ld_name(value):
     if isinstance(value, dict):
-        return value.get("name") or ""
+        # a name given as an array (schema.org allows one) reached the reply's
+        # authors as a list and raised a ValidationError out of the paper tool
+        value = value.get("name")
     return value if isinstance(value, str) else ""
 
 
@@ -306,7 +308,9 @@ def page_meta(html):
                      "abstract": art.get("abstract") or art.get("description") or "",
                      "license": _ld_name(art.get("license"))}
             for k, v in found.items():
-                if v and isinstance(v, (str, list)) and not meta.get(k):
+                # a list only for the authors: a datePublished given as an array
+                # raised a ValidationError out of the paper tool (2026-11-28)
+                if v and isinstance(v, list if k == "authors" else str) and not meta.get(k):
                     meta[k] = v
     return {k: v for k, v in meta.items() if v}
 
@@ -325,6 +329,10 @@ async def _get(rt, url, params=None, as_json=True):
                                      bucket=f"fetch:{urlsplit(url).hostname}")
     except net.UnsafeUrl as e:
         raise RouteFailed(f"refused: {e}") from e
+    except net.Blocked as e:
+        # net.Http.request raises Blocked for a toll it cannot pay, whatever
+        # check says: it raised out of resolve and open_copy (2026-11-28)
+        raise RouteFailed(f"blocked: {e}") from e
     except RequestException as e:
         raise RouteFailed(f"network error: {net.describe(e)}") from e
     if resp.status_code != 200:
@@ -659,10 +667,16 @@ async def _meta_step(found, label, work):
 async def _europepmc(rt, query):
     data = await _get(rt, "https://www.ebi.ac.uk/europepmc/webservices/rest/search",
                       {"query": query, "format": "json", "resultType": "core", "pageSize": 1})
-    results = (data.get("resultList") or {}).get("result") or []
-    if not results:
-        raise RouteFailed(f"no record for {query}")
-    return results[0]
+    # a record that is no object raised out of resolve, which reads its doi
+    # before _meta_of checks its shape (2026-11-28)
+    with answer_shape(RouteFailed):
+        results = (data.get("resultList") or {}).get("result") or []
+        if not results:
+            raise RouteFailed(f"no record for {query}")
+        if not isinstance(results[0], dict):
+            raise RouteFailed(f"the answer has another shape than its api documents (its record is a json "
+                              f"{type(results[0]).__name__})")
+        return results[0]
 
 
 async def _openalex(rt, key):
@@ -687,7 +701,10 @@ async def _doi_of_pii(rt, pii):
     30183-5, 2026-11-26). RouteFailed when crossref names none."""
     data = await _get(rt, "https://api.crossref.org/works", {"filter": f"alternative-id:{pii}", "rows": 2,
                                                              "select": "DOI"})
-    dois = {clean_doi(i.get("DOI") or "") for i in (data.get("message") or {}).get("items") or ()} - {""}
+    # an item that was a bare string raised AttributeError out of resolve and
+    # open_copy, and fetch answered with an internal error (2026-11-28)
+    with answer_shape(RouteFailed):
+        dois = {clean_doi(i.get("DOI") or "") for i in (data.get("message") or {}).get("items") or ()} - {""}
     if len(dois) != 1:
         raise RouteFailed(f"crossref holds {len(dois) or 'no'} works for the pii {pii}")
     return dois.pop()
@@ -728,7 +745,7 @@ async def resolve(rt, ident, read, read_raw=None, skip=(), found=None):
                 page_info = page_meta(raw.text)
                 article_text, article_kind = await asyncio.to_thread(_article, raw.text, raw.via or article_url)
             else:
-                # a pdf or another document: raw gives its text, not html
+                # a pdf or another document: raw gives its extracted text
                 article_text, article_kind = raw.text, raw.kind
             ids["doi"] = ids["doi"] or page_info.get("doi") or doi_in(raw.via or "") or doi_in(article_url)
             ids["pmid"] = ids["pmid"] or page_info.get("pmid", "")
@@ -933,6 +950,20 @@ async def _cached_read(rt, url, rescue=False, raw=False, within=None):
     return page
 
 
+async def _article_read(rt, url):
+    """the article page's html, its rescues included, within ARTICLE_READ_S."""
+    page = await _cached_read(rt, url, rescue=True, raw=True, within=ARTICLE_READ_S)
+    # fetch names its own setting for the time it was given: the page timed out "within 40s
+    # (FETCH_DEADLINE_S)" with FETCH_DEADLINE_S at 120, and raising that changed nothing (review
+    # 2026-11-28). matched with the number, as a read that fetch began under its own limit, and
+    # this one joined, keeps that name
+    cut = f" {ARTICLE_READ_S:.0f}s (FETCH_DEADLINE_S)"
+    if cut in page.error and ARTICLE_READ_S < float(rt.config.FETCH_DEADLINE_S):
+        named = page.error.replace(cut, f" {ARTICLE_READ_S:.0f}s (papers.ARTICLE_READ_S)")
+        page = page.model_copy(update={"error": named})
+    return page
+
+
 def _sliced(text, offset, max_chars):
     piece = text[offset:offset + max_chars]
     end = offset + len(piece)
@@ -968,9 +999,7 @@ async def paper(rt, id_or_url, focus=None, max_chars=None, offset=0):
         try:
             async with asyncio.timeout(PAPER_DEADLINE_S):
                 found = await resolve(rt, ident, lambda u, rescue: _cached_read(rt, u, rescue),
-                                      read_raw=lambda u: _cached_read(rt, u, rescue=True, raw=True,
-                                                                      within=ARTICLE_READ_S),
-                                      found=found)
+                                      read_raw=lambda u: _article_read(rt, u), found=found)
         except TimeoutError:
             timed_out = True
         finally:

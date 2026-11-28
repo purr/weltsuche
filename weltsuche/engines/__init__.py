@@ -514,7 +514,7 @@ def _engine_params(name, mod, params):
     cannot apply (UNAPPLIED, yahoo's time=year), are named, not sent.
     QueryError for a value check_params refuses."""
     used, unused = check_params(name, getattr(mod, "PARAMS", None) or {}, params)
-    # a value the engine takes but cannot apply was dropped in silence before (review 2026-11-24)
+    # sent, such a value filters nothing and the answer reads as filtered (review 2026-11-24)
     unapplied = [f"{k}={v}" for k, v in used.items() if v in getattr(mod, "UNAPPLIED", {}).get(k, ())]
     used = {k: v for k, v in used.items() if f"{k}={v}" not in unapplied}
     note = "; ".join(x for x in (f"not used by this engine: {', '.join(unused)}" if unused else "",

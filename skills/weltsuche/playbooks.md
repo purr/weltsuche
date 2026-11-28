@@ -150,8 +150,10 @@ checked live 2026-11-25.
   startpage and google, `date:20240901..20241231` for yandex, `year>2025`
   for marginalia ([dorks.md](dorks.md) has the rest). startpage's snippets
   open with the page's date (`Oct 7, 2024 ...`).
-- a page's own date: `fetch` returns `date` from the page's metadata next to
-  `title`; an archived copy's `notes` give the capture's date.
+- a page's own date: `fetch` returns `date` next to `title`, from the page's
+  metadata or, when the page names none, the extractor's guess: check it in
+  the text before citing it. an archived copy's `notes` give the capture's
+  date.
 - a page as it was on a day: `fetch("https://web.archive.org/web/<yyyymmdd>/<url>")`
   reads the capture nearest that day, and `via` names the one taken
   (`/web/20050601/http://www.python.org/` came back as `20050602021327`).

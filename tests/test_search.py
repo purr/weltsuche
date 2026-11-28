@@ -466,6 +466,31 @@ def test_every_web_engine_failed_asks_the_deep_set(monkeypatch):
     assert r.next == []
 
 
+_TOO_LONG = "query too long: it finds only pages holding every word; name it with at most 4 words"
+
+
+@pytest.mark.parametrize("engines, sent, wikipedia, step", [
+    # the defaults and the deep set leave wikipedia out themselves; a search
+    # of startpage alone never had it among its engines
+    (None, ["startpage", "duckduckgo", "brave", "yahoo", "google", "bing", "marginalia"], [_TOO_LONG],
+     "the deep set's google, bing, marginalia were asked: 0 results"),
+    (["deep"], ["startpage", "google", "duckduckgo", "brave", "yahoo", "bing", "marginalia"], [_TOO_LONG],
+     "every engine of the deep set was asked already"),
+    (["startpage"], ["startpage", "google", "duckduckgo", "brave", "yahoo", "bing", "marginalia"], [],
+     "the deep set's google, duckduckgo, brave, yahoo, bing, marginalia were asked: 0 results")])
+def test_the_deep_step_leaves_wikipedia_out_of_a_long_query_as_the_deep_set_does(monkeypatch, engines, sent,
+                                                                                  wikipedia, step):
+    asked = []
+    _engines(monkeypatch, answer=set(), asked=asked)
+    rt = SimpleNamespace(config=config(SEARCH_ESCALATION=["deep"]), http=None, breakers=None, cache=None)
+    r = run(search.search(rt, "obscure five word query here", "en", None, engines, 5, escalate=True))
+    assert asked == sent
+    assert [s.note for s in r.engines if s.engine == "wikipedia"] == wikipedia
+    assert f"; escalation: every web engine asked failed; escalation deep: {step}" in r.summary
+    # the deep set asked again would ask nothing this search did not
+    assert calls_of(r.next) == [("suggest", {"query": "obscure five word query here", "lang": "en"})]
+
+
 def _listing(monkeypatch, lists, asked):
     """engines.run stubbed: an engine in `lists` answers with its urls in
     that order, any other one fails as resting; `asked` records the names."""
@@ -571,9 +596,9 @@ def test_without_the_global_index_escalation_only_a_search_no_web_engine_answere
     _listing(monkeypatch, {"google": ["https://stats.example.org/2020.html"]}, asked)
     r = run(search.search(rt, _ZH_LONG, "zh", None, None, 5, escalate=True))
     # every web engine failed: that search goes on all the same
-    assert asked == ["baidu", "so360", "startpage", "duckduckgo", "google", "yahoo", "bing", "wikipedia"]
+    assert asked == ["baidu", "so360", "startpage", "duckduckgo", "google", "yahoo", "bing"]
     assert r.summary.endswith("; escalation: every web engine asked failed; escalation deep: the deep set's google, "
-                              "yahoo, bing, wikipedia were asked: 1 results")
+                              "yahoo, bing were asked: 1 results")
 
 
 @pytest.mark.parametrize("lists", [{"baidu": ["https://news.example.com/1"]}, {}])

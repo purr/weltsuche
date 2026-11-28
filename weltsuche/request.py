@@ -43,7 +43,7 @@ what it does beyond a plain http client, and why:
 """
 
 import asyncio
-import html as html_mod
+import functools
 import json as jsonlib
 import logging
 import os
@@ -56,10 +56,11 @@ import warnings
 import weakref
 from collections import OrderedDict
 from dataclasses import dataclass, field
+from html.entities import codepoint2name
 from http import HTTPStatus
 from io import BytesIO
 from typing import Any
-from urllib.parse import quote, quote_plus, unquote, urlencode, urljoin, urlsplit, urlunsplit
+from urllib.parse import unquote, urlencode, urljoin, urlsplit, urlunsplit
 
 from curl_cffi import CurlECode, CurlOpt
 from curl_cffi.requests.exceptions import ImpersonateError, RequestException
@@ -324,17 +325,49 @@ def keep_withheld(rt, session, origin, values):
 
 
 def _hold(filled, value, placeholder):
-    """`value` into `filled` under its placeholder, with the spellings an echo
-    of it takes: json's escapes (php's "\\/" too), a url's and a form's
-    percent-encoding, html's entities, and the value decoded when it was
-    captured encoded. an answer that echoed one of them showed the value
-    (review 2026-11-27). an empty value is held under no spelling: replaced
-    everywhere, "" wrote the placeholder between every two characters."""
+    """`value` into `filled` under its placeholder, and the value decoded
+    when it was captured encoded; _masked writes every spelling of either
+    as the placeholder (_spelled). an empty value is held under no
+    spelling: replaced everywhere, "" wrote the placeholder between every
+    two characters."""
     for base in {value, unquote(value)} - {""}:
-        escaped = jsonlib.dumps(base)[1:-1]
-        for spelling in (base, escaped, escaped.replace("/", "\\/"), quote(base, safe=""), quote_plus(base),
-                         html_mod.escape(base)):
-            filled[spelling] = placeholder
+        filled[base] = placeholder
+
+
+@functools.lru_cache(maxsize=256)
+def _spelled(secret, binary):
+    """a regex of every spelling an echo of `secret` takes: each character
+    as it is, or escaped the way json (\\u002B, \\/, \\n), a url (%2B, + for
+    a space) or html (&#43;, &#x2B;, &amp;) writes it, the hex in either
+    case; ascii letters and digits as they are, since no writer escapes
+    them (a group for each made a 1,500-character jwt compile in 0.28 s,
+    0.01 s without, measured 2026-11-28). a list of whole spellings missed
+    the writers that escape some characters only (.net's json writes "+"
+    as \\u002B, gson "=" as \\u003d, python's quote keeps "/"), and the raw
+    views showed the value (review 2026-11-28). a bytes regex when
+    `binary`."""
+    parts = []
+    for ch in secret:
+        if ch.isascii() and ch.isalnum():
+            parts.append(ch)
+            continue
+        code = ord(ch)
+        units = ch.encode("utf-16-be", "surrogatepass").hex()
+        alts = {re.escape(ch), "".join(r"\\u(?i:%s)" % units[i:i + 4] for i in range(0, len(units), 4)),
+                "".join("%%(?i:%02x)" % b for b in ch.encode("utf-8", "surrogatepass")),
+                "&#0*%d;" % code, "&#(?i:x0*%x);" % code}
+        short = jsonlib.dumps(ch)[1:-1]
+        if len(short) == 2:  # json's \" \\ \n and the like
+            alts.add(re.escape(short))
+        if ch == "/":
+            alts.add(r"\\/")  # php's json_encode
+        elif ch == " ":
+            alts.add(r"\+")  # a form's space
+        if code in codepoint2name:
+            alts.add("&%s;" % codepoint2name[code])
+        parts.append("(?:%s)" % "|".join(sorted(alts)))
+    source = "".join(parts)
+    return re.compile(source.encode("utf-8", "surrogatepass") if binary else source)
 
 
 def _filled(rt, session, origin, value, filled, where):
@@ -360,11 +393,14 @@ def _filled(rt, session, origin, value, filled, where):
 
 
 def _masked(value, filled):
-    """`value` (any part of a reply) with every withheld value sent written
-    as its placeholder again, the longest first."""
-    if isinstance(value, str):
+    """`value` (any part of a reply, or an answer's bytes) with every
+    withheld value sent written as its placeholder again, in each spelling
+    _spelled matches, the longest first."""
+    if isinstance(value, (str, bytes)):
+        binary = isinstance(value, bytes)
         for secret in sorted(filled, key=len, reverse=True):
-            value = value.replace(secret, filled[secret])
+            placeholder = filled[secret].encode("utf-8") if binary else filled[secret]
+            value = _spelled(secret, binary).sub(lambda m, p=placeholder: p, value)
         return value
     if isinstance(value, list):
         return [_masked(v, filled) for v in value]
@@ -1593,10 +1629,11 @@ async def _fill_cookie_refs(rt, sname, host, https, caller, filled):
     the session's jar holds for `host`, the names of the headers filled). a
     secure cookie goes into an https request only, as a browser sends it: its
     value went into a header sent over plain http (review 2026-11-27). each
-    value sent goes into `filled`, so an echo of it shows the reference: an
-    answer that echoed it showed the value (review 2026-11-27). the cookie
-    file is merged into the jar first, as before any request of the session.
-    _Refused, naming what the jar holds, for a cookie it lacks."""
+    value of MASK_MIN_CHARS or more sent goes into `filled`, so an echo of it
+    shows the reference: an answer that echoed it showed the value (review
+    2026-11-27). the cookie file is merged into the jar first, as before any
+    request of the session. _Refused, naming what the jar holds, for a
+    cookie it lacks."""
     if not any(isinstance(v, str) and "{cookie:" in v for v in caller.values()):
         return caller, frozenset()
     await rt.http._sync_cookies(sname)
@@ -2069,11 +2106,9 @@ async def _run(rt, reply, stage, url, method, headers, params, body, json_value,
         notes.append(f"the session's jar holds cookies for {host}: {_names(held)}")
 
     stage[0] = "reading the answer"
-    body_bytes = ex.body
-    for secret in sorted(filled, key=len, reverse=True):
-        # an answer that echoes a withheld value or a cookie sent by its name
-        # (an api's own request log) says its name instead, in each spelling _hold keeps
-        body_bytes = body_bytes.replace(secret.encode("utf-8"), filled[secret].encode("utf-8"))
+    # an answer that echoes a withheld value or a cookie sent by its name
+    # (an api's own request log) says its name instead, in each spelling _spelled matches
+    body_bytes = _masked(ex.body, filled)
     out, kind, raw = await _render(_classify, (body_bytes, content_type), ex.url, view, max_chars, offset, find, steps,
                                    path_text)
     _fill(reply, out)

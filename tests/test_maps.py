@@ -999,7 +999,7 @@ def test_place_details_renews_a_stale_template_too():
     assert rt.cache.data[maps._TEMPLATE_KEY] == "!10b1!NEW"
 
 
-# -- maps --------------------------------------------------------------------------------
+# -- search answers, near words, categories and the matrix -------------------------------
 
 def test_a_small_search_answer_without_either_place_list_is_drift():
     with pytest.raises(maps.MapsError, match="neither place list"):
@@ -1039,7 +1039,7 @@ def test_matrix_cells_name_the_table_error(monkeypatch):
     assert reply.rows[0].cells[0].note == "no table: osrm: http 503; fossgis: http 503"
 
 
-# -- maps --------------------------------------------------------------------------------
+# -- google's unusual traffic block ------------------------------------------------------
 
 def test_googles_unusual_traffic_block_ends_the_tries():
     class Http:

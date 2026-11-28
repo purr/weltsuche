@@ -346,8 +346,6 @@ def test_a_pdf_whose_info_breaks_keeps_its_text(monkeypatch):
     assert pdftext.pdf_text(b"%PDF", 10) == ("page one", "", ["the pdf's title could not be read (KeyError)"], True)
 
 
-# -- bodies judged by their bytes --------------------------------------------------------
-
 def test_every_page_of_a_pdf_is_read_with_jbig2_off_and_the_cache_emptied(monkeypatch):
     configured, cleared, read = [], [], []
 

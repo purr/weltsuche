@@ -300,6 +300,12 @@ def test_cookie_effects_literal_and_attributes():
     assert target == "https://shop.example.org/next" and failures
 
 
+def test_a_cookie_for_a_public_suffix_is_refused():
+    assert tolls._cookie("gh=planted; domain=github.io; path=/; max-age=60", "https://attacker.github.io/") is None
+    assert tolls._cookie("x=1; domain=co.uk; max-age=60", "https://attacker.co.uk/") is None
+    assert tolls._cookie("x=1; domain=example.com; max-age=60", "https://www.example.com/a")["domain"] == ".example.com"
+
+
 def test_slow_aes_cookie_is_the_decrypted_block():
     page, plain_hex = slow_aes_page()
     cookies, target, failures = tolls.cookie_effects("http://free.example.org/", page)
@@ -725,34 +731,11 @@ def test_import_cookies_into_jar_and_file(tmp_path):
 
 # -- the self-submitting form toll -------------------------------------------------------
 
-class FormHttp:
-    def __init__(self, answer):
-        self.answer, self.sent = answer, []
-
-    async def request(self, session, method, url, **kw):
-        await net.vet_url(url)  # as net.Http vets every hop
-        self.sent.append((session, method, url, kw))
-        return self.answer
-
-
-@pytest.fixture
-def instant_tolls(monkeypatch):
-    async def no_sleep(seconds):
-        return None
-
-    async def vet(url):
-        net.check_scheme(url)
-        return url.split("/")[2], 443, [PUBLIC_IP]
-
-    monkeypatch.setattr(tolls, "_sleep", no_sleep)
-    monkeypatch.setattr(net, "vet_url", vet)
-
-
-def test_the_hand_over_form_is_submitted_and_its_redirect_followed(instant_tolls):
+def test_the_hand_over_form_is_submitted_and_its_redirect_followed():
     page = "https://www.airbnb.com/s/Lissabon/homes"
     assert tolls.detect(200, page, HANDOFF) == tolls.AUTO_FORM
     landing = "https://de.airbnb.com/s/Lissabon/homes"
-    http = FormHttp(SimpleNamespace(status_code=302, url="", headers={"location": landing}))
+    http = FakeHttp([Resp(302, "", headers={"location": landing})])
     assert run(tolls.pay(http, "airbnb", page, HANDOFF, "de", tolls.AUTO_FORM)) == landing
     ((session, method, url, kw),) = http.sent
     assert (session, method, url) == ("airbnb", "POST", "https://de.airbnb.com/v2/domain_switch/handoff")
@@ -760,29 +743,21 @@ def test_the_hand_over_form_is_submitted_and_its_redirect_followed(instant_tolls
     assert kw["extra_headers"]["Content-Type"] == "application/x-www-form-urlencoded"
 
 
-def test_a_form_to_another_site_or_one_with_a_field_to_fill_is_no_toll(instant_tolls):
+def test_a_form_to_another_site_or_one_with_a_field_to_fill_is_no_toll():
     other = HANDOFF.replace("https://de.airbnb.com/", "https://tracker.example/")
     with pytest.raises(net.Blocked, match="another site"):
-        run(tolls.pay(FormHttp(None), "fetch", "https://www.airbnb.com/s/x", other, "de", tolls.AUTO_FORM))
+        run(tolls.pay(FakeHttp(), "fetch", "https://www.airbnb.com/s/x", other, "de", tolls.AUTO_FORM))
     typed = HANDOFF.replace('type="hidden" name="version"', 'type="text" name="version"')
     assert tolls.detect(200, "https://www.airbnb.com/s/x", typed) is None
     assert tolls.detect(200, "https://e.org/", "<html><body><form action='/s'><input type='hidden' name='q'></form>"
                                                "<p>a search form nobody submits by itself</p></body></html>") is None
 
 
-def test_amazons_continue_button_asks_for_the_page_again(instant_tolls):
+def test_amazons_continue_button_asks_for_the_page_again():
     button = ('<html><body><form method="get" action="/errors/validateCaptcha"><input type="hidden" name="amzn" '
               'value="x"></form></body></html>')
-    http = FormHttp(SimpleNamespace(status_code=200, url="https://www.amazon.de/", text="<html>front</html>", headers={}))
+    http = FakeHttp([Resp(200, "https://www.amazon.de/", "<html>front</html>")])
     assert run(tolls.pay(http, "fetch", "https://www.amazon.de/dp/B0D819VQD6", button, "de", tolls.AMAZON)) is None
-
-
-# -- cookies -----------------------------------------------------------------------------
-
-def test_a_cookie_for_a_public_suffix_is_refused():
-    assert tolls._cookie("gh=planted; domain=github.io; path=/; max-age=60", "https://attacker.github.io/") is None
-    assert tolls._cookie("x=1; domain=co.uk; max-age=60", "https://attacker.co.uk/") is None
-    assert tolls._cookie("x=1; domain=example.com; max-age=60", "https://www.example.com/a")["domain"] == ".example.com"
 
 
 # -- no regex reads a hostile page in quadratic time -------------------------------------
@@ -846,18 +821,6 @@ CHALLENGE = ('<html><script id="anubis_challenge" type="application/json">{"chal
              '"randomData": "abc"}, "rules": {"algorithm": "fast", "difficulty": 1}}</script></html>')
 
 
-class PayHttp:
-    def __init__(self):
-        self.locks, self.sent = {}, []
-
-    def _lock(self, key):
-        return self.locks.setdefault(key, asyncio.Lock())
-
-    async def request(self, name, method, url, **kw):
-        self.sent.append((name, url))
-        return SimpleNamespace(status_code=302, headers={})
-
-
 def test_one_anubis_payment_per_origin_and_session(monkeypatch):
     solves = []
     real = anubis.solve
@@ -867,13 +830,9 @@ def test_one_anubis_payment_per_origin_and_session(monkeypatch):
         time.sleep(0.05)  # long enough for the second request to queue behind the first
         return real(data, difficulty, stop)
 
-    async def vet(url):
-        return urlsplit(url).hostname, 443, [PUBLIC_IP]
-
     monkeypatch.setattr(anubis, "solve", counted)
     monkeypatch.setattr(anubis, "_paid", {})
-    monkeypatch.setattr(net, "vet_url", vet)
-    http = PayHttp()
+    http = FakeHttp([Resp(302) for _ in range(4)])
 
     async def both(a, b, page):
         return await asyncio.gather(anubis.pay(http, a, page, CHALLENGE, "en"), anubis.pay(http, b, page, CHALLENGE, "en"))
@@ -937,7 +896,7 @@ def test_googles_consent_page_is_told_by_its_host_at_any_length():
 
 def test_the_consent_form_sent_is_reject_all():
     assert tolls.google_consent_form(CONSENT_URL, CONSENT_PAGE) == ("https://consent.google.com/save", REJECT_ALL)
-    # told by set_eom=true, not by its place: "accept all" first changes nothing
+    # told by set_eom=true wherever it stands: "accept all" first changes nothing
     swapped = CONSENT_PAGE.replace(REJECT_FORM + ACCEPT_FORM, ACCEPT_FORM + REJECT_FORM, 1)
     assert tolls.google_consent_form(CONSENT_URL, swapped)[1] == REJECT_ALL
 
@@ -989,7 +948,7 @@ def test_the_javascript_consent_page_is_answered_on_its_no_script_page():
     (_, m1, u1, k1), (_, m2, u2, k2) = http.sent
     assert (m1, u1, k1["referer"]) == ("GET", ML_URL, CONSENT_JS_URL)
     assert (m2, u2, k2["referer"], parse_qsl(k2["data"])) == ("POST", "https://consent.google.com/save", ML_URL, REJECT_ALL)
-    # that page failing is said as such, not as a page google changed
+    # that page failing is named with its own status, so it never reads as a consent page google changed
     http = FakeHttp([Resp(503, ML_URL, "")])
     with pytest.raises(net.Blocked, match="its page for browsers without javascript answered http 503"):
         run(tolls.pay(http, "flights", CONSENT_JS_URL, CONSENT_JS, "en", tolls.GOOGLE_CONSENT))

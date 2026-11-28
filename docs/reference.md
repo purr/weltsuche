@@ -140,7 +140,7 @@ that says why not. errors are never cached, so a later try goes out again.
 | a google news link (`news.google.com/rss/articles/...`) | the publisher's page it leads to, decoded through google's own batchexecute call, cited by the publisher's url with a note naming the google link; read as any page when it cannot be decoded. a link that decodes to an onion address is refused (`refused: the google news link leads to an onion address, which is read through tor only when it is asked for itself`). the link itself answered http 503 to a plain client (2026-11-26) |
 | charset declared only in `<meta>` (kakaku.com, shift_jis) | decoded by that declaration, as a browser does |
 | the article extractor keeps under a fifth of the visible text | the full visible text, with a note saying so (rfc 9110: 442,397 characters instead of 5,220). code blocks keep their indentation |
-| a short line of running text whose words are links (anond.hatelabo.jp's keyword links, wiki links) | kept in the text: the extractor dropped every such line with two links or more as a link farm, so its links are unwrapped first (in fetch, fetch_many, research and paper). pages cached before are read again (fetch cache version 7) |
+| a short line of running text whose words are links (anond.hatelabo.jp's keyword links, wiki links) | kept in the text: the extractor drops every such line with two links or more as a link farm, so its links are unwrapped first (in fetch, fetch_many, research and paper) |
 | an archived copy (the wayback rescue, `route='wayback'`) | the newest copy that is the page, out of the 200 newest captures of distinct content the site served with http 200: an html copy with under 500 characters of text is passed over, and so is every capture of about its size (within 1.5 times) in the archive's index, at most 3 copies read. notes name each copy passed over with its date and why, and how many captures were skipped as the same. when no copy read is more than thin, the newest thin one comes back with the note `every copy read was thin or failed; this is the newest thin one, maybe a placeholder: <dates and reasons>`, partial when an archive failure or the fetch's deadline cut the walk. an error after copies passed over names them (`(newer copies were not the page: ...)` after an archive failure, `(and so were the copies of ...)` otherwise) and the captures skipped as the same size or not read |
 | very little text in a big html page | the text, a note that the page is built by javascript, and `description`, which often carries the gist |
 | a pdf | its text, the first 300 pages, a note for unreadable pages; a scan without a text layer, a password-protected pdf and one larger than `FETCH_MAX_BYTES` are errors |
@@ -402,17 +402,18 @@ the code engines use apis.
   jar each); only when all were refused does the engine rest, and a shop
   engine with a fallback (amazon, ebay, airbnb) answers through web engines
   with `site:` meanwhile. an engine's own requests rotate too
-  (`net.ROTATE_ON_WALL`): engines read their answers themselves, and before
-  that a wall under the first profile rested the engine with no other tried.
+  (`net.ROTATE_ON_WALL`): an engine reads its answers itself, and a GET still
+  walled under the first profile goes out under the other profiles too.
   google_news starts with firefox and bing_images with safari and rotate on
-  from there; yahoo stays on safari, the one profile it answers. no captcha solving. the challenges it does
-  answer ask for compute, not for a human: anubis's proof-of-work toll
-  (startpage, and pages `fetch` reads), and reddit's javascript check,
-  answered as its own script answers it (a token doubled into its form,
-  `sites/reddit.reddit_answer`). other javascript bot checks are not
-  answered; such sites are read through their routes, and `fetch`'s rescue
-  chain (profiles, jina reader, the camoufox browser, wayback,
-  archive.today, `FETCH_RESCUE`) takes every other refused page.
+  from there; yahoo stays on safari, the one profile it answers. no captcha
+  solving. the challenges it does answer ask nothing of a person: anubis's
+  proof-of-work toll (startpage, and pages `fetch` reads) asks for compute,
+  and reddit's javascript check is answered as its own script answers it (a
+  token doubled into its form, `sites/reddit.reddit_answer`). other
+  javascript bot checks are not answered; such sites are read through their
+  routes, and `fetch`'s rescue chain (profiles, jina reader, the camoufox
+  browser, wayback, archive.today, `FETCH_RESCUE`) takes every other refused
+  page.
 - a results page where no hit mentions the query is a decoy and is dropped,
   not cached. a shop that answers a query it has nothing for with its
   nearest matches (idealo, `LOOSE_MATCHES`) has found nothing instead: ok

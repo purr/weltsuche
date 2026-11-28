@@ -9,8 +9,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from tests.helpers import MemCache, config, run
-from weltsuche import papers
+from tests.helpers import MemCache, NullCache, config, run
+from weltsuche import net, papers
 from weltsuche.models import Page
 
 PAGES = Path(__file__).parent / "pages" / "papers"
@@ -180,13 +180,18 @@ def _resp(status, body):
 
 
 class Http:
+    """answers by url prefix: a response, or an exception it raises."""
+
     def __init__(self, answers):
-        self.answers, self.sent = answers, []
+        self.answers, self.sent, self.params = answers, [], []
 
     async def request(self, name, method, url, **kw):
         self.sent.append(url)
+        self.params.append((url, kw.get("params")))
         for prefix, answer in self.answers.items():
             if url.startswith(prefix):
+                if isinstance(answer, Exception):
+                    raise answer
                 return answer
         return _resp(404, {"error": "not found"})
 
@@ -236,9 +241,13 @@ def test_resolve_falls_through_the_routes_to_pmc_jats(monkeypatch):
     assert found.text.startswith("An updated estimation of the risk of transmission of the novel coronavirus")
     assert found.tried == ["openalex best_oa_location pdf_url: https://www.sciencedirect.com/x/pdf: "
                            "http 403 (cf-mitigated: challenge)", "semantic scholar: no openAccessPdf"]
+    # the openalex pdf, read once and without fetch's rescues
+    assert seen == [("https://www.sciencedirect.com/x/pdf", False)]
     assert (found.meta["doi"], found.meta["pmid"], found.meta["pmcid"], found.meta["title"]) == (
         DOI, "32099934", "PMC7029158", "An updated estimation of the risk of transmission")
     # efetch is asked with the digits; europe pmc's slow xml is not asked once efetch answered
+    assert ("https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi", {"db": "pmc", "id": "7029158"}) in \
+        rt.http.params
     assert not any("fullTextXML" in u for u in rt.http.sent)
 
 
@@ -282,40 +291,30 @@ def test_paper_reply_without_an_open_copy_says_so_with_the_doi(monkeypatch):
     async def resolve(rt, ident, read, read_raw=None, skip=(), found=None):
         return papers.Found(meta={"doi": DOI, "title": "T"}, tried=["openalex: no open location (closed)"])
 
-    class Cache:
-        async def get(self, key, ttl):
-            return None
-
-        async def put(self, key, value):
-            raise AssertionError("a paper without its text is not cached")
-
     monkeypatch.setattr(papers, "resolve", resolve)
-    rt = SimpleNamespace(cache=Cache(), config=SimpleNamespace(CACHE_TTL_S=60, FETCH_MAX_CHARS=1000))
+    rt = SimpleNamespace(cache=NullCache(), config=SimpleNamespace(CACHE_TTL_S=60, FETCH_MAX_CHARS=1000))
     reply = run(papers.paper(rt, DOI))
     assert reply.error == (f"no legally open full text found for doi {DOI}: every route is in tried; the metadata "
                            f"and abstract above are what is open")
     assert reply.tried == ["openalex: no open location (closed)"] and reply.text == ""
+    # a paper without its text is not cached
+    assert rt.cache.puts == []
 
 
 def test_paper_slices_the_text_like_fetch(monkeypatch):
     async def resolve(rt, ident, read, read_raw=None, skip=(), found=None):
-        return papers.Found(meta={"doi": DOI}, text="abcdefghij" * 30, source="https://repo.example/p.pdf",
-                            route="openalex best_oa_location pdf_url")
-
-    class Cache:
-        async def get(self, key, ttl):
-            return None
-
-        async def put(self, key, value):
-            self.put_key = key
+        # 000001002...099: the text at the offset differs from the text at 0
+        return papers.Found(meta={"doi": DOI}, text="".join(f"{i:03d}" for i in range(100)),
+                            source="https://repo.example/p.pdf", route="openalex best_oa_location pdf_url")
 
     monkeypatch.setattr(papers, "resolve", resolve)
-    rt = SimpleNamespace(cache=Cache(), config=SimpleNamespace(CACHE_TTL_S=60, FETCH_MAX_CHARS=1000))
+    rt = SimpleNamespace(cache=NullCache(), config=SimpleNamespace(CACHE_TTL_S=60, FETCH_MAX_CHARS=1000))
     reply = run(papers.paper(rt, f"https://doi.org/{DOI}", max_chars=250, offset=10))
     assert (reply.chars_total, reply.offset, reply.chars_returned, reply.truncated, reply.next_offset) == (
         300, 10, 250, True, 260)
-    assert reply.text.startswith("abcdefghij") and reply.fulltext_url == "https://repo.example/p.pdf"
-    assert rt.cache.put_key == f"paper|v2|doi|{DOI}"
+    assert reply.text.startswith("030040050060") and reply.text.endswith("208308408508")
+    assert reply.fulltext_url == "https://repo.example/p.pdf"
+    assert rt.cache.puts == [f"paper|v2|doi|{DOI}"]
 
 
 # -- fetch's open copy ------------------------------------------------------------------------
@@ -513,6 +512,24 @@ def test_an_elsevier_pii_in_the_address_is_looked_up_for_its_doi(monkeypatch):
     assert out.notes[1] == "the doi is crossref's for the elsevier pii S0140673620301835 in the address"
 
 
+@pytest.mark.parametrize("answer, why", [
+    # net.Http.request raises Blocked for a toll it cannot pay, whatever check says
+    (net.Blocked("anubis challenge again right after paying it"),
+     "blocked: anubis challenge again right after paying it"),
+    # crossref's items as bare strings
+    (_resp(200, {"message": {"items": ["S0140673620301835"]}}),
+     "the answer has another shape than its api documents (AttributeError: 'str' object has no attribute 'get')"),
+])
+def test_a_pii_lookup_that_fails_keeps_the_page_and_says_why(answer, why):
+    # both raised out of open_copy, and fetch answered with an internal error in place of the page
+    url = "https://www.sciencedirect.com/science/article/pii/S0140673620301835"
+    out = run(papers.open_copy(_rt({"https://api.crossref.org/works": answer}), url, "en",
+                               Page(url=url, error="http 403")))
+    assert out.error == "http 403"
+    assert out.notes == [f"http 403; no doi in the address or the page, and crossref gave none for its elsevier pii "
+                         f"S0140673620301835 ({why}), so no open copy was looked for"]
+
+
 def test_open_copy_reads_the_copy_in_place_of_the_page(monkeypatch):
     async def resolve(rt, ident, read, read_raw=None, skip=(), found=None):
         assert ident == papers.Ident("doi", "10.1000/x") and read_raw is None
@@ -602,6 +619,40 @@ def test_answers_of_another_shape_are_named_in_tried_not_raised(monkeypatch):
     assert found.meta["license"] == ""
 
 
+def test_a_europe_pmc_record_of_another_shape_is_a_note(monkeypatch):
+    # resolve read the doi of a record that was a string, and the paper tool raised
+    monkeypatch.setattr(papers, "FULL_TEXT_MIN_CHARS", 100)
+    rt = _rt(_registries(**{"https://www.ebi.ac.uk/europepmc/webservices/rest/search":
+                            _resp(200, {"resultList": {"result": ["PMC7029158"]}})}))
+    found = run(papers.resolve(rt, papers.Ident("pmcid", "PMC7029158"), _refusing_reader([])))
+    assert found.notes == ["metadata: europe pmc: the answer has another shape than its api documents (its record "
+                           "is a json str)"]
+    assert found.route == "pmc jats xml (ncbi efetch)"
+
+
+def test_json_ld_values_of_another_type_are_left_out(monkeypatch):
+    # schema.org allows an array for any value: a datePublished of two dates and an author whose
+    # name was an array raised a ValidationError out of the paper tool
+    ld = {"@type": "ScholarlyArticle", "headline": "A study of examples", "datePublished": ["2020-01-01", "2020-02-01"],
+          "author": [{"@type": "Person", "name": ["Alice Example", "A. Example"]},
+                     {"@type": "Person", "name": "Carol Example"}],
+          "description": ["one", "two"]}
+    html = (f'<html><head><script type="application/ld+json">{json.dumps(ld)}</script></head>'
+            f"<body><p>x</p></body></html>")
+    assert papers.page_meta(html) == {"title": "A study of examples", "authors": ["Carol Example"]}
+
+    async def cached_read(rt, url, rescue=False, raw=False, **kw):
+        return Page(url=url, status=200, kind="raw", text=html) if raw else Page(url=url, error="http 404")
+
+    monkeypatch.setattr(papers, "_cached_read", cached_read)
+    rt = _rt({})
+    rt.cache = MemCache()
+    reply = run(papers.paper(rt, "https://journal.example/article/1"))
+    assert (reply.title, reply.authors, reply.date, reply.abstract) == ("A study of examples", ["Carol Example"], "", "")
+    assert reply.error == ("no legally open full text found for url https://journal.example/article/1: every route "
+                           "is in tried; the metadata and abstract above are what is open")
+
+
 def test_openalex_authorships_without_a_name_are_left_out():
     work = {"authorships": [{"author": {"display_name": "A. Author"}}, {"author": None},
                             {"author": {"display_name": None}}]}
@@ -641,8 +692,25 @@ def test_the_article_page_gets_its_share_of_the_time_and_the_registries_are_aske
     monkeypatch.setattr(papers.search, "search", search)
     rt = SimpleNamespace(http=Http(_registries()), config=config(), cache=MemCache())
     reply = run(papers.paper(rt, f"https://doi.org/{DOI}"))
+    # named by the limit that cut it: FETCH_DEADLINE_S is 120 here
     assert reply.tried[0] == (f"article page: https://doi.org/{DOI}: timed out: no route answered within 1s "
-                              f"(FETCH_DEADLINE_S); worth one retry, or route='wayback' / 'jina' / 'browser', or "
-                              f"another source")
+                              f"(papers.ARTICLE_READ_S); worth one retry, or route='wayback' / 'jina' / 'browser', "
+                              f"or another source")
     assert reply.fulltext_via == "pmc jats xml (ncbi efetch)" and not reply.error
     assert any(u.startswith("https://api.crossref.org/works/") for u in rt.http.sent)
+
+
+@pytest.mark.parametrize("error, said", [
+    ("timed out: no route answered within 40s (FETCH_DEADLINE_S); worth one retry",
+     "timed out: no route answered within 40s (papers.ARTICLE_READ_S); worth one retry"),
+    # a read of the page that fetch began under its own 140 s, which this one joined
+    ("timed out: no route answered within 140s (FETCH_DEADLINE_S); worth one retry",
+     "timed out: no route answered within 140s (FETCH_DEADLINE_S); worth one retry"),
+])
+def test_the_article_page_names_the_limit_that_cut_it(monkeypatch, error, said):
+    async def cached_read(rt, url, rescue=False, raw=False, within=None):
+        return Page(url=url, error=error)
+
+    monkeypatch.setattr(papers, "_cached_read", cached_read)
+    page = run(papers._article_read(SimpleNamespace(config=config(FETCH_DEADLINE_S=140)), "https://doi.org/10.1000/x"))
+    assert page.error == said

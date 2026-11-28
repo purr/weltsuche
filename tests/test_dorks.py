@@ -817,8 +817,7 @@ def test_dork_search_never_raises(monkeypatch):
     reply = asyncio.run(dorks.dork_search(SimpleNamespace(), "files", "x"))      # no config at all
     assert reply.error.startswith("internal error")
     # an after: becomes the freshness filter of the engine that needs it.
-    # three days back from the day the test runs: after:2026-11-20 read as
-    # time=month from 2026-11-28 on, and the test failed by the calendar
+    # the date is three days before the run, so it reads as time=week on any day
     calls = []
     monkeypatch.setattr("weltsuche.search.search", _fake_search({}, calls))
     after = (date.today() - timedelta(days=3)).isoformat()
@@ -833,8 +832,6 @@ def test_duckduckgo_keeps_its_brackets_until_remeasured():
     assert tr(q, "duckduckgo")[0] == q
 
 
-# -- dork_search -------------------------------------------------------------------------
-
 def test_dork_search_filters_hits_by_search_s_rule(monkeypatch):
     urls = ["https://arxiv.org/pdf/2310.06825", "https://example.com/a.html"]
 
@@ -844,12 +841,8 @@ def test_dork_search_filters_hits_by_search_s_rule(monkeypatch):
                            engines=[EngineStatus(engine="bing", ok=True, count=len(urls))])
 
     monkeypatch.setattr("weltsuche.search.search", search)
-    rt = SimpleNamespace(config=config(), breakers=SimpleNamespace(status=lambda name: _not_resting()))
+    rt = _fake_rt()
     # naver takes no filetype:, so its hits are filtered by the type
     reply = asyncio.run(dorks.dork_search(rt, "papers", "mistral 7b", engines=["naver"], limit=1))
     assert not reply.error and dorks.rewrite(reply.runs[0].query, "naver").filetype == "pdf"
     assert [h.url for h in reply.results] == ["https://arxiv.org/pdf/2310.06825"]
-
-
-async def _not_resting():
-    return False, "", 0

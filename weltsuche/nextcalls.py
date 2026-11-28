@@ -24,7 +24,7 @@ _ROUTE_LABELS = {"wayback": "wayback", "archive.today": "archive_today", "jina r
 # the page's javascript, the archives hold what the site no longer serves
 _PAGE_ROUTES = ("browser", "wayback", "archive_today", "jina")
 _GONE_ROUTES = ("wayback", "archive_today")
-# replies whose fix is in the arguments, not in another call
+# replies whose fix is in their own arguments: they get no next call
 _NOT_SENT = ("not sent", "not searched", "refused", "empty query", "rejected")
 
 
@@ -152,11 +152,16 @@ def for_http(reply, *, method="GET", warmup=False, private=False):
     readable = method.upper() in ("GET", "HEAD")
     walled = error.startswith("blocked") or reply.status in (401, 403, 451)
     gone = reply.status in (404, 410)
+    # a retry goes in the call's own session, which holds its cookies and the
+    # values inspect withheld: the default session refused a {withheld:NAME},
+    # and fetch, which fills none, sent the placeholder itself (review 2026-11-28)
+    session = {"session": reply.session} if reply.session not in ("", "request") else {}
+    fetchable = readable and "{withheld:" not in url
     return calls(
-        ("http_request", {"url": url, "warmup": True}) if walled and readable and not warmup else None,
-        ("fetch", {"url": url}) if readable and not private else None,
-        ("fetch", {"url": url, "route": "wayback"}) if readable and gone and not private else None,
-        ("fetch", {"url": url, "route": "browser"}) if readable and (walled or private) else None,
+        ("http_request", {"url": url, "warmup": True, **session}) if walled and readable and not warmup else None,
+        ("fetch", {"url": url}) if fetchable and not private else None,
+        ("fetch", {"url": url, "route": "wayback"}) if fetchable and gone and not private else None,
+        ("fetch", {"url": url, "route": "browser"}) if fetchable and (walled or private) else None,
     )
 
 
@@ -181,8 +186,11 @@ def for_files(reply):
     langs = [lang.split("-", 1)[0] for lang in reply.langs]
     others = [lang for lang in ("en", "ru", "zh") if lang not in langs][:2]
     types = reply.filetypes or ["pdf"]
+    # the first language and the new ones: with three asked (files.MAX_LANGS)
+    # the new ones were cut off, and the call suggested was the one that had
+    # found nothing (review 2026-11-28)
     return calls(
-        ("find_files", {"query": reply.query, "filetypes": types, "langs": [*reply.langs, *others][:3]}) if others else None,
+        ("find_files", {"query": reply.query, "filetypes": types, "langs": [*reply.langs[:1], *others]}) if others else None,
         ("dork_search", {"preset": "files", "query": reply.query, "types": types}),
         ("search", {"query": reply.query, "filetype": types[0], "engines": ["deep"]}),
     )

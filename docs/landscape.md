@@ -1,7 +1,7 @@
 # similar tools and what weltsuche lacks
 
 as of 2026-11-24; the state of the working tree and the gap statuses were
-updated on 2026-11-26.
+updated up to 2026-11-28.
 
 this file merges four research sweeps run on 2026-11-24 (MCP servers and search tools like weltsuche; code and project search; browser capture and reverse-engineering tools; keyless vertical sources) and checks them against this working tree on the same day, uncommitted modules included. an item marked [unverified] was not tested by the sweep that found it, nor since. some sweep notes carry UTC dates and read 2026-11-25.
 
@@ -13,7 +13,7 @@ where: "inside" is weltsuche itself; "inside, opt-in" is off by default because 
 
 the sweeps of 2026-11-24 found 8 registered tools and the modules below unregistered. on 2026-11-25 `server.build` registered 21 tools, on 2026-11-26 23:
 
-| tools | module | state on 2026-11-26 |
+| tools | module | state on 2026-11-28 |
 |---|---|---|
 | search, search_many, research, fetch, fetch_many, links, flights, engines_status | search.py, research.py, fetch.py, links.py, flights.py | registered |
 | find_files, crawl | files.py, crawl.py | registered |
@@ -26,8 +26,8 @@ the sweeps of 2026-11-24 found 8 registered tools and the modules below unregist
 | http_request (the touchdown request) | request.py | registered |
 | inspect (a page's xhr and fetch calls, with replays) | inspect_tool.py | registered 2026-11-26 |
 | paper (metadata and the open full text) | papers.py | registered 2026-11-26; fetch uses it for paywalled publisher pages |
-| the escalation's searxng step, the `next` field | searxng.py, nextcalls.py | used by search.py and every tool's failed reply |
-| tolls: anubis, akamai bm-verify, amazon "continue shopping", js cookie, meta refresh, js redirect, self-submitting form, google consent page (reject all, since 2026-11-28) | tolls.py, anubis.py | used by net.py, fetch.py and request.py |
+| the escalation's searxng step, the `next` field | searxng.py, nextcalls.py | used by search.py, and by the failed or empty replies of fetch, search, research, site_search, find_files and http_request |
+| tolls: anubis, akamai bm-verify, amazon "continue shopping", js cookie, meta refresh, js redirect, self-submitting form, google consent page (reject all, since 2026-11-28) | tolls.py, anubis.py | used by net.py, fetch.py, request.py, maps.py and engines/airbnb.py |
 | browser rescue, cookie harvest | browser.py | camoufox; records main-frame document responses, and the xhr and fetch calls through inspect's tap |
 
 ## checks made for this file

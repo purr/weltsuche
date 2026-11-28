@@ -516,7 +516,8 @@ async def search(rt, query, lang=None, region=None, engines_arg=None, max_result
             notes.append(f"time={params['time']} not applied by {', '.join(undated)} (no date filter there)")
     merged = merge(per_engine, max_results, weights)
 
-    # the hint reads the engines the caller asked, not the escalation's
+    # the hint reads only the engines the caller asked, so it is taken before
+    # the escalation adds its own
     hint = _site_hint(config, lang, region, statuses) if not merged and not any(s.ok for s in statuses) else ""
     why, targets = (_escalation(config, statuses, per_engine, names) if escalate and config.SEARCH_ESCALATION
                     else ("", None))
@@ -524,8 +525,8 @@ async def search(rt, query, lang=None, region=None, engines_arg=None, max_result
         lists, more, steps = await _escalate(
             rt, why, targets, query, dork, lang, region, names, statuses, max_results, n_each, asked_params, params,
             asked_args, args, typed, started + deadline)
-        # beside the search's own hits, not in their place: a chinese search
-        # whose global index failed keeps baidu's hits next to google's
+        # merged with the search's own hits: a chinese search whose global
+        # index failed keeps baidu's hits next to google's
         merged = merge([*per_engine, *lists], max_results, weights)
         statuses = [*statuses, *more]
         notes.extend(steps)
@@ -550,10 +551,10 @@ async def search(rt, query, lang=None, region=None, engines_arg=None, max_result
     # web engines and google's autocomplete from this address, a query the
     # csam filter refused included (review 2026-11-27)
     if not merged and not any(map(engines.is_onion, names)):
-        # the engines left out count as asked: wikipedia skips a long query,
-        # and the deep set asked again was the call just made (review 2026-11-27)
-        asked = {s.engine for s in [*statuses, *skipped]}
-        reply.next = nextcalls.for_search(reply, deep_asked=set(pick_engines(config, lang, ["deep"])) <= asked,
+        # the engines a search of the deep set asks: wikipedia skips a long
+        # query, and the deep set asked again was the call just made (review 2026-11-27)
+        asked = {s.engine for s in statuses}
+        reply.next = nextcalls.for_search(reply, deep_asked=set(_deep_engines(config, lang, query)) <= asked,
                                           sites=sites, exclude_sites=exclude, filetype=filetype,
                                           time=params.get("time"))
     return reply
@@ -571,6 +572,12 @@ def _index_engines(config):
     are the languages' own engines (baidu and so360 for zh, yandex for ru)."""
     every = (config.ENGINE_SETS.get("deep") or {}).get("*") or []
     return {e for e in every if not getattr(dorks_mod.DIALECTS.get(e), "single_site", False)}
+
+
+def _deep_engines(config, lang, query):
+    """the engines a search of the deep set asks for `query`: its members in
+    `lang` without those _left_out leaves out (wikipedia for a longer query)."""
+    return _left_out(config, pick_engines(config, lang, ["deep"]), set(), query)[0]
 
 
 def _escalation(config, statuses, per_engine, names):
@@ -656,7 +663,9 @@ async def _escalate(rt, why, targets, query, dork, lang, region, asked, statuses
 
 
 async def _deep_step(rt, query, lang, region, asked, targets, n, max_results, params, args, budget):
-    names = [e for e in pick_engines(rt.config, lang, ["deep"]) if e not in asked and (targets is None or e in targets)]
+    # the engines a search of the set asks: searched by name below, each one
+    # counted as named, and wikipedia was sent a query too long for it (review 2026-11-28)
+    names = [e for e in _deep_engines(rt.config, lang, query) if e not in asked and (targets is None or e in targets)]
     if not names:
         return [], [], "escalation deep: every engine of the deep set was asked already"
     bounded = with_limits(rt, SEARCH_ENGINE_DEADLINE_S=budget)

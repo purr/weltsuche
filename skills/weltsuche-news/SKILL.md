@@ -21,7 +21,9 @@ several (`"de"` with `region: "at"`, `"zh-TW"`). `dork_search` preset
 
 ## dates
 
-- a page's own date: `fetch` returns `date` from the page's metadata.
+- a page's own date: `fetch` returns `date` from the page's metadata, or
+  the extractor's guess from the page when its metadata names none: check
+  it in the text before citing it.
 - a google news or bing news hit names its date in utc, converted from the
   feed's own offset.
 - results from a range: `after:2024-09-01 before:2024-12-31` in the query

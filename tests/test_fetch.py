@@ -584,6 +584,22 @@ def test_fetch_many_names_pages_never_started(monkeypatch):
     assert out[2].error.startswith("not started") and "same.example" in out[2].error
 
 
+def test_fetch_many_deadline(monkeypatch):
+    rt = SimpleNamespace(config=config(FETCH_MANY_DEADLINE_S=0.3, FETCH_MAX_CHARS=1000))
+
+    async def fake_fetch(rt_, url, *a, **kw):
+        if "slow" in url:
+            await asyncio.sleep(5)
+        return FetchReply(url=url, text="ok", chars_total=2, offset=0, chars_returned=2, truncated=False)
+
+    monkeypatch.setattr(fetch_mod, "fetch", fake_fetch)
+    reqs = [SimpleNamespace(url=u, lang=None, max_chars=None, offset=0, raw=False, focus=None)
+            for u in ("https://a.org/", "https://slow.org/")]
+    out = asyncio.run(fetch_mod.fetch_many(rt, reqs))
+    assert out[0].text == "ok" and not out[0].error
+    assert "not finished" in out[1].error
+
+
 def test_shares_water_fill():
     assert fetch_mod._shares([100, 5000, 12000, 12000], 20000, 400) == [100, 5000, 7450, 7450]
     # the floor holds even when the budget runs out
@@ -1275,29 +1291,68 @@ def test_every_site_route_saying_gone_sends_the_rescue_to_the_archives(monkeypat
     assert firsts[0].status == 404 and fetch_mod._gone(firsts[0])
 
 
+def test_rescuable():
+    assert fetch_mod.rescuable(Page(url="u", status=403, error="http 403"))
+    assert fetch_mod.rescuable(Page(url="u", error="blocked: the page is a bot wall"))
+    assert fetch_mod.rescuable(Page(url="u", error="no readable text: the page is built by javascript"))
+    assert fetch_mod.rescuable(Page(url="u", error="network error, worth a retry later: timeout"))
+    assert not fetch_mod.rescuable(Page(url="u", error="refused: file:// is not fetched"))
+    assert not fetch_mod.rescuable(Page(url="u", text="fine"))
+
+
+def test_rescue_routes_order_and_skips():
+    rt = rt_with(IMPERSONATE="chrome", IMPERSONATE_FALLBACKS=["safari", "firefox"],
+                 FETCH_RESCUE=["profiles", "jina", "wayback", "archive_today"])
+    labels = [l for l, _ in fetch_mod._rescue_routes(rt, "https://e.org/a", "en", False, False, Page(url="u", status=403, error="http 403"))]
+    assert labels == ["profile safari", "profile firefox", "jina reader", "wayback", "archive.today"]
+    # gone: archives only
+    labels = [l for l, _ in fetch_mod._rescue_routes(rt, "https://e.org/a", "en", False, False, Page(url="u", status=404, error="http 404"))]
+    assert labels == ["wayback", "archive.today"]
+    # a javascript page: no other profile
+    labels = [l for l, _ in fetch_mod._rescue_routes(rt, "https://e.org/a", "en", False, False, Page(url="u", error="no readable text: javascript"))]
+    assert "profile safari" not in labels and "jina reader" in labels
+    # raw: no reader (it returns text, not html)
+    labels = [l for l, _ in fetch_mod._rescue_routes(rt, "https://e.org/a", "en", True, False, Page(url="u", status=403, error="http 403"))]
+    assert "jina reader" not in labels
+
+
+def test_rescue_lists_every_failure_and_keeps_first_error(monkeypatch):
+    rt = rt_with(IMPERSONATE="chrome", IMPERSONATE_FALLBACKS=["safari"], FETCH_RESCUE=["profiles", "wayback"])
+
+    async def load_once(rt_, url, lang, raw, short=False, profile=None, spaced=True, gone=None):
+        return Page(url=url, status=403, error=f"http 403 ({profile or 'archive'})")
+
+    monkeypatch.setattr(fetch_mod, "_load_once", load_once)
+    first = Page(url="https://e.org/a", status=403, error="http 403")
+    page = asyncio.run(fetch_mod._rescue(rt, "https://e.org/a", "en", False, False, first, ["direct (chrome): http 403"]))
+    assert page.error == "http 403"
+    assert page.tried[0].startswith("direct") and any(t.startswith("profile safari") for t in page.tried)
+    assert any(t.startswith("wayback") for t in page.tried)
+
+
+def test_rescue_returns_first_good_copy(monkeypatch):
+    rt = rt_with(IMPERSONATE="chrome", IMPERSONATE_FALLBACKS=["safari"], FETCH_RESCUE=["profiles", "wayback"])
+
+    async def load_once(rt_, url, lang, raw, short=False, profile=None, spaced=True, gone=None):
+        if "web.archive.org" in url:
+            return Page(url=url, via="https://web.archive.org/web/20250101000000id_/https://e.org/a", text="x" * 500)
+        return Page(url=url, status=403, error="http 403")
+
+    monkeypatch.setattr(fetch_mod, "_load_once", load_once)
+    first = Page(url="https://e.org/a", status=403, error="http 403")
+    page = asyncio.run(fetch_mod._rescue(rt, "https://e.org/a", "en", False, False, first, ["direct (chrome): http 403"]))
+    assert not page.error and page.url == "https://e.org/a"
+    assert any("2025-01-01" in n for n in page.notes)
+
+
 # -- front pages -------------------------------------------------------------------------
-
-class UrlSite:
-    """http.navigate as a table: `pages` maps a url to a function of (how many
-    times it was asked before) -> Resp, whose own url is where it ended."""
-
-    def __init__(self, pages):
-        self.pages, self.loads = pages, []
-
-    async def navigate(self, name, url, *, lang, bucket, max_bytes, readable, spaced=True, impersonate=None, **kw):
-        n = self.loads.count(url)
-        self.loads.append(url)
-        resp = self.pages[url](n)
-        return resp, resp.body, ""
-
 
 def test_a_toll_that_lands_on_the_front_page_asks_for_the_page_again(monkeypatch):
     rt = rt_with()
     url, front = "https://www.amazon.de/Lenovo-ThinkPad/dp/B0D819VQD6", "https://www.amazon.de/"
     toll = b"<html><body><form action='/errors/validateCaptcha'></form></body></html>"
-    site = UrlSite({url: lambda n: Resp(url, 200, toll if n == 0 else html_page("ThinkPad T14 " + ARTICLE)),
-                 front: lambda n: Resp(front, 200, html_page("Black Friday Woche " + ARTICLE))})
-    rt.http.navigate = site.navigate
+    site = serve(rt, {url: lambda n: Resp(url, 200, toll if n == 0 else html_page("ThinkPad T14 " + ARTICLE)),
+                      front: lambda n: Resp(front, 200, html_page("Black Friday Woche " + ARTICLE))})
 
     async def pay(http, session, u, html, lang, kind, bucket=None):
         return front
@@ -1306,14 +1361,13 @@ def test_a_toll_that_lands_on_the_front_page_asks_for_the_page_again(monkeypatch
     monkeypatch.setattr(tolls, "pay", pay)
     page = run(fetch_mod._load_once(rt, url, "de", False))
     assert not page.error and "ThinkPad T14" in page.text
-    assert site.loads == [url, front, url]
+    assert [load["url"] for load in site.loads] == [url, front, url]
 
 
 def test_a_deep_link_sent_to_a_front_page_is_gone():
     rt = rt_with()
     url = "http://www.geocities.com/SiliconValley/Park/6000/"
-    site = UrlSite({url: lambda n: Resp("https://www.yahoo.com/", 200, html_page("Yahoo " + ARTICLE))})
-    rt.http.navigate = site.navigate
+    serve(rt, {url: lambda n: Resp("https://www.yahoo.com/", 200, html_page("Yahoo " + ARTICLE))})
     page = run(fetch_mod._load_once(rt, url, "en", False))
     assert page.error.startswith("gone: the link leads to the front page https://www.yahoo.com/")
     assert fetch_mod._gone(page) and fetch_mod.rescuable(page)
@@ -1534,10 +1588,10 @@ def test_an_archived_gate_is_not_paid_and_archive_today_tries_its_other_names(mo
     rt = rt_with()
     copy = "https://web.archive.org/web/20260101000000id_/https://gitlab.freedesktop.org/mesa/mesa"
     gate = b'<html><body><script id="anubis_challenge" type="application/json">{}</script></body></html>'
-    site = UrlSite({copy: lambda n: Resp(copy, 200, gate)})
-    rt.http.navigate = site.navigate
+    site = serve(rt, {copy: lambda n: Resp(copy, 200, gate)})
     page = run(fetch_mod._load_once(rt, copy, "en", False))
-    assert page.error == "blocked: the archived copy is the site's anubis gate, not the page" and site.loads == [copy]
+    assert page.error == "blocked: the archived copy is the site's anubis gate, not the page"
+    assert [load["url"] for load in site.loads] == [copy]
 
     asked = []
 
@@ -1669,83 +1723,6 @@ def test_a_captchas_words_on_a_page_of_a_few_lines_are_a_wall(text, marker):
 def test_a_form_that_asks_for_a_code_and_a_page_about_captchas_are_no_walls(html):
     page = doc(html)
     assert not page.error and page.text
-
-
-# -- rescue ------------------------------------------------------------------------------
-
-def _rt(**over):
-    cfg = config(**over)
-    return SimpleNamespace(config=cfg, http=net.Http(cfg, None, "."))
-
-
-def test_rescuable():
-    assert fetch_mod.rescuable(Page(url="u", status=403, error="http 403"))
-    assert fetch_mod.rescuable(Page(url="u", error="blocked: the page is a bot wall"))
-    assert fetch_mod.rescuable(Page(url="u", error="no readable text: the page is built by javascript"))
-    assert fetch_mod.rescuable(Page(url="u", error="network error, worth a retry later: timeout"))
-    assert not fetch_mod.rescuable(Page(url="u", error="refused: file:// is not fetched"))
-    assert not fetch_mod.rescuable(Page(url="u", text="fine"))
-
-
-def test_rescue_routes_order_and_skips():
-    rt = _rt(IMPERSONATE="chrome", IMPERSONATE_FALLBACKS=["safari", "firefox"],
-             FETCH_RESCUE=["profiles", "jina", "wayback", "archive_today"])
-    labels = [l for l, _ in fetch_mod._rescue_routes(rt, "https://e.org/a", "en", False, False, Page(url="u", status=403, error="http 403"))]
-    assert labels == ["profile safari", "profile firefox", "jina reader", "wayback", "archive.today"]
-    # gone: archives only
-    labels = [l for l, _ in fetch_mod._rescue_routes(rt, "https://e.org/a", "en", False, False, Page(url="u", status=404, error="http 404"))]
-    assert labels == ["wayback", "archive.today"]
-    # a javascript page: no other profile
-    labels = [l for l, _ in fetch_mod._rescue_routes(rt, "https://e.org/a", "en", False, False, Page(url="u", error="no readable text: javascript"))]
-    assert "profile safari" not in labels and "jina reader" in labels
-    # raw: no reader (it returns text, not html)
-    labels = [l for l, _ in fetch_mod._rescue_routes(rt, "https://e.org/a", "en", True, False, Page(url="u", status=403, error="http 403"))]
-    assert "jina reader" not in labels
-
-
-def test_rescue_lists_every_failure_and_keeps_first_error(monkeypatch):
-    rt = _rt(IMPERSONATE="chrome", IMPERSONATE_FALLBACKS=["safari"], FETCH_RESCUE=["profiles", "wayback"])
-
-    async def load_once(rt_, url, lang, raw, short=False, profile=None, spaced=True, gone=None):
-        return Page(url=url, status=403, error=f"http 403 ({profile or 'archive'})")
-
-    monkeypatch.setattr(fetch_mod, "_load_once", load_once)
-    first = Page(url="https://e.org/a", status=403, error="http 403")
-    page = asyncio.run(fetch_mod._rescue(rt, "https://e.org/a", "en", False, False, first, ["direct (chrome): http 403"]))
-    assert page.error == "http 403"
-    assert page.tried[0].startswith("direct") and any(t.startswith("profile safari") for t in page.tried)
-    assert any(t.startswith("wayback") for t in page.tried)
-
-
-def test_rescue_returns_first_good_copy(monkeypatch):
-    rt = _rt(IMPERSONATE="chrome", IMPERSONATE_FALLBACKS=["safari"], FETCH_RESCUE=["profiles", "wayback"])
-
-    async def load_once(rt_, url, lang, raw, short=False, profile=None, spaced=True, gone=None):
-        if "web.archive.org" in url:
-            return Page(url=url, via="https://web.archive.org/web/20250101000000id_/https://e.org/a", text="x" * 500)
-        return Page(url=url, status=403, error="http 403")
-
-    monkeypatch.setattr(fetch_mod, "_load_once", load_once)
-    first = Page(url="https://e.org/a", status=403, error="http 403")
-    page = asyncio.run(fetch_mod._rescue(rt, "https://e.org/a", "en", False, False, first, ["direct (chrome): http 403"]))
-    assert not page.error and page.url == "https://e.org/a"
-    assert any("2025-01-01" in n for n in page.notes)
-
-
-def test_fetch_many_deadline(monkeypatch):
-    rt = SimpleNamespace(config=config(FETCH_MANY_DEADLINE_S=0.3, FETCH_MAX_CHARS=1000))
-
-    async def fake_fetch(rt_, url, *a, **kw):
-        if "slow" in url:
-            await asyncio.sleep(5)
-        return FetchReply(url=url, text="ok", chars_total=2, offset=0, chars_returned=2, truncated=False)
-
-    monkeypatch.setattr(fetch_mod, "fetch", fake_fetch)
-    reqs = [SimpleNamespace(url=u, lang=None, max_chars=None, offset=0, raw=False, focus=None)
-            for u in ("https://a.org/", "https://slow.org/")]
-    out = asyncio.run(fetch_mod.fetch_many(rt, reqs))
-    assert out[0].text == "ok" and not out[0].error
-    assert "not finished" in out[1].error
 
 
 # -- no regex reads a hostile page in quadratic time -------------------------------------
@@ -1910,18 +1887,18 @@ def test_fetch_reads_a_google_news_link_as_the_publishers_page(monkeypatch):
     loaded = []
 
     async def publisher_url(http, url, lang):
-        return "https://www.example.com/aktuelles/160210/nacht-der-stille"
+        return "https://www.example.com/news/1/an-article"
 
     async def load(rt, url, lang, raw, **kw):
         loaded.append(url)
-        return Page(url=url, status=200, text="Lesungen in der Nacht der Stille")
+        return Page(url=url, status=200, text="Lesungen am Abend")
 
     monkeypatch.setattr(google_news, "publisher_url", publisher_url)
     monkeypatch.setattr(fetch_mod, "_load", load)
     page = asyncio.run(fetch_mod._read(SimpleNamespace(config=SimpleNamespace(), http=None), GN_LINK, "de", False))
-    assert loaded == ["https://www.example.com/aktuelles/160210/nacht-der-stille"]
-    assert (page.url, page.text) == ("https://www.example.com/aktuelles/160210/nacht-der-stille",
-                                     "Lesungen in der Nacht der Stille")
+    assert loaded == ["https://www.example.com/news/1/an-article"]
+    assert (page.url, page.text) == ("https://www.example.com/news/1/an-article",
+                                     "Lesungen am Abend")
     assert page.notes == [f"the publisher's page behind the google news link {GN_LINK}"]
 
 
@@ -1946,7 +1923,8 @@ def test_a_page_whose_own_address_is_an_onion_one_is_never_cached(monkeypatch):
 
     monkeypatch.setattr(fetch_mod, "_read", read)
     rt = SimpleNamespace(config=config(), cache=NullCache())
-    page = asyncio.run(fetch_mod._read_page(rt, "fetch|v6|0|de||" + GN_LINK, GN_LINK, "de", False, "auto", True))
+    key = fetch_mod._cache_key(GN_LINK, "de", False, "auto")
+    page = asyncio.run(fetch_mod._read_page(rt, key, GN_LINK, "de", False, "auto", True))
     assert page.text == "the story " * 50 and rt.cache.puts == []
 
 

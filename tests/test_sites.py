@@ -257,9 +257,9 @@ def test_reddit_thread_and_loader():
 
 
 def test_reddit_fragment_ends_with_the_next_comments_button():
-    # a fragment's loader of the next comments is a button, not the post
-    # page's lazy partial: it was not found, and it was counted as a
-    # comment with more replies
+    # a fragment loads its next comments from a "View more comments" button
+    # where the post page has a lazy partial: the button was not found, and
+    # it was counted as a comment with more replies
     fragment = _reddit_fragment("erin", "NEXT")
     assert sites_reddit.reddit_more(fragment) == (
         "POST", "/svc/shreddit/more-comments/x/t3_abc?top-level=1&rootCommentOffset=4&commentPositionOffset=5",
@@ -372,7 +372,8 @@ def test_reddit_route_tries_again_after_the_captcha_page_and_then_says_so():
 
 def test_reddit_route_follows_the_view_more_comments_button_up_to_the_cap(monkeypatch):
     # the walk stopped after the first fragment, and said nothing: a fragment
-    # ends with a button, not the post page's lazy loader (2026-11-28)
+    # ends with a "View more comments" button where the post page has a lazy
+    # loader (2026-11-28)
     monkeypatch.setattr(sites_reddit, "REDDIT_MORE_PAGES", 2)
     http = _Http([
         (lambda m, u, kw: m == "GET", lambda m, u, kw: _Resp(u, REDDIT_POST)),
@@ -1051,7 +1052,7 @@ def test_instagram_tag_without_a_user():
     assert "tagged: @b" in text
 
 
-# -- sites -------------------------------------------------------------------------------
+# -- odd values in the sites' answers and urls -------------------------------------------
 
 def test_json_nested_past_the_reader_is_no_route_bug():
     deep = "[" * 200_000
@@ -1170,7 +1171,7 @@ def test_a_timestamp_is_its_day():
     assert sites_common._iso(1700000000) == "2023-11-14"
 
 
-# -- sites -------------------------------------------------------------------------------
+# -- bilibili's warm-up, quora permalinks, airbnb hosts ----------------------------------
 
 def test_bilibili_opens_its_home_page_first_and_once_more_after_a_412(monkeypatch):
     calls = []

@@ -514,7 +514,7 @@ def classify(url, title, snippet, exts):
     ext = crawl_mod.ext_of(url)
     if ext in exts:
         return "file", ext
-    # search's table of the engines' redirect links: a copy here had to change with it (review 2026-11-28)
+    # the engines' redirect links: search.REDIRECTS, the one table search and find_files read
     if search_mod.engine_redirect(url):
         return "redirect", ""
     query = unquote(urlsplit(url).query).lower()

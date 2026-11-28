@@ -1,7 +1,7 @@
-"""offline tests of weltsuche/crawl.py: no network. the listings below have
-the shape of the generated pages of apache (fancyindex table), nginx
-(autoindex <pre>), iis (directory browsing), lighttpd (mod_dirlisting),
-python's http.server and an s3 bucket's xml.
+"""offline tests of weltsuche/crawl.py: no network. the listings here and in
+tests/helpers.py have the shape of the generated pages of apache (fancyindex
+table), nginx (autoindex <pre>), iis (directory browsing), lighttpd
+(mod_dirlisting), python's http.server and an s3 bucket's xml.
 run: uv run --frozen pytest -q tests/test_crawl.py"""
 
 import asyncio

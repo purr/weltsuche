@@ -13,6 +13,7 @@ from urllib.parse import urlencode
 from selectolax.parser import HTMLParser
 
 from .. import net
+from ..text import strip
 from .common import ParseError, amount, settle, text
 
 NAME = "ebay"
@@ -48,8 +49,10 @@ def _title(card):
     box = card.css_first(".s-card__title, .s-item__title")
     if box is None:
         return ""
-    for clipped in box.css("span.clipped"):
-        clipped.decompose()
+    # the outermost matches only (text.strip): decomposed match by match, a
+    # span.clipped inside another was freed twice in the modest backend, and
+    # nodes made after it took the slots of live ones
+    strip(box, "span.clipped")
     return text(box)
 
 

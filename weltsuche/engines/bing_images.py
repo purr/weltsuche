@@ -1,6 +1,7 @@
 """bing images through the results bing's image page loads as you scroll
 (images/async, html, no login). each hit is the page the image is on, with
-the image's own address, its size in pixels and the site in the snippet.
+the image's own address, its size in pixels and bing's description in the
+snippet.
 
 asked as chrome, a fresh session got an empty answer (http 200, 0 bytes) and
 the full results page got dog photos for a cathedral's name, bing's decoy for a

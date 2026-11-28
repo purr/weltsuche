@@ -1121,20 +1121,35 @@ def test_a_secure_cookie_never_goes_into_a_plain_http_request(make):
 
 
 def test_an_echo_in_another_spelling_is_masked_in_every_view(make):
-    # php's json_encode writes "/" as "\/", a logged url writes the value percent-encoded
+    # php's json_encode writes "/" as "\/", .net's json writer "+" as "\u002B", gson "=" as "\u003d"; a logged
+    # url has the value percent-encoded, whole or with "/" kept (python's quote), razor's html "+" as "&#x2B;"
     secret = "AbC/dEf+GhI/jKlMnOp=="
     echo = (b'{"echo":"AbC\\/dEf+GhI\\/jKlMnOp==","url":"https://a.example/api?t=AbC%2FdEf%2BGhI%2FjKlMnOp%3D%3D",'
-            b'"odd":"\\u0041bC/dEf+GhI/jKlMnOp=="}')
+            b'"net":"AbC/dEf\\u002BGhI/jKlMnOp==","gson":"AbC/dEf+GhI/jKlMnOp\\u003d\\u003d",'
+            b'"log":"t=AbC/dEf%2bGhI/jKlMnOp%3D%3D","page":"<b title=\\"AbC/dEf&#x2B;GhI/jKlMnOp==\\">"}')
     rt, calls = make(lambda c: Resp(200, echo, ["Content-Type: application/json"]))
     rq.keep_withheld(rt, "s", "https://a.example", {"header.t": secret})
     r = run(rt, "https://a.example/api", session="s", headers={"X-Amz-Security-Token": "{withheld:header.t}"},
             as_="text", find="echo")
     assert calls[0].extra_headers["X-Amz-Security-Token"] == secret
-    assert "dEf" not in r.text.replace("\\u0041bC/dEf", "")
-    # a view that decodes the kept answer (json unescapes "\u0041") is masked as well
+    assert "dEf" not in r.text
+    # the kept answer read again, as its raw text and as the json it decodes to
+    text = run(rt, "https://a.example/api", session="s", response_id=r.response_id, as_="text")
+    assert text.text == ('{"echo":"{withheld:header.t}","url":"https://a.example/api?t={withheld:header.t}",'
+                         '"net":"{withheld:header.t}","gson":"{withheld:header.t}","log":"t={withheld:header.t}",'
+                         '"page":"<b title=\\"{withheld:header.t}\\">"}')
     again = run(rt, "https://a.example/api", session="s", response_id=r.response_id, as_="json")
     assert again.json == {"echo": "{withheld:header.t}", "url": "https://a.example/api?t={withheld:header.t}",
-                          "odd": "{withheld:header.t}"}
+                          "net": "{withheld:header.t}", "gson": "{withheld:header.t}", "log": "t={withheld:header.t}",
+                          "page": '<b title="{withheld:header.t}">'}
+    # a latin-1 answer has "é" in a byte no utf-8 spelling matches: the views mask it once it is decoded
+    rt, calls = make(lambda c: Resp(200, b'{"echo":"caf\xe9-T0ken-1234"}',
+                                    ["Content-Type: application/json; charset=iso-8859-1"]))
+    rq.keep_withheld(rt, "s", "https://a.example", {"json.u": "café-T0ken-1234"})
+    r = run(rt, "https://a.example/api", session="s", method="POST", json={"u": "{withheld:json.u}"}, find="echo")
+    assert json.loads(calls[0].data) == {"u": "café-T0ken-1234"} and "T0ken" not in r.text
+    again = run(rt, "https://a.example/api", session="s", response_id=r.response_id, as_="json")
+    assert again.json == {"echo": "{withheld:json.u}"}
 
 
 def test_an_echo_of_a_cookie_sent_by_reference_shows_the_reference(make):

@@ -1,5 +1,6 @@
-"""public searxng instances: the last step of a web search on which every web
-engine failed (search.py's escalation, SEARCH_ESCALATION).
+"""public searxng instances: the last step of SEARCH_ESCALATION (search.py),
+for a web search on which every web engine failed, or every engine of the
+global index failed or found nothing (SEARCH_ESCALATION_GLOBAL_INDEX).
 
 the instance list is searx.space's instances.json, cached a day. it does not
 say which instances answer format=json, and asking one that does not drew a
@@ -42,7 +43,7 @@ _SAFE = {"off": "0", "moderate": "1", "strict": "2"}
 
 class _Refused(Exception):
     """the instance did not answer with results: the reason it rests for,
-    unless `park` is false (the search ran out of time, not the instance)."""
+    unless `park` is false (the search's own time ran out)."""
 
     def __init__(self, reason, park=True):
         super().__init__(reason)
@@ -152,8 +153,8 @@ async def _ask(rt, instance, query, lang, region, time_range, n, budget, json_ok
             resp = await rt.http.request(SESSION, "GET", f"{instance}/search", lang=lang, referer=f"{instance}/",
                                          params=args, check=False, bucket=f"searxng:{host}")
     except TimeoutError:
-        # the search's time ran out, not the instance's: parked as a network
-        # error, a working instance rested 600 s in every process (review 2026-11-27)
+        # the search's own time ran out: parked as a network error, a working
+        # instance rested 600 s in every process (review 2026-11-27)
         raise _Refused(f"no answer within the {budget:.0f}s left of the search", park=False) from None
     except RequestException as e:
         raise _Refused(f"network error: {net.describe(e)}") from None

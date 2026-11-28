@@ -459,7 +459,7 @@ def _body(entry, refs, withheld, vault):
         return "", {}
     ctype = (entry.headers.get("content-type") or "").lower()
     boundary = _BOUNDARY.search(entry.headers.get("content-type") or "") if "multipart/form-data" in ctype else None
-    args, value = {}, None
+    args, value, held = {}, None, []
     if "json" in ctype or text.lstrip()[:1] in ("{", "["):
         try:
             value = json.loads(text)
@@ -467,7 +467,7 @@ def _body(entry, refs, withheld, vault):
             value = None  # RecursionError: 100,000 nested brackets, read as text below
     shown = None
     if value is not None:
-        pair = _scrubbed(value, refs, withheld, vault)
+        pair = _scrubbed(value, refs, held, vault)
         if pair is None:
             withheld.append("request body: nested too deep to look through for secrets; not shown and not in the "
                             "replay")
@@ -488,7 +488,7 @@ def _body(entry, refs, withheld, vault):
                 name = unquote(key.replace("+", " "))
                 if eq and _secret_field(name, plain, refs):
                     ref = vault.ref(f"form.{name}", raw)
-                    withheld.append(f"form field {clip(name, 60)}: value withheld; the replay sends it as {ref}")
+                    held.append(f"form field {clip(name, 60)}: value withheld; the replay sends it as {ref}")
                     pieces.append(urlencode({name: WITHHELD}))
                     replayed.append(f"{key}={ref}")
                     continue
@@ -496,19 +496,23 @@ def _body(entry, refs, withheld, vault):
                 replayed.append(piece)
             shown, text = "&".join(pieces), "&".join(replayed)
         elif value is None and boundary and f"--{boundary.group(1)}" in text:
-            shown, text = _multipart(text, boundary.group(1), refs, withheld, vault)
+            shown, text = _multipart(text, boundary.group(1), refs, held, vault)
         elif value is None and (_cookie_valued(text, refs) or _JWT.search(text)):
             found = {*(cv for cv, _, _ in refs if cv in text), *(m.group(0) for m in _JWT.finditer(text))}
             shown = text
             for secret in sorted(found, key=len, reverse=True):
                 ref = vault.ref("body", secret)
                 shown, text = shown.replace(secret, WITHHELD), text.replace(secret, ref)
-            withheld.append("request body: a cookie's value or a token in it is withheld; the replay sends each as "
-                            "{withheld:body...}")
+            held.append("request body: a cookie's value or a token in it is withheld; the replay sends each as "
+                        "{withheld:body...}")
         args = {"body": text}
     if len(text) > REPLAY_BODY_CHARS:
-        withheld.append(f"request body: {len(text):,} characters, past {REPLAY_BODY_CHARS:,}; not in the replay")
+        # the replay goes without the body and sends none of its values: a note
+        # that it sends one as {withheld:...} sat next to "not in the replay" (review 2026-11-28)
+        held = [note.partition("; the replay sends")[0] for note in held]
+        held.append(f"request body: {len(text):,} characters, past {REPLAY_BODY_CHARS:,}; not in the replay")
         args = {}
+    withheld.extend(held)
     return clip(text if shown is None else shown, BODY_EXCERPT_CHARS), args
 
 

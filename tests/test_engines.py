@@ -663,6 +663,9 @@ def test_rss_dates_are_written_in_utc():
     # -0000 is utc with no offset known, a naive datetime: kept as it is
     assert common.rss_date("Wed, 26 Nov 2026 10:00:00 -0000") == "2026-11-26 10:00 UTC"
     assert common.rss_date(" yesterday ") == "yesterday"
+    # past the year 9999 in utc: astimezone raised OverflowError, and the feed
+    # failed as a weltsuche bug
+    assert common.rss_date("Fri, 31 Dec 9999 23:00:00 -0900") == "Fri, 31 Dec 9999 23:00:00 -0900"
 
 
 def test_one_hit_of_another_shape_is_left_out_not_the_answer():
@@ -734,6 +737,11 @@ def test_engines_run_turns_the_rotation_on(monkeypatch):
         seen.append(net.ROTATE_ON_WALL.get())
         return [{"title": "tokio", "url": "https://tokio.rs/", "snippet": ""}]
 
+    # read inside the coroutine: asyncio.run runs it in a copy of this
+    # context, and a value the run left set would not show out here
+    async def after_run():
+        await engines_mod.run("fakewall", None, QuietBreakers(), MemCache(), config(), "tokio", "en", "us", 5)
+        return net.ROTATE_ON_WALL.get()
+
     monkeypatch.setitem(engines_mod.MODULES, "fakewall", SimpleNamespace(NAME="fakewall", HOME="", search=fake_search))
-    asyncio.run(engines_mod.run("fakewall", None, QuietBreakers(), MemCache(), config(), "tokio", "en", "us", 5))
-    assert seen == [True] and net.ROTATE_ON_WALL.get() is False
+    assert asyncio.run(after_run()) is False and seen == [True]

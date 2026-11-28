@@ -16,9 +16,9 @@ gitlab; github and gitee for `zh`), `["codesearch"]` (github_code, which
 needs the github login, and grepapp for an exact string with no login),
 `["packages"]` (npm, crates), `["dev"]` (what developers write per language:
 hacker news and stack overflow, juejin, csdn and v2ex for zh, qiita and zenn
-for ja, habr for ru). they match keywords; a sentence finds little. run code and dev
-in english and chinese at least: chinese projects live on gitee and in
-csdn posts that an english query misses.
+for ja, velog for ko, habr for ru). they match keywords; a sentence finds
+little. run code and dev in english and chinese at least: chinese projects
+live on gitee and in csdn posts that an english query misses.
 
 ## find_projects
 

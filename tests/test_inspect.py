@@ -201,10 +201,9 @@ def _entry(url, headers, body=None, answer=b"", ctype=""):
 
 
 def test_credentials_are_withheld_and_cookie_values_become_refs():
-    jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJl"
     entry = _entry("https://api.e.org/v1/q?country_code=de&sig=0123456789abcdef&page=2",
                    {"authorization": "Bearer abc", "cookie": "sid=s3ss10nvalue99; lang=de",
-                    "x-session-hash": "Hash s3ss10nvalue99", "x-trace": jwt, "x-requested-with": "XMLHttpRequest",
+                    "x-session-hash": "Hash s3ss10nvalue99", "x-trace": JWT, "x-requested-with": "XMLHttpRequest",
                     "accept-language": "de", "content-type": "application/x-www-form-urlencoded"},
                    body="q=x&password=hunter2hunter2", answer=b'[1,2,3]', ctype="application/json")
     vault = inspect_tool._Vault()
@@ -220,10 +219,10 @@ def test_credentials_are_withheld_and_cookie_values_become_refs():
     assert call.replay["body"] == "q=x&password={withheld:form.password}"
     assert call.request_body == "q=x&password=%3Cwithheld%3E"
     assert vault.values == {"query.sig": "0123456789abcdef", "header.authorization": "Bearer abc",
-                            "header.x-trace": jwt, "form.password": "hunter2hunter2"}
+                            "header.x-trace": JWT, "form.password": "hunter2hunter2"}
     assert call.cookies_sent == ["sid", "lang"] and call.json_keys == ["[3 items]"]
     text = call.model_dump_json()
-    for secret in ("Bearer abc", "s3ss10nvalue99", jwt, "hunter2", "0123456789abcdef"):
+    for secret in ("Bearer abc", "s3ss10nvalue99", JWT, "hunter2", "0123456789abcdef"):
         assert secret not in text
 
 
@@ -341,5 +340,14 @@ def test_json_nested_deeper_than_a_walk_goes_is_neither_shown_nor_replayed():
     entry = _entry("https://e.org/api", {"content-type": "application/json"}, body=deeper)
     call = inspect_tool._call(1, entry, [], "s", "", inspect_tool._Vault())
     assert "body" not in call.replay and JWT not in call.model_dump_json()
-    assert call.withheld == ["request body: a cookie's value or a token in it is withheld; the replay sends each as "
-                             "{withheld:body...}", "request body: 200,029 characters, past 20,000; not in the replay"]
+    assert call.withheld == ["request body: a cookie's value or a token in it is withheld",
+                             "request body: 200,029 characters, past 20,000; not in the replay"]
+
+
+def test_a_body_past_the_replay_limit_names_no_value_the_replay_would_send():
+    body = json.dumps({"q": "x" * 21_000, "session_token": SESSION_TOKEN})
+    entry = _entry("https://e.org/api", {"content-type": "application/json"}, body=body)
+    call = inspect_tool._call(1, entry, [], "s", "", inspect_tool._Vault())
+    assert "json_body" not in call.replay and "body" not in call.replay
+    assert call.withheld == ["json body field session_token: value withheld",
+                             "request body: 21,056 characters, past 20,000; not in the replay"]

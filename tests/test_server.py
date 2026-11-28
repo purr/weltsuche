@@ -19,6 +19,7 @@ from weltsuche import engines as engines_mod
 from weltsuche import fetch as fetch_mod
 from weltsuche import files as files_mod
 from weltsuche import maps as maps_mod
+from weltsuche import papers as papers_mod
 from weltsuche import projects as projects_mod
 from weltsuche import repo as repo_mod
 from weltsuche import request as request_mod
@@ -261,6 +262,9 @@ class _Echo(BaseModel):
      [["a"], ["b", "c"], "driving", "en", False]),
     ("find_projects", projects_mod, "find_projects", {"like": "facebook/jest", "kinds": ["repos"]},
      ["", "facebook/jest", None, ["repos"], 30]),
+    ("paper", papers_mod, "paper", {"id_or_url": "10.1056/NEJMoa1817323", "focus": "dosing", "max_chars": 500,
+                                    "offset": 20},
+     ["10.1056/NEJMoa1817323", "dosing", 500, 20]),
 ])
 def test_tools_pass_their_arguments(tmp_path, monkeypatch, tool, mod, fn, arguments, want):
     async def echo(rt, *args, **kwargs):

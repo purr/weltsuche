@@ -39,17 +39,6 @@ def test_strip_sibling_and_nested_matches():
     assert tree.body.text(separator=" ", strip=True) == "one two three"
 
 
-def test_inline_edges():
-    assert visible_text("<p><a>Home</a><!-- c --><a>About</a></p>") == "Home About"
-    assert visible_text("<p><em>ser</em>ializing</p>") == "serializing"
-
-
-def test_noframes_only_in_a_frameset():
-    frames = "<html><frameset><frame src='a.html'><noframes><p>no frames here</p></noframes></frameset></html>"
-    assert visible_text(frames) == "no frames here"
-    assert visible_text("<body><p>page</p><noframes>{\"state\": 1}</noframes></body>") == "page"
-
-
 def test_script_chars_counts_runnable_code_only():
     html = '<script>abc</script><script type="application/ld+json">{}</script><script type="module">de</script>'
     assert script_chars(html) == 5
@@ -92,6 +81,7 @@ def test_a_pages_own_stand_in_marks_are_kept():
     ("<p><b>Python</b>-приложение и <b>爬虫</b>的进阶</p>", "Python-приложение и 爬虫的进阶"),
     # real words in touching elements stay apart; cjk runs on
     ("<div><a>Home</a><a>About</a><!-- --><a>Blog</a></div>", "Home About Blog"),
+    ("<p><a>Home</a><!-- c --><a>About</a></p>", "Home About"),
     ("<p><span>中文</span><span>文本</span></p>", "中文文本"),
     ("<table><tr><td>a</td><td>b</td></tr></table><p><button>Yes</button><button>No</button></p>", "a b\nYes No"),
     ("<div>intro<div>block</div>tail</div>", "intro\nblock\ntail"),

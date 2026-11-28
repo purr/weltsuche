@@ -1446,16 +1446,18 @@ def test_a_long_line_is_cut_around_its_match_by_both_greps():
     text = "a" * 30 + "needle" + "b" * 30
     assert rp.grepworker.cut(text, 12, re.search("needle", text)) == "… aaaaneedlebb …"
     assert (rp.grepworker.cut("x" * 20, 5), rp.grepworker.cut("short", 12)) == ("xxxxx …", "short")
-    # grep.app's lines go through the same cut, a trailing \r dropped first
-    rows = "".join(f'<tr data-line="{n}"><td><pre>{t}</pre></td></tr>'
-                   for n, t in ((1, "x" * 300 + "\r"), (2, "<mark>needle</mark> " + "y" * 300)))
+    # grep.app's lines go through the same cut, their line end dropped first:
+    # selectolax reads a raw \r as \n, an encoded &#13; stays \r
+    rows = "".join(f'<tr data-line="{n}"><td><pre>{t}</pre></td></tr>' for n, t in (
+        (1, "x" * 300), (2, "head&#13;"), (3, "<mark>needle</mark> " + "y" * 300), (4, "tail\r")))
     page = {"hits": {"total": 1, "hits": [{"path": "a.txt", "content": {"snippet": f"<table>{rows}</table>"}}]}}
     matches = []
-    rp.grep._grepapp_page(page, lambda path: True, matches, 5, 1)
-    assert (matches[0].text, matches[0].before) == ("needle " + "y" * 293 + " …", ["x" * 200 + " …"])
+    rp.grep._grepapp_page(page, lambda path: True, matches, 5, 2)
+    assert (matches[0].text, matches[0].before, matches[0].after) == (
+        "needle " + "y" * 293 + " …", ["x" * 200 + " …", "head"], ["tail"])
 
 
-# -- repo --------------------------------------------------------------------------------
+# -- plain http forges, the reader thread, the grep child --------------------------------
 
 def test_a_plain_http_forge_keeps_its_scheme():
     src = rp.source.parse_source("http://git.example.org:3000/alice/proj")

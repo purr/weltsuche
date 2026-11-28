@@ -240,15 +240,17 @@ def _grepapp_page(d, scope, matches, limit, context):
         for tr in HTMLParser(str((h.get("content") or {}).get("snippet") or "")).css("tr"):
             pre, number = tr.css_first("pre"), tr.attributes.get("data-line") or ""
             if pre is not None and number.isdigit():
-                rows.append((int(number), pre.text(separator=""), tr.css_first("mark") is not None))
+                # selectolax reads a raw \r as \n and only &#13; as \r: a strip of
+                # \r alone left the lines of a crlf file ending in \n (2026-11-28)
+                rows.append((int(number), pre.text(separator="").rstrip("\r\n"), tr.css_first("mark") is not None))
         marks += sum(1 for _, _, marked in rows if marked)
         for i, (n, text, marked) in enumerate(rows):
             if marked and len(matches) < limit:
                 matches.append(RepoMatch(
-                    path=path, line=n, text=grepworker.cut(text.rstrip("\r"), LINE_CLIP),
-                    before=[grepworker.cut(t.rstrip("\r"), CONTEXT_CLIP)
+                    path=path, line=n, text=grepworker.cut(text, LINE_CLIP),
+                    before=[grepworker.cut(t, CONTEXT_CLIP)
                             for m, t, _ in rows[max(0, i - context):i] if n - context <= m < n],
-                    after=[grepworker.cut(t.rstrip("\r"), CONTEXT_CLIP)
+                    after=[grepworker.cut(t, CONTEXT_CLIP)
                            for m, t, _ in rows[i + 1:i + 1 + context] if n < m <= n + context]))
     return files, total, marks
 

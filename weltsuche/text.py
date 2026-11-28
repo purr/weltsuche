@@ -221,14 +221,15 @@ def script_chars(html):
                in ("text/javascript", "application/javascript", "module"))
 
 
-# the most characters of an excerpt of a page nothing usable came from
-# (EngineStatus.raw, Page.raw_excerpt)
+# the characters an excerpt keeps, its closing " …" aside, of a page nothing
+# usable came from (EngineStatus.raw, Page.raw_excerpt)
 EXCERPT_CHARS = 300
 
 
 def excerpt(text, limit=EXCERPT_CHARS):
     """the start of `text` on one line, at most `limit` characters, cut at a
-    space when one is near the end; "" for blank text."""
+    space when one is near the end and followed by " …" when cut; "" for
+    blank text."""
     flat = " ".join((text or "").split())
     if len(flat) <= limit:
         return flat

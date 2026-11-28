@@ -49,9 +49,9 @@ are.
 # checked and left out (2026-11-24): mojeek, ecosia, qwant, presearch
 # (javascript challenges or captchas for every plain client), sogou (captcha),
 # mullvad leta (gone), metager (key needed), yep (api moved), coc coc (only
-# obfuscated redirect links). public searxng instances are no engine (most
-# limiters refuse this client, format=json is off on nearly all) but the
-# last step of SEARCH_ESCALATION below
+# obfuscated redirect links). public searxng instances are asked only as the
+# last step of SEARCH_ESCALATION below: most limiters refuse this client,
+# and format=json is off on nearly all
 # code and developer engines (json apis, none is a default; reach them by
 # name or through ENGINE_SETS below):
 #   github       repositories; takes github qualifiers (topic:, language:,
@@ -191,7 +191,8 @@ ENGINE_SETS = {
     # search engines. their results pass ahmia's abuse list and a filter for
     # child sexual abuse material; nothing else is filtered
     "onion": {"*": ["ahmia", "darksearch", "notevil"]},
-    # news of the language and country; `time` works on both
+    # news of the language and country; `time` works on both, year on google
+    # news only
     "news": {"*": ["google_news", "bing_news"]},
     # videos; bilibili for chinese
     "video": {"*": ["youtube"], "zh": ["youtube", "bilibili"]},
@@ -229,9 +230,11 @@ SITE_ENGINES = {
 SITE_GAP_S = 15.0
 
 # safe search on the engines that have it (brave, bing, bing_images, yahoo,
-# startpage, yandex): "off", "moderate" or "strict". "off" asks them for
-# unfiltered results and has redlib show nsfw posts, "strict" asks for the
-# strict filter. "moderate" is each engine's own default.
+# startpage, yandex) and on the searxng step of SEARCH_ESCALATION: "off",
+# "moderate" or "strict". "off" asks them for unfiltered results and has
+# redlib show nsfw posts, "strict" asks for the strict filter. "moderate" is
+# each engine's own default; searxng instances are asked for their moderate
+# filter.
 SAFE_SEARCH = "moderate"
 
 # the github login the github engines use. "gh" borrows the github cli's

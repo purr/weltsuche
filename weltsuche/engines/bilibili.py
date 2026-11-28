@@ -57,7 +57,14 @@ def duration(value):
 
 
 def _date(epoch):
-    return f"{datetime.fromtimestamp(epoch, timezone.utc):%Y-%m-%d}" if isinstance(epoch, int) and epoch > 0 else ""
+    if not isinstance(epoch, int) or epoch <= 0:
+        return ""
+    try:
+        return f"{datetime.fromtimestamp(epoch, timezone.utc):%Y-%m-%d}"
+    # a pubdate past what the platform can date (windows: past the year 3000,
+    # OSError; 10**20, OverflowError) failed the whole search as a weltsuche bug
+    except (OverflowError, ValueError, OSError):
+        return ""
 
 
 async def search(http, query, lang, region, n, params=None):

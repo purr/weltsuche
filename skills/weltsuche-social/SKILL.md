@@ -14,7 +14,8 @@ stays the original to cite; `via` names what was read.
 
 | url | what fetch returns |
 |---|---|
-| reddit thread, subreddit, user page | the post and its comments: the post page and up to 2 more pages through reddit's own loader, in the thread's own sort, which the note names (`?sort=top`, `new` or `old` in the url reads another order; `focus` finds a comment far down a big thread); archives (arctic shift, pullpush) for removed posts |
+| reddit thread | the post and its comments: the post page and up to 2 more pages through reddit's own loader, in the thread's own sort, which the note names (`?sort=top`, `new` or `old` in the url reads another order; `focus` finds a comment far down a big thread); archives (arctic shift, pullpush) for removed posts |
+| subreddit, user page, reddit search | the posts it lists: the page's own and up to 2 more pages |
 | x post or profile | the post with its thread and top replies, or a profile with its latest posts (fxtwitter, syndication, nitter) |
 | youtube video | title, channel, views, description, the full transcript; `lang` picks the transcript language. channels and playlists too |
 | instagram profile or post | bio, counts, the latest 12 posts; a post's caption, likes and the first comments. older posts and stories need a login |

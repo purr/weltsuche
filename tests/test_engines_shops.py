@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 
 import pytest
 from curl_cffi.requests.exceptions import RequestException
+from selectolax.parser import HTMLParser
 
 from tests.helpers import HANDOFF, PAGES, PUBLIC_IP, JsonResp, PageResp, config, resp, run
 from weltsuche import browser, net
@@ -268,6 +269,22 @@ def test_ebay_titles_lose_the_screen_reader_tail():
         ("ThinkPad X220 Dock", "https://www.ebay.de/itm/333")]
 
 
+def test_ebay_drops_a_clipped_span_inside_another_once():
+    # decomposed match by match, the inner span was freed twice in the modest
+    # backend: the nodes the tree made next (a text per card here) took the
+    # slots of live ones, and cards fell out of it
+    card = ('<li class="s-card"><a href="https://www.ebay.de/itm/{}"><div class="s-card__title">'
+            '<span>ThinkPad X220</span><span class="clipped">Opens in a new window'
+            '<span class="clipped"> or tab</span></span></div></a></li>')
+    tree = HTMLParser("<ul>" + "".join(card.format(item) for item in ("111", "222", "333")) + "</ul>")
+    cards = tree.css("li.s-card")
+    assert [ebay._title(c) for c in cards] == ["ThinkPad X220"] * 3
+    for c in cards:
+        c.insert_child("x")
+    assert [a.attributes["href"] for a in tree.css("li.s-card > a")] == [
+        "https://www.ebay.de/itm/111", "https://www.ebay.de/itm/222", "https://www.ebay.de/itm/333"]
+
+
 def test_kleinanzeigen_strips_a_script_inside_an_svg():
     ad = ('<article data-adid="1" data-href="/s-anzeige/x/1"><svg><script>evil()</script></svg>'
           '<h2>ThinkPad T14</h2><p>350 €</p><p>10115 Berlin</p><img src="a.png"></article>')
@@ -379,8 +396,8 @@ def _airbnb_search(monkeypatch, tmp_path, answers, lang="de"):
     # a host of the same site, as from another exit IP (2026-11-24)
     ("de.airbnb.com", ("https://de.airbnb.com/s/Ljubljana/homes", "de")),
     # a language host of a country domain, and one whose language code has a
-    # suffix: the first host list left both out, and their hand-over fell back
-    # to english (review 2026-11-27)
+    # suffix: both are airbnb's own, and a hand-over to a host HOSTS lacks
+    # falls back to english (review 2026-11-27)
     ("fr.airbnb.ca", ("https://fr.airbnb.ca/s/Ljubljana/homes", "de")),
     ("zh-t.airbnb.com", ("https://zh-t.airbnb.com/s/Ljubljana/homes", "de")),
     # never a host outside airbnb: www.airbnb.com again, in english

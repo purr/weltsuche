@@ -257,8 +257,8 @@ async def _run(rt, src, reply, action, path, pattern, ref, glob, max_results, co
         try:
             store = await fill(rt, store, wanted, notes)
         except _TooBroad as e:
-            # e.cap, the cap fill applied: this module's own copy of
-            # ON_DEMAND_MAX_FILES named 3,000 when fill's was lowered (review 2026-11-27)
+            # e.cap: the cap fill applied, so the message names the cap that
+            # refused, whatever the caller or a test set (review 2026-11-27)
             if src.kind != "github":
                 return reply.model_copy(update={"notes": notes, "error": (
                     f"{e.n:,} files in scope, more than the {e.cap:,} one grep of a big repository "
