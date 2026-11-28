@@ -1,59 +1,18 @@
-"""offline checks of weltsuche/formats.py: office readers on documents built
+"""offline checks of weltsuche/formats.py and pdftext.py: office readers on documents built
 here with zipfile, the zip caps, csv, gzip, Content-Disposition names, the
 document sniff, sitemaps, feeds, embedded page data and link words."""
 
+import contextlib
 import gzip
 import io
 import zipfile
 
 import pytest
+from pypdf import PageObject, PdfReader
 
-from weltsuche import formats
+from tests.helpers import R, S, W, _DATE_ROWS, _docx, _p, _rels, _xlsx, _zip, make_pdf
+from weltsuche import formats, pdftext
 from weltsuche.formats import DocumentError
-
-W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
-R = 'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
-REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
-PKG = 'xmlns="http://schemas.openxmlformats.org/package/2006/relationships"'
-S = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
-
-
-def _zip(members, method=zipfile.ZIP_DEFLATED):
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w", method) as zf:
-        for name, data in members.items():
-            zf.writestr(name, data)
-    return buf
-
-
-def _rels(*rels):
-    lines = "".join(f'<Relationship Id="{i}" Type="{REL}/{kind}" Target="{target}"/>' for i, kind, target in rels)
-    return f"<Relationships {PKG}>{lines}</Relationships>"
-
-
-def _p(text, props=""):
-    return f"<w:p>{props}<w:r><w:t>{text}</w:t></w:r></w:p>"
-
-
-def _docx():
-    body = (_p("Intro", '<w:pPr><w:pStyle w:val="Heading1"/></w:pPr>')
-            + _p("first item", '<w:pPr><w:numPr><w:ilvl w:val="0"/></w:numPr></w:pPr>')
-            + '<w:p><w:r><w:t>see note</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r>'
-              '<w:r><w:commentReference w:id="3"/></w:r></w:p>'
-            + "<w:tbl>" + "".join("<w:tr>" + "".join(f"<w:tc>{_p(c)}</w:tc>" for c in row) + "</w:tr>"
-                                  for row in (("a", "b"), ("c", "d"))) + "</w:tbl>")
-    header = f"<w:hdr {W}>{_p('Running head')}</w:hdr>"
-    return _zip({
-        "word/document.xml": f"<w:document {W}><w:body>{body}</w:body></w:document>",
-        "word/_rels/document.xml.rels": _rels(("r1", "footnotes", "footnotes.xml"), ("r2", "comments", "comments.xml"),
-                                              ("r3", "header", "header1.xml"), ("r4", "header", "header2.xml")),
-        "word/footnotes.xml": f'<w:footnotes {W}><w:footnote w:type="separator" w:id="-1">{_p("---")}</w:footnote>'
-                              f'<w:footnote w:id="1">{_p("the footnote")}</w:footnote></w:footnotes>',
-        "word/comments.xml": f'<w:comments {W}><w:comment w:id="3" w:author="alice">{_p("a remark")}</w:comment>'
-                             "</w:comments>",
-        "word/header1.xml": header,
-        "word/header2.xml": header,
-    })
 
 
 def test_docx_reads_headings_lists_tables_notes_and_headers_once():
@@ -62,25 +21,6 @@ def test_docx_reads_headings_lists_tables_notes_and_headers_once():
     assert text == ("# Intro\n\n- first item\n\nsee note[^1][^c3]\n\n|a|b|\n|---|---|\n|c|d|\n\n"
                     "## footnotes\n[^1]: the footnote\n\n## comments\n[^c3]: alice: a remark\n\n"
                     "## headers and footers\nRunning head")
-
-
-def _xlsx(cells, date1904=False):
-    pr = '<workbookPr date1904="1"/>' if date1904 else ""
-    return _zip({
-        "xl/workbook.xml": f'<workbook {S} {R}>{pr}<sheets><sheet name="data" sheetId="1" r:id="rId1"/></sheets>'
-                           "</workbook>",
-        "xl/_rels/workbook.xml.rels": _rels(("rId1", "worksheet", "worksheets/sheet1.xml"),
-                                            ("rId2", "sharedStrings", "sharedStrings.xml"),
-                                            ("rId3", "styles", "styles.xml")),
-        "xl/sharedStrings.xml": f"<sst {S}><si><t>when</t></si><si><r><t>wh</t></r><r><t>at</t></r></si></sst>",
-        "xl/styles.xml": f'<styleSheet {S}><cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="14"/></cellXfs>'
-                         "</styleSheet>",
-        "xl/worksheets/sheet1.xml": f"<worksheet {S}><sheetData>{cells}</sheetData></worksheet>",
-    })
-
-
-_DATE_ROWS = ('<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row>'
-              '<row r="2"><c r="A2" s="1"><v>45000</v></c><c r="B2" t="b"><v>1</v></c></row>')
 
 
 def test_xlsx_reads_shared_strings_and_dates():
@@ -343,3 +283,98 @@ def test_epub_chapters_share_one_byte_budget(monkeypatch):
     text, _, notes = formats.office_text(book, "epub", 100_000)
     assert text == "chapter 0\n\nchapter 1"
     assert notes == ["chapters from 'c2' on not read: past 100 bytes of chapters"]
+
+
+def _docx_of(body):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("word/document.xml", f"<w:document {W}><w:body>{body}</w:body></w:document>")
+    return buf
+
+
+# -- formats -----------------------------------------------------------------------------
+
+def test_one_huge_text_node_is_cut_while_it_streams(monkeypatch):
+    # the parser held a whole text node until it ended: 800 mib in one <w:t>
+    monkeypatch.setattr(formats, "XML_MAX_NODE", 1000)
+    monkeypatch.setattr(formats, "_CHUNK", 256)
+    doc = _docx_of("<w:p><w:r><w:t>hello</w:t></w:r></w:p><w:p><w:r><w:t>" + "x" * 5000 + "</w:t></w:r></w:p>")
+    text, _, notes = formats.office_text(doc, "docx", 100_000)
+    assert text == "hello"
+    assert notes == ["cut: word/document.xml: one xml node runs past 1,000 bytes"]
+
+
+def test_a_csv_cell_past_the_field_limit_keeps_the_rows_before_it():
+    body = b"a,b\n1,2\n3," + b"x" * 140_000 + b"\n5,6\n"
+    text, _, notes = formats.office_text(io.BytesIO(body), "csv", 100_000)
+    assert text == "|a|b|\n|---|---|\n|1|2|"
+    assert notes == ["rows from line 3 on not read: field larger than field limit (131072)"]
+
+
+def test_sitemap_and_feed_say_why_they_stopped():
+    stopped = []
+    cut = '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>https://example.com/a</loc></url><url><loc>x'
+    assert formats.sitemap(cut, stopped=stopped) == ("urlset", [("https://example.com/a", "")])
+    assert stopped == ["broken xml (no element found: line 1, column 114)"]
+    stopped = []
+    broken = "<rss><channel><item><title>one</title><link>https://example.com/1</link></item><item>&nbsp;</item>"
+    assert [i["url"] for i in formats.feed(broken, stopped=stopped)] == ["https://example.com/1"]
+    assert stopped == ["broken xml (undefined entity: line 1, column 85)"]
+    whole = []
+    formats.sitemap('<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"></urlset>', stopped=whole)
+    assert whole == []
+
+
+# -- pdfs --------------------------------------------------------------------------------
+
+def test_a_pdf_whose_info_breaks_keeps_its_text(monkeypatch):
+    class Page:
+        def extract_text(self):
+            return "page one"
+
+    class Reader:
+        is_encrypted, pages, resolved_objects = False, [Page()], {}
+
+        def __init__(self, source):
+            pass
+
+        @property
+        def metadata(self):
+            raise KeyError("/Info")
+
+    monkeypatch.setattr(pdftext, "PdfReader", Reader)
+    assert pdftext.pdf_text(b"%PDF", 10) == ("page one", "", ["the pdf's title could not be read (KeyError)"], True)
+
+
+# -- bodies judged by their bytes --------------------------------------------------------
+
+def test_every_page_of_a_pdf_is_read_with_jbig2_off_and_the_cache_emptied(monkeypatch):
+    configured, cleared, read = [], [], []
+
+    @contextlib.contextmanager
+    def apply_configuration(**kw):
+        configured.append(kw)
+        yield
+
+    class Counting(dict):
+        def clear(self):
+            cleared.append(len(read))
+            super().clear()
+
+    class Reader(PdfReader):
+        def __init__(self, *a, **kw):
+            super().__init__(*a, **kw)
+            self.resolved_objects = Counting(self.resolved_objects)
+
+    extract = PageObject.extract_text
+
+    def counted(self, *a, **kw):
+        read.append(1)
+        return extract(self, *a, **kw)
+
+    monkeypatch.setattr(pdftext, "apply_configuration", apply_configuration)
+    monkeypatch.setattr(pdftext, "PdfReader", Reader)
+    monkeypatch.setattr(PageObject, "extract_text", counted)
+    text, _, notes, whole = pdftext.pdf_text(make_pdf([f"page {i}" for i in range(60)]), 30)
+    assert whole and notes == [] and text.split("\n\n")[-1] == "page 59"
+    assert configured == [{"jbig2dec_binary": None}] and cleared == [25, 50]

@@ -11,40 +11,15 @@ from urllib.parse import urlsplit
 
 import pytest
 
-from weltsuche import net, settings, state
+from tests.helpers import MemCache, QuietBreakers, config
+from weltsuche import net, state
 from weltsuche import projects as pj
+from weltsuche import sitesearch as ss
 from weltsuche.models import EngineStatus, FetchReply, Hit, SearchReply, reply_json
 
 
-def config(**over):
-    defaults = settings._keys(settings.EXAMPLE)
-    return SimpleNamespace(**{**defaults, **over})
-
-
-class FakeCache:
-    def __init__(self):
-        self.data = {}
-
-    async def get(self, key, ttl):
-        return self.data.get(key)
-
-    async def put(self, key, value):
-        self.data[key] = json.loads(json.dumps(value))
-
-
-class FakeBreakers:
-    def __init__(self):
-        self.opened = []
-
-    async def status(self, name):
-        return False, "", 0
-
-    async def open(self, name, seconds, reason):
-        self.opened.append((name, seconds, reason))
-
-
 def fake_rt():
-    return SimpleNamespace(config=config(), cache=FakeCache(), breakers=FakeBreakers(), http=None)
+    return SimpleNamespace(config=config(), cache=MemCache(), breakers=QuietBreakers(), http=None)
 
 
 # the start of every cached reply's key (the sources' own keys share the version part)
@@ -193,6 +168,7 @@ ALT_SOFTWARE = """<html><head><title>GlazeWM Alternatives</title>
 <p>Tiling window manager for Windows written in Rust.</p></article></li>
 </body></html>"""
 
+
 ALT_SEARCH = """<html><body><a href="/software/aliasvault/about/">AliasVault</a>
 <li data-testid="item-komorebi----"><article><a title="Learn more about Komorebi Window Manager" href="/software/komorebi----/about/">k</a>
 <p>Tiling window manager for Windows written in Rust.</p></article></li>
@@ -211,6 +187,7 @@ def test_alternativeto_items():
 PYPI_CHALLENGE = """<!DOCTYPE html><html lang="en"><head><title>Client Challenge</title>
 <link href="/_fs-ch-1T1wmsGaOgGaSxcX/assets/styles.css" rel="stylesheet" /></head>
 <body><noscript>JavaScript is disabled in your browser.</noscript></body></html>"""
+
 
 PYPI_RESULTS = """<html><body><ul>
 <li><a class="package-snippet" href="/project/qtile/"><h3><span class="package-snippet__name">qtile</span>
@@ -502,6 +479,7 @@ REPOS = {r["full_name"].lower(): r for r in [
           ["compositor", "wayland"], lang="C++", lic="BSD-3-Clause"),
     _repo("FuelLabs/sway", 61325, "Empowering everyone to build reliable and efficient smart contracts.", ["compiler"]),
 ]}
+
 
 GLAZE_README = """# GlazeWM
 
@@ -1277,3 +1255,28 @@ def test_what_the_reply_cuts_per_project_is_said(fakes, monkeypatch):
     p = reply.projects[0]
     assert len(p.links) == pj.LINKS_MAX and len(p.topics) == pj.TOPICS_MAX
     assert any("LINKS_MAX" in n and "the links of 1 and the topics of 1" in n for n in reply.notes)
+
+
+# -- invisible characters and lone surrogates --------------------------------------------
+
+def test_invisible_characters_have_one_set():
+    assert ss.platforms.INVISIBLE_CHARS is pj.INVISIBLE_CHARS and ss.run.CONTROL_CHARS is pj.CONTROL_CHARS
+    # the soft hyphen and direction marks are in the fuller set sitesearch had not
+    assert pj.INVISIBLE_CHARS.sub("", "Ober­fläche‪​") == "Oberfläche"
+
+
+def test_projects_api_json_has_no_lone_surrogates(monkeypatch):
+    class Resp:
+        status_code, url, headers = 200, "https://e.example.org/x", {}
+
+        def __init__(self, content):
+            self.content = content
+
+    bodies = {"/s": b'{"name": "a\\ud800b"}', "/u16": '{"n": 1}'.encode("utf-16")}
+
+    async def http(run, url, **kw):
+        return Resp(bodies["/" + url.rsplit("/", 1)[1]])
+    monkeypatch.setattr(pj, "_http", http)
+    run = SimpleNamespace(rt=None, signed_in=False)
+    assert asyncio.run(pj._api(run, "https://e.example.org/s")) == {"name": "a�b"}
+    assert asyncio.run(pj._api(run, "https://e.example.org/u16")) == {"n": 1}

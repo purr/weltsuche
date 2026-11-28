@@ -71,10 +71,10 @@ from . import crawl as crawl_mod
 from . import engines as engines_mod
 from . import fetch as fetch_mod
 from . import formats
-from . import net
+from . import net, nextcalls
 from . import search as search_mod
 from .engines.common import query_tokens
-from .models import FetchReply, reply_json
+from .models import FetchReply, NextCall, reply_json
 
 log = logging.getLogger("weltsuche.files")
 
@@ -216,14 +216,10 @@ MIME = {
     "application/vnd.ms-htmlhelp": "chm", "application/x-chm": "chm", "image/tiff": "tif",
 }
 
-# engines' own redirect links: host -> path prefix
-_REDIRECTS = {"search.brave.com": "/go/", "www.google.com": "/url", "google.com": "/url", "www.baidu.com": "/link",
-              "baidu.com": "/link", "r.search.yahoo.com": "/", "duckduckgo.com": "/l/", "www.bing.com": "/ck/",
-              "yandex.ru": "/clck", "yandex.com": "/clck", "www.so.com": "/link", "so.com": "/link"}
-# the engine session a redirect link resolves in. brave's /go/v1/ links
-# answered fetch's session with a 200 page of brave's own, and the engine's
-# session with the 302 to the target (2026-11-24); google's /url? links
-# need the google engine's opera mini identity and are left to it
+# the engine session a redirect link (search.REDIRECTS) resolves in. brave's
+# /go/v1/ links answered fetch's session with a 200 page of brave's own, and
+# the engine's session with the 302 to the target (2026-11-24); google's
+# /url? links need the google engine's opera mini identity and are left to it
 _REDIRECT_SESSIONS = {"search.brave.com": "brave", "www.baidu.com": "baidu", "baidu.com": "baidu",
                       "www.so.com": "so360", "so.com": "so360"}
 
@@ -295,6 +291,7 @@ class FilesReply(BaseModel):
     notes: list[str] = Field(default_factory=list)
     error: str = ""
     cached: bool = False
+    next: list[NextCall] = Field(default_factory=list)
 
 
 # -- input --------------------------------------------------------------------------
@@ -508,12 +505,6 @@ def valid_url(url):
         return False
 
 
-def _redirect(url):
-    p = urlsplit(url)
-    prefix = _REDIRECTS.get((p.hostname or "").lower())
-    return prefix is not None and p.path.startswith(prefix)
-
-
 _LISTING_TITLE = re.compile(r"(?:^|\W)(?:index of\s*/|directory listing (?:for|of)\b|\[to parent directory\])", re.I)
 
 
@@ -523,7 +514,8 @@ def classify(url, title, snippet, exts):
     ext = crawl_mod.ext_of(url)
     if ext in exts:
         return "file", ext
-    if _redirect(url):
+    # search's table of the engines' redirect links: a copy here had to change with it (review 2026-11-28)
+    if search_mod.engine_redirect(url):
         return "redirect", ""
     query = unquote(urlsplit(url).query).lower()
     for e in exts:
@@ -877,13 +869,15 @@ async def find_files(rt, query, filetypes=("pdf",), langs=None, sites=None, max_
     `crawl_dirs` walks the open directories found; `read` reads the best N
     readable files with `focus` (the query's words when omitted);
     `scan_pages` opens that many web-page hits for their links to files;
-    `fresh` skips the cache. never raises."""
+    `fresh` skips the cache. never raises; a reply without files names the
+    calls worth making next (`next`)."""
     try:
-        return await _find(rt, query, filetypes, langs, sites, max_results, crawl_dirs, read, focus, scan_pages, fresh)
+        reply = await _find(rt, query, filetypes, langs, sites, max_results, crawl_dirs, read, focus, scan_pages, fresh)
     except Exception as e:  # the tool reply names the failure; the log keeps the traceback
         log.exception("find_files: %r", query)
         return FilesReply(query=str(query or ""), error=f"internal {type(e).__name__}: {e} (a weltsuche bug; the "
                                                         f"traceback is in weltsuche.log in the data folder)")
+    return reply if reply.files else reply.model_copy(update={"next": nextcalls.for_files(reply)})
 
 
 async def _find(rt, query, filetypes, langs, sites, max_results, crawl_dirs, read, focus, scan_pages, fresh):
@@ -1185,7 +1179,8 @@ async def _discover(rt, text, types, exts, langs, sites, max_results, crawl_dirs
             ask_folder(p.final, item.lang, late=True)
             return
         final = p.final or target
-        if valid_url(final) and not _redirect(final) and classify(final, hit.title, hit.snippet, exts)[0] == "dir":
+        if (valid_url(final) and not search_mod.engine_redirect(final)
+                and classify(final, hit.title, hit.snippet, exts)[0] == "dir"):
             await new_directory(final, hit.title, item.lang)
             return
         may_pass(target, p.error)

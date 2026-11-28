@@ -1,43 +1,38 @@
-"""offline tests of the real-browser layer (weltsuche/browser.py) and of the
-engines' browser fallback (engines/__init__.py): no network, no browser.
-run: uv run --frozen pytest -q tests/test_browser.py"""
+"""offline tests of the real-browser layer (weltsuche/browser.py): no network,
+no browser. run: uv run --frozen pytest -q tests/test_browser.py"""
 
 import asyncio
+import threading
 import time
-from contextlib import asynccontextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 import pytest
 from playwright.async_api import Error as PlaywrightError
 
-from weltsuche import browser, net, settings
-from weltsuche import engines as engines_mod
-from weltsuche.engines.common import ParseError
+from tests.helpers import PUBLIC_IP, config, rendered, run
+from weltsuche import browser, net
 from weltsuche.models import Page
-
-
-def config(**over):
-    defaults = settings._keys(settings.EXAMPLE)
-    return SimpleNamespace(**{**defaults, **over})
-
-
-def rendered(**over):
-    base = dict(url="https://e.org/s?q=x", final_url="https://e.org/s?q=x", status=200, html="", cookies=[],
-                user_agent="ua", notes=[])
-    return browser.Rendered(**{**base, **over})
-
 
 # -- is it still a challenge? ---------------------------------------------------------
 
 ZHIHU_403 = ('<html><head><meta id="zh-zse-ck" content="001_x"><script src="https://static.zhihu.com/zse-ck/v3.js">'
              '</script></head><body></body></html>')
+
+
 CLOUDFLARE = ("<html><head><title>Just a moment...</title><script>window._cf_chl_opt={cvId:'3'}</script></head>"
               "<body><div id='challenge-error-text'>Enable JavaScript and cookies to continue</div></body></html>")
+
+
 YANDEX_CHECK = ("<html><head><title>Верификация</title><script src='/tmgrdfrend.fp.js'></script></head><body>"
                 "Проверка браузера перед переходом на yandex.ru. Подождите несколько секунд</body></html>")
+
+
 SO360_CAPTCHA = ("<html><head><title>访问异常页面</title><script src='https://s.ssl.qhres2.com/x.js'></script></head>"
                  "<body>请输入验证码以便正常访问</body></html>")
+
+
 ARTICLE = "<html><body><article>" + "<p>a long article about waiting. just a moment, please. " * 300 + "</p></article></body></html>"
 
 
@@ -510,6 +505,35 @@ def test_a_page_whose_scripts_hold_the_browser_ends_after_read_s(monkeypatch):
     assert time.monotonic() - started < 2
 
 
+class NavigatingPage(FakePage):
+    """a page whose first `failures` reads meet a navigation in progress."""
+
+    def __init__(self, failures):
+        super().__init__(browser._Guard(), [], html="<html><body>settled</body></html>")
+        self.failures, self.waits = failures, []
+
+    async def wait_for_load_state(self, state, timeout=None):
+        self.waits.append((state, timeout))
+
+    async def content(self):
+        if self.failures:
+            self.failures -= 1
+            raise PlaywrightError("Page.content: Unable to retrieve content because the page is navigating and "
+                                  "changing the content.")
+        return self.html
+
+
+def test_a_read_at_the_deadline_mid_navigation_is_tried_once_more(monkeypatch):
+    monkeypatch.setattr(browser, "NAVIGATION_PAUSE_S", 0)
+    page = NavigatingPage(failures=1)
+    # the deadline has passed: before, the first "navigating" error ended the read
+    assert asyncio.run(browser._content(browser._Tab(page), time.monotonic() - 1)) == "<html><body>settled</body></html>"
+    assert page.waits == [("domcontentloaded", 3000)]
+    # once, not again: a page that keeps navigating fails the read
+    with pytest.raises(PlaywrightError, match="is navigating"):
+        asyncio.run(browser._content(browser._Tab(NavigatingPage(failures=2)), time.monotonic() - 1))
+
+
 def test_rendered_html_is_cut_at_four_million_characters(vetted):
     html = "<html><body><p>" + "x" * 5_000_000 + "</p></body></html>"
     tab = _tab(FakePage(browser._Guard(), [], html=html))
@@ -551,218 +575,127 @@ async def _ready(value):
     return value
 
 
-# -- the engines' browser fallback -----------------------------------------------------------
+# -- the browser -------------------------------------------------------------------------
 
-def test_block_rest():
-    assert engines_mod.block_rest("blocked: challenge page from https://yandex.ru/ (challenge redirect)")
-    assert engines_mod.block_rest("resting 3500s: blocked: chrome: challenge page; safari: http 403")
-    # older reasons, before the "blocked: " prefix
-    assert engines_mod.block_rest("challenge page from https://x/ (captcha)")
-    assert engines_mod.block_rest("startpage captcha at https://www.startpage.com/sp/captcha")
-    assert not engines_mod.block_rest("http 429 from https://search.brave.com/search")
-    assert not engines_mod.block_rest("http 503 from https://x/")
-    assert not engines_mod.block_rest("redirect loop")
-    assert not engines_mod.block_rest("ConnectTimeout: timed out")
-    assert not engines_mod.block_rest("")
+def test_the_browser_guard_refuses_the_local_network():
+    guard = browser._Guard()
+    assert run(guard.why("data:text/html,hello")) == ""
+    assert "private or reserved" in run(guard.why("http://192.168.1.1/admin"))
+    assert "loopback" in run(guard.why("ws://127.0.0.1:8080/socket"))
+    assert run(guard.why(f"https://{PUBLIC_IP}/")) == ""
 
+    calls = []
 
-def test_browser_parser_fills_base_and_leaves_defaults():
-    def shop_parse(html, base="https://www.amazon.com/"):
-        return [{"title": "t", "url": f"{base}dp/1", "snippet": ""}]
+    class Route:
+        def __init__(self, url):
+            self.request = SimpleNamespace(url=url)
 
-    def needs_more(html, region):
-        return []
+        async def abort(self, error_code=None):
+            calls.append(("abort", self.request.url))
 
-    def with_default(html, target=".link"):
-        return [{"title": target, "url": "https://x.org/", "snippet": ""}]
+        async def continue_(self):
+            calls.append(("continue", self.request.url))
 
-    p = engines_mod.browser_parser(SimpleNamespace(parse=shop_parse), "https://www.amazon.de/s?k=x")
-    assert p("")[0]["url"] == "https://www.amazon.de/dp/1"
-    assert engines_mod.browser_parser(SimpleNamespace(parse=needs_more), "https://e.org/") is None
-    assert engines_mod.browser_parser(SimpleNamespace(parse=with_default), "https://e.org/")("")[0]["title"] == ".link"
-    assert engines_mod.browser_parser(SimpleNamespace(), "https://e.org/") is None
+    run(browser._guard_request(guard, Route("http://10.0.0.7/x")))
+    run(browser._guard_request(guard, Route(f"https://{PUBLIC_IP}/app.js")))
+    assert calls == [("abort", "http://10.0.0.7/x"), ("continue", f"https://{PUBLIC_IP}/app.js")]
 
 
-def test_browser_hits_falls_back_to_the_served_html_and_drops_ads():
-    def parse(html):
-        if "rewritten" in html:
-            raise ParseError("no div.snippet on a full page")
-        return [{"title": "ad", "url": "https://yabs.yandex.ru/count/abc", "snippet": "q"},
-                {"title": "hit", "url": "/go/v1/token", "snippet": "q"},
-                {"title": "off", "url": "https://other.org/x", "snippet": "q"}]
-
-    r = rendered(final_url="https://search.brave.com/search?q=q", html="rewritten dom", source="served html")
-    hits, problems = engines_mod.browser_hits(parse, r, 10)
-    assert [h.url for h in hits] == ["https://search.brave.com/go/v1/token", "https://other.org/x"]
-    assert problems and problems[0].startswith("rendered:")
-    hits, _ = engines_mod.browser_hits(parse, r, 10, keep=lambda u: "brave.com" in u)
-    assert [h.url for h in hits] == ["https://search.brave.com/go/v1/token"]
-    # neither version parses: None, with both reasons
-    hits, problems = engines_mod.browser_hits(parse, rendered(html="rewritten", source="rewritten too"), 10)
-    assert hits is None and len(problems) == 2
-    # a page that says "no results": an empty answer, not a failure
-    hits, _ = engines_mod.browser_hits(lambda html: [], rendered(html="<p>nothing</p>"), 10)
-    assert hits == []
+def test_the_browser_names_a_host_that_does_not_resolve():
+    assert (browser._net_failure("www.dmoz.org", "Page.goto: NS_ERROR_UNKNOWN_HOST")
+            == "www.dmoz.org: the host does not resolve (dns) (NS_ERROR_UNKNOWN_HOST)")
+    assert browser._net_failure("e.org", "Page.goto: Timeout 30000ms exceeded") == ""
+    assert browser.login_redirect("https://www.amazon.com/dp/B08N5WRWNW", "https://www.amazon.com/checkpoint/continue?token=x")
 
 
-class _Breakers:
-    def __init__(self, open_=None):
-        self.open_ = dict(open_ or {})
-        self.opened = []
+# -- the browser sends no hop or hint off the public web ---------------------------------
 
-    async def status(self, name):
-        return (True, self.open_[name], 900) if name in self.open_ else (False, "", 0)
-
-    async def reserve(self, name, gap, limit=None):
-        return 0.0
-
-    async def open(self, name, seconds, reason):
-        self.opened.append((name, reason))
-        if seconds:
-            self.open_[name] = reason
-
-
-class _Cache:
+class _Counted(ThreadingHTTPServer):
     def __init__(self):
-        self.put_keys = []
+        self.connections, self.paths = 0, []
+        server = self
 
-    async def get(self, key, ttl):
-        return None
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                server.paths.append(self.path)
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                self.wfile.write(b"<p>lan</p>")
 
-    async def put(self, key, value):
-        self.put_keys.append(key)
+            def log_message(self, *a):
+                pass
+
+        super().__init__(("127.0.0.1", 0), Handler)
+
+    def verify_request(self, request, client_address):
+        self.connections += 1
+        return True
 
 
-class _Http:
-    def __init__(self):
-        self.slots = []
+@pytest.mark.skipif(not browser._installed(), reason="the camoufox browser is not downloaded")
+def test_the_browser_sends_no_redirect_hop_or_preconnect_into_the_lan(tmp_path, monkeypatch):
+    # camoufox's gpu probe starts a firefox of its own first (about 25 s); none here
+    monkeypatch.setattr(pytest.importorskip("camoufox.utils"), "host_gpu", lambda *a, **kw: None)
+    lan = _Counted()
+    threading.Thread(target=lan.serve_forever, daemon=True).start()
+    target = f"http://127.0.0.1:{lan.server_address[1]}"
+    pages = {
+        "http://start.example/": dict(status=302, headers={"Location": f"{target}/hop"}),
+        "http://page.example/": dict(status=200, content_type="text/html", body=(
+            '<link rel="preconnect" href="' + target + '"><link rel="dns-prefetch" href="//router.lan">'
+            '<img src="http://img.example/r"><p>public</p>')),
+        "http://img.example/r": dict(status=302, headers={"Location": f"{target}/img"}),
+    }
 
-    @asynccontextmanager
-    async def _slot(self, bucket, gap=None):
-        self.slots.append((bucket, gap))
-        yield
+    async def scenario():
+        rt = SimpleNamespace(http=SimpleNamespace(cookie_dir=str(tmp_path / "cookies")))
+        b = await browser._browser(rt, time.monotonic() + 120)
+        try:
+            context = await b.new_context()
+            # the route answers the made-up public hosts; what firefox does
+            # past them (the redirect hops, the preconnect) is its own
+            await context.route("**/*", lambda route: route.fulfill(**pages[route.request.url])
+                                if route.request.url in pages else route.continue_())
+            tab = browser._Tab(await context.new_page())
+            with pytest.raises(net.UnsafeUrl) as refused:
+                await browser._visit(tab, "http://start.example/", time.monotonic() + 30, 0, 0, 15, 10 ** 6)
+            await tab.page.goto("http://page.example/", timeout=15000)
+            await asyncio.sleep(1.5)
+            return str(refused.value), await tab.page.content()
+        finally:
+            await browser.close()
+
+    try:
+        why, html = asyncio.run(scenario())
+    finally:
+        lan.shutdown()
+    assert why == ("start.example led to an address off the public web, or to a name that does not resolve, past "
+                   "its first url (a redirect); not sent")
+    assert "<p>public</p>" in html
+    assert (lan.connections, lan.paths) == (0, [])
 
 
-def _engine(monkeypatch, *, search_error=None, fallback_domain=None, render=None):
-    """a fake web engine 'fake' whose own search fails with `search_error`,
-    with a browser_url, and the browser module stubbed."""
-    calls = {"render": [], "fallback": []}
+def test_the_pac_ranges_are_the_addresses_vet_ip_refuses():
+    import ipaddress
 
-    async def search(http, query, lang, region, n):
-        raise search_error
+    nets = [ipaddress.ip_network(f"{a}/{m}") for a, m in browser.OFF_WEB_V4]
+    for address in ("0.0.0.0", "10.1.2.3", "100.64.0.1", "127.0.0.1", "169.254.169.254", "172.31.255.255",
+                    "192.0.0.8", "192.0.2.1", "192.168.1.1", "198.18.0.1", "198.51.100.7", "203.0.113.9",
+                    "224.0.0.1", "240.0.0.1", "255.255.255.255"):
+        assert any(ipaddress.ip_address(address) in n for n in nets), address
+    for address in ("93.184.216.34", "1.1.1.1", "8.8.8.8", "172.32.0.1", "100.128.0.1", "198.20.0.1"):
+        assert not any(ipaddress.ip_address(address) in n for n in nets), address
 
-    mod = SimpleNamespace(NAME="fake", HOME="https://fake.org/", search=search,
-                          browser_url=lambda q, lang, region, params: f"https://fake.org/s?q={q}",
-                          parse=lambda html: [{"title": "tokio runtime", "url": "https://hit.org/1", "snippet": ""}])
-    if fallback_domain:
-        mod.fallback_domain = lambda region: fallback_domain
-    monkeypatch.setitem(engines_mod.MODULES, "fake", mod)
 
+# -- dns failures in the browser route ---------------------------------------------------
+
+def test_a_name_that_does_not_resolve_is_a_network_error_in_the_browser_route(monkeypatch):
     async def fake_render(rt, url, lang=None, **kw):
-        calls["render"].append((url, kw))
-        if render is not None:
-            return render(url)
-        return rendered(url=url, final_url=url, html="<html>results</html>")
-
-    async def fake_fallback(m, http, breakers, cfg, query, lang, region, n, end=None):
-        calls["fallback"].append(query)
-        return None, "", ["duckduckgo: no fake.org hits"]
+        raise net.DNSError("could not resolve host no-such-host.invalid: [Errno 11001] getaddrinfo failed")
 
     monkeypatch.setattr(browser, "render", fake_render)
-    monkeypatch.setattr(browser, "running", lambda: True)
-    monkeypatch.setattr(engines_mod, "_fallback", fake_fallback)
-    return calls
-
-
-def _run(breakers, cache, cfg=None, query="tokio runtime", http=None):
-    return asyncio.run(engines_mod.run("fake", http or _Http(), breakers, cache, cfg or config(), query, "en", "us", 5))
-
-
-def test_blocked_engine_is_read_through_the_browser(monkeypatch):
-    calls = _engine(monkeypatch, search_error=net.Blocked("challenge page from https://fake.org/ (captcha)"))
-    breakers, cache, http = _Breakers(), _Cache(), _Http()
-    hits, status = _run(breakers, cache, http=http)
-    assert status.ok and [h.url for h in hits] == ["https://hit.org/1"]
-    assert status.note.startswith("own client blocked; read through a real browser")
-    assert calls["render"][0][0] == "https://fake.org/s?q=tokio runtime"
-    # bounded inside the engine deadline, spaced in its own bucket, cached
-    assert calls["render"][0][1]["budget_s"] <= engines_mod.BROWSER_MAX_S
-    assert http.slots == [("browser:fake", None)] and len(cache.put_keys) == 1
-    # the block itself is recorded as one
-    assert breakers.opened[0][0] == "fake" and breakers.opened[0][1].startswith("blocked: ")
-    assert not calls["fallback"]
-
-
-def test_resting_after_a_block_tries_the_browser_but_a_rate_limit_does_not(monkeypatch):
-    calls = _engine(monkeypatch, search_error=AssertionError("not asked while resting"))
-    hits, status = _run(_Breakers({"fake": "blocked: challenge page"}), _Cache())
-    assert status.ok and calls["render"]
-    calls["render"].clear()
-    hits, status = _run(_Breakers({"fake": "http 429 from https://fake.org/"}), _Cache())
-    assert not status.ok and not calls["render"] and "resting" in status.note
-
-
-def test_browser_failure_then_site_fallback_in_order(monkeypatch):
-    def walled(url):
-        return rendered(url=url, final_url="https://fake.org/showcaptcha", wall="challenge redirect")
-
-    calls = _engine(monkeypatch, search_error=net.Blocked("http 403"), fallback_domain="fake.org", render=walled)
-    breakers = _Breakers()
-    hits, status = _run(breakers, _Cache())
-    assert not status.ok and calls["render"] and calls["fallback"] == ["tokio runtime"]
-    # what each step said, in order: the block, the browser, the site: fallback
-    note = status.note
-    assert note.index("blocked under every browser profile") < note.index("browser: still a wall") < note.index("fallback:")
-    # the browser's own turn rests now, apart from the engine's
-    assert ("browser:fake", "blocked: the browser met challenge redirect") in breakers.opened
-
-
-def test_browser_not_tried_without_time_left(monkeypatch):
-    calls = _engine(monkeypatch, search_error=net.Blocked("http 403"))
-    hits, status = _run(_Breakers(), _Cache(), cfg=config(SEARCH_ENGINE_DEADLINE_S=10))
-    assert not status.ok and not calls["render"] and "browser: not tried" in status.note
-
-
-def test_a_bug_in_the_browser_path_is_a_note_not_a_crash(monkeypatch):
-    calls = _engine(monkeypatch, search_error=net.Blocked("http 403"))
-
-    def broken(q, lang, region, params):
-        raise KeyError("region table")
-
-    engines_mod.MODULES["fake"].browser_url = broken
-    hits, status = _run(_Breakers(), _Cache())
-    assert not status.ok and "browser: internal error" in status.note and calls["fallback"]
-
-
-def test_browser_decoy_is_not_an_answer(monkeypatch):
-    calls = _engine(monkeypatch, search_error=net.Blocked("http 403"))
-    hits, status = _run(_Breakers(), _Cache(), query="something else entirely")
-    assert not status.ok and "browser: decoy" in status.note
-
-
-def test_site_engine_browser_fallback_uses_the_carrier_with_site(monkeypatch):
-    calls = _engine(monkeypatch, search_error=net.Blocked("http 403"))
-
-    def on_and_off_site(url):
-        return rendered(url=url, final_url=url, html="<html>x</html>")
-
-    mod = engines_mod.MODULES["fake"]
-    mod.parse = lambda html: [{"title": "tokio runtime", "url": "https://www.reddit.com/r/rust/1", "snippet": ""},
-                              {"title": "tokio runtime", "url": "https://hit.org/1", "snippet": ""}]
-    cfg = config(SITE_ENGINES={"fakesite": ("fake", "reddit.com")})
-    hits, status = asyncio.run(engines_mod.run("fakesite", _Http(), _Breakers(), _Cache(), cfg, "tokio runtime",
-                                               "en", "us", 5))
-    assert status.ok and [h.url for h in hits] == ["https://www.reddit.com/r/rust/1"]
-    assert calls["render"][0][0] == "https://fake.org/s?q=site:reddit.com tokio runtime"
-
-
-def test_every_browser_url_builds(monkeypatch):
-    for name in ("yandex", "baidu", "startpage", "brave", "bing", "duckduckgo", "yahoo", "so360"):
-        mod = engines_mod.MODULES[name]
-        url = mod.browser_url("rust async", "en", "us", None)
-        assert url.startswith("https://") and "rust" in url, name
-        assert engines_mod.browser_parser(mod, url) is not None, name
-    assert "with_date=w" in engines_mod.MODULES["startpage"].browser_url("x", "de", "de", {"time": "week"})
-    assert "tf=pd" in engines_mod.MODULES["brave"].browser_url("x", "en", "", {"time": "day"})
-    assert "df=m" in engines_mod.MODULES["duckduckgo"].browser_url("x", "en", "us", {"time": "month"})
-    assert engines_mod.MODULES["yandex"].browser_url("x", "ru", "ru", None).startswith("https://yandex.ru/search/?")
+    page = asyncio.run(browser.read(SimpleNamespace(config=config()), "https://no-such-host.invalid/", "en", False,
+                                    lambda *a, **kw: None))
+    assert page.error == ("network error: DNSError: could not resolve host no-such-host.invalid: "
+                          "[Errno 11001] getaddrinfo failed")

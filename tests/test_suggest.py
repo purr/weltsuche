@@ -11,62 +11,104 @@ from urllib.parse import urlsplit
 import pytest
 from curl_cffi.requests.exceptions import DNSError
 
-from weltsuche import net, settings
+from tests.helpers import config
+from weltsuche import net
 from weltsuche import suggest as sg
-
-
-def config(**over):
-    return SimpleNamespace(**{**settings._keys(settings.EXAMPLE), **over})
-
 
 # -- the endpoints' answers, as they came ------------------------------------------
 
 GOOGLE_CHROME = ('["github",["github login","https://github.com/","github copilot"],["","How people build '
                  'software · GitHub",""],[],{"google:suggestrelevance":[650,649,601],"google:verbatimrelevance":1300,'
                  '"google:suggesttype":["QUERY","NAVIGATION","QUERY"],"google:clientdata":{"bpc":false,"tlw":false}}]')
+
+
 GOOGLE_FIREFOX = ('["espressomaschine",["espressomaschine","espressomaschine siebträger"],[],'
                   '{"google:suggestsubtypes":[[512,433],[512]]}]')
+
+
 YOUTUBE = ('window.google.ac.h(["espressomaschine",[["espressomaschine",0,[512]],["espressomaschine test",0,[512]],'
            '["espressomaschine entkalken",0,[512]]],{"k":1}])')
+
+
 BING = ('["espressomaschine",["espressomaschine","espressomaschine siebträger","espressomaschine test"],[],[],'
         '{"google:suggestrelevance":[1300,1299,1298]}]')
+
+
 BING_QSONHS = ('{"AS":{"Query":"espressomaschine","FullResults":1,"Results":[{"Type":"AS","Suggests":[{"Txt":'
                '"espressomaschine","Type":"AS","Sk":"","HCS":1},{"Txt":"espressomaschine siebträger","Type":"AS",'
                '"Sk":"AS1"}]}]}}')
+
+
 DDG = '[{"phrase":"espressomaschine"},{"phrase":"espressomaschine siebträger"},{"phrase":"espressomaschine test"}]'
+
+
 YAHOO = ('{"q":"espressomaschine","l":{"gprid":"BXltM_LrTAy50UYxKTRzUA"},"r":[{"k":"espressomaschinen","m":0},'
          '{"k":"espressomaschine fürs büro","m":0}]}')
+
+
 BRAVE = ('["tokio",[{"type":"entity","is_entity":true,"q":"tokio hotel","name":"Tokio Hotel","desc":"German band",'
          '"category":"music","img":"https://imgs.search.brave.com/x","logo":true},{"type":"query","is_entity":false,'
          '"q":"tokio rust"}]]')
+
+
 QWANT = ('{"status":"success","data":{"items":[{"value":"espressomaschine","suggestType":0},{"value":'
          '"espressomaschine test","suggestType":0}],"special":[]}}')
+
+
 BAIDU = ('{"q":"咖啡机","p":false,"g":[{"type":"sug","sa":"s_1","q":"咖啡机什么牌子好","no_ai_sug":true},'
          '{"type":"sug","sa":"s_2","q":"咖啡机多少钱一台","no_ai_sug":true}],"slid":"247863213515007"}')
+
+
 BAIDU_SU = 'cb({q:"咖啡机",p:false,s:["咖啡机什么牌子好","咖啡机多少钱一台"]});'
+
+
 SO360 = ('{"errorcode":0,"ext":"nlpv=test_402","query":"咖啡机","result":[{"face":"","word":"咖啡机全自动研磨一体"},'
          '{"face":"","word":"咖啡机图片"}],"sleep":21600,"version":"revise"}')
+
+
 YANDEX = ('["кофемашина",["кофемашина","кофемашина купить"],["",""],[],{"google:suggestrelevance":[295,114],'
           '"google:suggesttype":["QUERY","QUERY"],"google:verbatimrelevance":1}]')
+
+
 NAVER = ('{\n"query" : ["아이폰"],\n"answer" : [],\n"intend" : [],\n"items" : [\n[["아이폰 18프로", "0"],'
          '["아이폰18", "0"]]\n]\n}')
+
+
 NAVER_OLD = '{\n"query" : ["커피머신"],\n"items" : [\n[["커피머신"],["커피머신기"]]\n]\n}'
+
+
 DAUM = ('["커피머신",["커피머신","커피머신 추천"],[],["http://search.daum.net/search?w=tot&DA=&q=a",'
         '"http://search.daum.net/search?w=tot&DA=&q=b"]]')
+
+
 SEZNAM = ('{"source":"standard","id":"x","result":[{"text":[{"text":"kávovar","emphasized":true},{"text":" na kapsle",'
           '"emphasized":false}],"itemType":"ItemType.TEXT","userData":{"_count":885}},{"text":[{"text":"kávovar '
           'delonghi","emphasized":false}],"itemType":"ItemType.TEXT"}]}')
+
+
 WIKIPEDIA = '["Espressomaschine",["Espressomaschine"],[""],["https://de.wikipedia.org/wiki/Espressomaschine"]]'
+
+
 AMAZON = ('{"alias":"aps","prefix":"espressomaschine","suffix":"","suggestions":[{"suggType":"KeywordSuggestion",'
           '"type":"KEYWORD","value":"espressomaschine siebträger","refTag":"nb_sb_ss_i_2_16"},{"suggType":'
           '"WidgetSuggestion","type":"WIDGET","value":"a store page"}],"responseId":"10A1WY0YHFR24"}')
+
+
 AMAZON_EMPTY = ('{"alias":"aps","prefix":"espressomaschine","suffix":null,"suggestions":[],"predictiveText":null,'
                 '"responseId":"2WX03K3ADYG36","shuffled":false}')
+
+
 EBAY = ('/**/vjo.darwin.domain.finding.autofill.AutoFill._do({"prefix":"machine &agrave; caf&eacute;","dict":"0",'
         '"res":{"sug":["machine à café","machine à café grain"],"categories":[[38250,"Café"]]}})')
+
+
 TAOBAO = '{"result":[["咖啡机家用小型","100"],["咖啡机置物架","100"]],"tmall":"咖啡机"}'
+
+
 BILIBILI = ('{"exp_str":"","code":0,"result":{"tag":[{"value":"咖啡机使用教程","term":"咖啡机使用教程","ref":0,'
             '"name":"<em class=\\"suggest_high_light\\">咖啡机</em>使用教程","spid":5}]},"stoken":"1"}')
+
+
 TRENDS = (')]}\',\n{"default":{"topics":[{"mid":"/m/01vk_m","title":"Espressomaschine","type":"K\\u00fcchenger\\u00e4t"},'
           '{"mid":"/g/11p2kk9dts","title":"Ninja Luxe Caf\\u00e9 Pro Espressomaschine es701eub","type":'
           '"Espressomaschine"}]}}')
@@ -348,10 +390,16 @@ def ok(body, ctype="application/json; charset=utf-8"):
 GOOGLE_DE = json.dumps(["espressomaschine", ["espressomaschine siebträger", "espressomaschine test",
                                              "espressomaschine klein"], ["", "", ""], [],
                         {"google:suggesttype": ["QUERY", "QUERY", "QUERY"]}], ensure_ascii=False)
+
+
 BING_DE = json.dumps(["espressomaschine", ["espressomaschine", "espressomaschine siebträger", "espressomaschine kaufen"]],
                      ensure_ascii=False)
+
+
 DDG_DE = json.dumps([{"phrase": p} for p in ("espressomaschine", "espressomaschine siebträger", "espressomaschine kaufen")],
                     ensure_ascii=False)
+
+
 YAHOO_US = json.dumps({"q": "espressomaschine", "r": [{"k": "espressomaschine test"}, {"k": "espressomaschine aldi"}]})
 
 
@@ -908,16 +956,24 @@ YAHOO_JAPAN = json.dumps({"@query": "ロボット掃除機", "@id": "00000000-00
                               {"Mark": "web_long_raw", "Suggest": "ロボット掃除機 水拭き", "Url": ""},
                               {"Mark": "web_search_trend", "Suggest": "ロボット掃除機 日本製", "Url": ""}]},
                          ensure_ascii=False)
+
+
 YAHOO_JAPAN_EMPTY = json.dumps({"@query": "zzqxv", "@id": "00000000-0000-4000-8000-000000000000",
                                 "@totalResultsReturned": 0, "Result": []})
+
+
 # search.yahoo.co.jp's page cut to the search box config of its next.js
 # data; the appid, logging ids and session id replaced by placeholders
 APPID = "dj0zaiZpPWV4YW1wbGUmcz1jb25zdW1lcnNlY3JldCZ4PTAw"
+
+
 YAHOO_JAPAN_PAGE = ('<!DOCTYPE html><html lang="ja"><head><title>Yahoo!検索</title></head><body>'
                     '<script id="__NEXT_DATA__" type="application/json">{"props":{"searchBox":{"query":"",'
                     '"nextFormParams":{"ei":"UTF-8","fr":"sfp_as"},"isAssistSearchEnable":true,"config":{"page":'
                     '"web_search","options":{"appid":"' + APPID + '","device":"pc","gen":2,"pq":""},"log":'
                     '{"spaceid":"0","sessionId":"00000000-0000-4000-8000-000000000000"}}}}}</script></body></html>')
+
+
 YJ_API = "n-assist-search.yahooapis.jp/SuggestSearchService/V5/webassistSearch"
 
 
@@ -1007,3 +1063,11 @@ def test_yahoo_japan_page_that_is_a_wall_rests_its_host():
     assert rt.breakers.open_["suggest:search.yahoo.co.jp"][0] == rt.config.BREAKER_BLOCK_S
     assert any("refused" in n and "just a moment" in n for n in r.notes)
     assert not asked(rt, YJ_API)
+
+
+# -- suggest -----------------------------------------------------------------------------
+
+def test_baidu_su_reads_a_suggestion_with_a_bracket():
+    # the pattern stopped at the first ] before a comma: '["a],'
+    text = 'window.baidu.sug({q:"a",p:false,s:["a],b","c"]});'
+    assert sg.parse_baidu_su(text).items == ["a],b", "c"]

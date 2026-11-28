@@ -31,7 +31,9 @@ to a plain client. measured 2026-11-24; sites change.
 
 - `search(query="<place>", engines=["airbnb"], params={checkin, checkout,
   adults, children, price_min, price_max, room_type})`: the query is the
-  place. prices are for the dates given; without dates there are none.
+  place. the prices are totals for the stay, also without dates (airbnb then
+  picks the stay), and each snippet names the nights and the price of one
+  (`7 nights x €127.29`); `price_min` and `price_max` are per night.
 - `fetch` a room url (`/rooms/<id>`) for its facts, rules, reviews summary.
 - hotels: `research` with `sites: ["booking.com"]` plus the local language;
   booking pages are read through the rescue chain (often the browser route).
@@ -40,16 +42,21 @@ to a plain client. measured 2026-11-24; sites change.
 
 ## shops and prices
 
-- `["shopping"]` per region: amazon (.com/.co.jp answer directly; the eu
-  stores often wall this client off: then the engine answers through web
-  engines with `site:amazon.de` hits, titles without live prices), ebay
-  (akamai often refuses: same fallback, `/itm/` hits), kleinanzeigen (de,
-  answers directly, `location`, `radius_km`).
+- `["shopping"]` per language and region: amazon and ebay everywhere,
+  kleinanzeigen, geizhals and idealo for de, idealo for fr, it and es.
+  amazon .com and .co.jp answer directly; an eu store that walls curl off
+  is asked with the real browser's cookies, and when that fails too the
+  engine answers through web engines with `site:amazon.de` hits (titles
+  without live prices). ebay: akamai often refuses (on 2026-11-25 ebay.com
+  and .de walled every route); same fallback, `/itm/` hits. kleinanzeigen
+  answers directly (`location`, `radius_km`).
+- lowest price over many merchants: geizhals (de, at) and idealo (de, at,
+  fr, it, es, gb) as engines, `sort: "price_asc"`. idealo answers a query
+  it has no product for with near matches, which are left out with a
+  "weak matches" note: it found nothing. no engine: kakaku.com (ja),
+  smzdm.com (zh), danawa.com (ko), pricespy.
 - live price of one product: `fetch` its page with `fresh=true`; when that is
-  walled, the rescue chain tries the browser; else the price comparison
-  sites: geizhals.de/.at, idealo.de (de), kakaku.com (ja), smzdm.com (zh),
-  danawa.com (ko), pricespy. `fetch("https://geizhals.de/?fs=<query>")`
-  reads its listing directly.
+  walled, the rescue chain tries the browser.
 - `sold=true` on ebay: what things really sold for.
 - amazon `price_asc` lists accessories first: give `price_min`.
 - kleinanzeigen's paid top ads come first in every order: skip them when
@@ -59,16 +66,23 @@ to a plain client. measured 2026-11-24; sites change.
 
 - `research` with `engines: ["science"]` (pubmed, arxiv, openalex, crossref)
   plus a web query; openalex gives citation counts and open-access links.
-- full text: the doi page, then arxiv/pmc/the open-access link from openalex,
-  then `filetype:pdf "<title>"`. `focus` for the one number you need.
+  a drug, gene or condition: `["medical"]` (trials, us and eu labels,
+  proteins, compounds next to pubmed and europe pmc).
+- full text: `paper` with the doi, pmid, pmcid, arxiv id or article url
+  tries every open route itself (article page, openalex, semantic scholar,
+  pmc, biorxiv/medrxiv, arxiv, core, an author's copy) and lists them in
+  `tried`. `focus` for the one number you need.
 - guidelines and labels: sources.md (medicine row). zh, ru, de, ja sources
   often carry trials and reports english search misses.
 
 ## social media and forums
 
-- reddit: `fetch` any thread (redlib frontends, comments included);
-  `engines: ["reddit"]` or `sites: ["reddit.com"]` to find threads. reddit's
-  own `.json` endpoints are closed since 2026-05.
+- reddit: `fetch` any thread: reddit itself first (the post page and up to
+  2 more comment pages, in the thread's own sort; `?sort=top`, `new` or
+  `old` in the url reads another order, and `focus` finds a comment far
+  down), then redlib frontends and the archives. `engines: ["reddit"]` or
+  `sites: ["reddit.com"]` to find threads. reddit's own `.json` endpoints
+  are closed since 2026-05.
 - x / twitter: `fetch` a post url (fxtwitter api, then nitter); a profile
   reads its recent posts. search x through `sites: ["x.com"]`.
 - youtube: `fetch` a video: title, description, the full transcript
@@ -88,6 +102,8 @@ to a plain client. measured 2026-11-24; sites change.
   for instagram's cookies, then returns each match with its context.
 - tiktok, threads, bluesky, telegram (`t.me/<channel>/<id>`): `fetch` the
   url.
+- videos: `engines: ["video"]` searches youtube (and bilibili for zh), with
+  `time` as the upload date; `fetch` a hit for its transcript.
 - linkedin: company and job pages read directly; profiles and posts mostly
   need a login: use search snippets.
 
@@ -96,8 +112,8 @@ to a plain client. measured 2026-11-24; sites change.
 - zh: `research` with lang zh (baidu, so.com, startpage); `["dev"]` for
   juejin/csdn/v2ex. zhihu question pages need a login (403 to every client
   and the browser): use the search snippets, zhuanlan articles via the
-  browser route, or the same topic on other sites. bilibili: `fetch` reads
-  video pages.
+  browser route, or the same topic on other sites. bilibili: the `video`
+  set searches it for zh, `fetch` reads video pages.
 - ko: naver + naver blog + daum answer by default; reviews live on naver blog
   and tistory.
 - ja: startpage + yahoo with lang ja; 5ch, kakaku reviews, note.com, zenn,
@@ -115,7 +131,10 @@ to a plain client. measured 2026-11-24; sites change.
 
 ## news and fresh things
 
-- `time: "day"` / `"week"` on every query, `fresh=true` on fetches.
+- `engines: ["news"]` (google news and bing news of the language and
+  country) with `time: "day"` / `"week"` (bing news has no year filter);
+  `fresh=true` on fetches. a google news hit is a google redirect: `fetch`
+  reads it as the publisher's page.
 - several languages: the same story is covered differently per country.
 
 ## dated information
@@ -123,8 +142,10 @@ to a plain client. measured 2026-11-24; sites change.
 checked live 2026-11-25.
 
 - results from a period: `time` (`day`, `week`, `month`, `year`) on any
-  search; startpage, google, duckduckgo, brave, bing and yahoo apply it, and
-  `summary` names the engines that did not (wikipedia has no date filter).
+  search; startpage, google, duckduckgo, brave, yandex, baidu, naver and
+  yahoo (not `year`) apply it, bing applies none. `summary` names the
+  engines without a date filter (wikipedia, marginalia), an engine's status
+  a value it could not apply; the hits of both can be of any age.
   a range goes into the query: `after:2024-09-01 before:2024-12-31` for
   startpage and google, `date:20240901..20241231` for yandex, `year>2025`
   for marginalia ([dorks.md](dorks.md) has the rest). startpage's snippets
@@ -156,8 +177,11 @@ checked live 2026-11-25.
 
 ## when a page will not come
 
-1. read `tried`: which routes failed and why.
+1. read `tried`: which routes failed and why, and `next`: the calls worth
+   making now.
 2. `route="browser"` if the browser was not tried (javascript pages, walls).
+   a page that loads its content from an api: `inspect` it, then replay the
+   call with `http_request`.
 3. another url for the same content: the mobile site (`m.`), an amp or
    print view, the site's api or rss, an embed, the archive
    (`route="wayback"`), a mirror or a frontend.

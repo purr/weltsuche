@@ -11,7 +11,7 @@ last release (`rank`)."""
 import math
 from datetime import datetime, timezone
 
-from .common import ParseError, api_json
+from .common import ParseError, answer_shape, api_json, hits_of
 
 NAME = "npm"
 HOME = "https://www.npmjs.com/"
@@ -88,4 +88,5 @@ def fitted(query):
 async def search(http, query, lang, region, n):
     data = await api_json(http, NAME, "https://registry.npmjs.org/-/v1/search", query,
                           params={"text": fitted(query), "size": max(n, POOL)})
-    return [hit(f) for f in rank(data.get("objects") or [])[:n]]
+    with answer_shape():
+        return hits_of(NAME, rank(data.get("objects") or [])[:n], hit)

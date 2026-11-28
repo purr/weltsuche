@@ -10,16 +10,18 @@ with no site in them belong to every research.
 
 | topic | sites |
 |---|---|
-| prices and products | engines: `["shopping"]` (amazon, ebay, kleinanzeigen), `airbnb`; while ebay rests, `site:ebay.de`; no engine: idealo.de, geizhals.de / .at (de), kakaku.com (ja), smzdm.com (zh), danawa.com (ko), pricespy |
+| prices and products | engines: `["shopping"]` (amazon, ebay; de adds kleinanzeigen, geizhals, idealo; fr, it, es add idealo), `airbnb`; while ebay rests, `site:ebay.de`; no engine: kakaku.com (ja), smzdm.com (zh), danawa.com (ko), pricespy |
 | electronic parts | the maker (ti.com, st.com, analog.com, microchip.com), octopart.com, alldatasheet.com, lcsc.com, mouser.com, digikey.com, eevblog.com (forum) |
 | audio | audiosciencereview.com (measurements), head-fi.org (walled since 2026-10: a bot challenge, still on 2026-11-25), erji.net (zh), kakaku.com reviews (ja), ixbt.com (ru) |
-| medicine | clinicaltrials.gov, cochranelibrary.com, dailymed.nlm.nih.gov (us labels), ema.europa.eu, gelbe-liste.de (de), rlsnet.ru (ru), dxy.cn (zh) |
-| papers | engines: `["science"]` (pubmed, arxiv, openalex, crossref), `semanticscholar` by name; no engine: cyberleninka.ru (ru, open access), jstage.jst.go.jp (ja), cnki.net (zh) |
-| patents, standards, law | patents.google.com, worldwide.espacenet.com, rfc-editor.org, eur-lex.europa.eu |
+| medicine | engines: `["medical"]` (clinicaltrials.gov, openfda labels, ema, uniprot, ncbi gene, chembl, pubchem, pubmed, europe pmc); no engine: cochranelibrary.com, gelbe-liste.de (de), rlsnet.ru (ru), dxy.cn (zh) |
+| papers | engines: `["science"]` (pubmed, arxiv, openalex, crossref), `semanticscholar` and `europepmc` by name; `paper` for one paper's open full text; no engine: cyberleninka.ru (ru, open access), jstage.jst.go.jp (ja), cnki.net (zh) |
+| law | engines: `["legal"]` (courtlistener, eur-lex, bailii, rechtsinformationen.bund.de); no engine: curia.europa.eu, hudoc.echr.coe.int, dejure.org (de) |
+| patents, standards | patents.google.com, worldwide.espacenet.com, rfc-editor.org |
 | software | the project's issues and discussions (`gh search issues "..."`), its docs and changelog, its discourse forum, lore.kernel.org (linux mailing lists), 4pda.to (ru, android) |
 | what people report | reddit (`fetch` reads threads), 5ch.net (ja), pikabu.ru (ru), tieba.baidu.com (zh), zhihu.com (zh, login-walled: snippets only), dcinside.com and clien.net (ko), cafe.naver.com (ko) |
 | travel | google flights (`flights` tool), airbnb (engine), booking.com, rome2rio.com, seat61.com (trains), the airline's own site, tripadvisor forums, reddit r/travel and r/<city> |
 | onion services | engines: `["onion"]` (ahmia, darksearch, notevil); `fetch` reads the `.onion` address through tor, never a gateway (`.onion.ly`) or an archived copy |
+| news, videos, books | engines: `["news"]` (google news, bing news), `["video"]` (youtube, bilibili for zh), `["books"]` (open library), `["images"]` (bing images); no engine: tagesschau.de (de), gdeltproject.org |
 | old or removed pages | `fetch` looks in the archives itself when a page is gone, not found or walled; `fetch(url, route="wayback")` forces it, `fetch("https://web.archive.org/web/2024/<url>")` gives a capture of a given year; captures by date and archive.today's list: playbooks.md, "dated information" |
 
 when one of these, or a site found on the way, carried the answer and has

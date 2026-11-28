@@ -22,7 +22,7 @@ a status line that says "left out" is the current truth for that engine.
 | an exact phrase | `"..."` | every engine; duckduckgo is strict (no exact match, no results), yahoo relaxes to the words |
 | without a word | `-word`, `-"phrase"` | every engine measured; brave, bing and wikipedia also read `NOT word`, the others get `-word` |
 | either | `A OR B` | as for several sites |
-| a date range | `after:2025-06-01`, `before:2017-01-01` | google and startpage; yandex `date:>20250601`; marginalia `year>2025`; duckduckgo and yahoo read them as words ("before", "2017"), so they, brave and bing get their freshness filter (`time=day/week/month/year`) when the date is recent enough, else nothing, with a note. a negated date (`-after:`) or one side of an OR stays as typed for google only: elsewhere it has no form and is left out |
+| a date range | `after:2025-06-01`, `before:2017-01-01` | google and startpage; yandex `date:>20250601`; marginalia `year>2025`; duckduckgo and yahoo read them as words ("before", "2017"), so they and brave get their freshness filter (`time`: day, week, month, and year except on yahoo) when the date is recent enough, else nothing, with a note; bing gets nothing, since its freshness filter came back unapplied (2026-11-24). a negated date (`-after:`) or one side of an OR stays as typed for google only: elsewhere it has no form and is left out |
 | a language, a country | the `lang` and `region` arguments | brave `lang:`/`loc:`, bing `language:`/`loc:` and yandex `lang:` (ru uk be en fr de kk tt tr) keep the operators; the others drop them and the note says to pass `lang`/`region` |
 
 ## the matrix

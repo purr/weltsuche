@@ -16,9 +16,15 @@ holds the others:
   javascript redirect points to the real page
 - a page that submits its one form of hidden fields as it loads (airbnb's
   hand-over to its regional host), to a host of the same site only
+- google's consent page (consent.google.com), which an EU exit ip gets in
+  front of google flights and other google pages: its "reject all" form is
+  sent as a press of that button would send it, and the page it redirects
+  back to is loaded; the SOCS cookie the answer sets stays in the session
 - aws waf's javascript challenge is named but not paid: it wants a browser
   that runs aws's script; the browser route can, and the cookies a browser
   earns go into a session with net.Http.import_cookies
+- so is ruishu's, an http 412 whose script builds the cookie its reload
+  must carry (chinese government sites)
 
 no javascript runs. the few expressions these pages compute (integers,
 + - *, Number("..."+"..."), parseInt, string concatenation, JSON.stringify,
@@ -58,26 +64,30 @@ log = logging.getLogger("weltsuche.tolls")
 
 ANUBIS = "anubis"
 AWS_WAF = "aws_waf"
+RUISHU = "ruishu"
 AKAMAI = "akamai_bm_verify"
 AMAZON = "amazon_continue"
 JS_COOKIE = "js_cookie"
 META_REFRESH = "meta_refresh"
 JS_REDIRECT = "js_redirect"
 AUTO_FORM = "auto_form"
+GOOGLE_CONSENT = "google_consent"
 
 #: every kind detect() names, in the order it looks for them
-KINDS = (ANUBIS, AWS_WAF, AKAMAI, AMAZON, JS_COOKIE, META_REFRESH, JS_REDIRECT, AUTO_FORM)
+KINDS = (ANUBIS, GOOGLE_CONSENT, AWS_WAF, RUISHU, AKAMAI, AMAZON, JS_COOKIE, META_REFRESH, JS_REDIRECT, AUTO_FORM)
 
 #: kinds paid with something the server checks (a proof, a form, a cookie):
 #: one that is back right after its payment means the payment was refused.
 #: the redirect kinds, the self-submitting form among them, are only
 #: followed, so the same kind again is another hop, and a block only when it
 #: leads back to a page already seen
-PAID = frozenset((ANUBIS, AKAMAI, AMAZON, JS_COOKIE))
+PAID = frozenset((ANUBIS, GOOGLE_CONSENT, AKAMAI, AMAZON, JS_COOKIE))
 
 _NAMES = {
     ANUBIS: "anubis proof-of-work page",
+    GOOGLE_CONSENT: "google consent page",
     AWS_WAF: "aws waf javascript challenge",
+    RUISHU: "ruishu javascript challenge",
     AKAMAI: "akamai bm-verify interstitial",
     AMAZON: "amazon 'continue shopping' page",
     JS_COOKIE: "javascript cookie wall",
@@ -335,12 +345,63 @@ def auto_form(url, html):
     return (method if method in ("GET", "POST") else "GET"), action, fields
 
 
+# google's consent page, as an EU exit ip got it in front of
+# www.google.com/travel/flights (2026-11-28), comes in two forms. /m: about
+# 650 kb of inline script, then a "reject all" and an "accept all" form,
+# twice each, every one posting its hidden fields to
+# https://consent.google.com/save; "reject all" is the one with set_eom=true,
+# "accept all" sends set_eom=false, set_sc and set_aps. /c/o (877 kb, one
+# session got it on every visit): a javascript app without a form, whose
+# <noscript> refresh sends a browser without javascript to /ml instead
+def _consent_host(url):
+    host = (urlsplit(url).hostname or "").lower()
+    return host.startswith("consent.google.") and host == "consent." + browser.site_of(url)
+
+
+def google_consent_form(url, html):
+    """(absolute action, fields) of the "reject all" form on google's
+    consent page (consent.google.com, or the consent host of a country's
+    google), or None for any other page. it is the answer that needs no
+    account and agrees to the least; google answers it with a redirect back
+    to the page asked for and a SOCS cookie for its site (seen 2026-11-27)."""
+    if not _consent_host(url):
+        return None
+    for form in HTMLParser(html).css("form"):
+        if (form.attributes.get("method") or "").strip().lower() != "post":
+            continue
+        action = _join(url, (form.attributes.get("action") or "").strip())
+        fields = [(a["name"], a.get("value") or "") for a in (node.attributes for node in form.css("input"))
+                  if a.get("name") and (a.get("type") or "").strip().lower() == "hidden" and "disabled" not in a]
+        if action and urlsplit(action).path == "/save" and ("set_eom", "true") in fields:
+            return action, fields
+    return None
+
+
+_NOSCRIPT = re.compile(r"<noscript\b[^>]*>(.*?)</noscript\s*>", re.I | re.S)
+
+
+def google_consent_fallback(url, html):
+    """where google's consent page sends a browser without javascript: the
+    target of a refresh inside its <noscript>, on the same consent host, or
+    None. this client is such a browser, so the javascript form of the page
+    is answered there (refresh_target leaves <noscript> out on purpose)."""
+    if not _consent_host(url):
+        return None
+    for block in _NOSCRIPT.findall(html):
+        # the one reader of a refresh: a copy of its loop here followed one in a comment
+        found = refresh_target(block, url)
+        if found and urlsplit(found[1]).hostname == urlsplit(url).hostname:
+            return found[1]
+    return None
+
+
 def detect(status, url, html):
     """the kind of toll this answer is, or None for a real page (or one no
     toll explains). pure and cheap enough for every response: vendor markers
     are looked for in the first HEAD_CHARS only, and the shape of a wall
-    (visible text, scripts, refresh) only in pages under SMALL_CHARS. json,
-    plain text and redirects (3xx) are never tolls."""
+    (visible text, scripts, refresh) only in pages under SMALL_CHARS. google's
+    consent page is told by its host and read whole. json, plain text and
+    redirects (3xx) are never tolls."""
     if not html:
         return None
     status = status or 200
@@ -351,6 +412,10 @@ def detect(status, url, html):
         return None
     if anubis.detect(html):
         return ANUBIS
+    # before the length cap: the consent page is ten times MAX_CHARS, its
+    # forms at the end, and was read as no toll (2026-11-27)
+    if google_consent_form(url, html) or google_consent_fallback(url, html):
+        return GOOGLE_CONSENT
     if len(html) > MAX_CHARS:
         return None
     low = head.lower()
@@ -358,6 +423,11 @@ def detect(status, url, html):
     # page may also load: that page is far over MAX_CHARS anyway
     if "awswafintegration" in low and ("challenge-container" in low or "gokuprops" in low):
         return AWS_WAF
+    # a 412 whose script builds the cookie the reload must carry: the warm-up
+    # and five other profiles met it again before the reader read the page
+    # (nhc.gov.cn, 2026-11-28)
+    if status == 412 and "$_ts" in low:
+        return RUISHU
     if "bm-verify" in low and "/_sec/verify" in low:
         return AKAMAI
     if "validatecaptcha" in low and "<form" in low:
@@ -1005,21 +1075,17 @@ async def _pay_cookie(http, session, url, html, lang):
     return None if target is None else await _vetted(target)
 
 
-# -- a form the page submits by itself ---------------------------------------------
+# -- forms: the self-submitting one, google's consent page ---------------------------
 
-async def _pay_form(http, session, url, html, lang, bucket):
-    """submit the form a page submits as it loads (auto_form), as its
-    browser would, and go where the answer redirects; None (the page again,
-    with what the answer set) when it does not. only to a host of the
-    page's own site: the session's cookies for any other site would ride
-    along with a form the page chose."""
-    found = auto_form(url, html)
-    if found is None:
-        raise net.Blocked(f"self-submitting form page at {_origin(url)} without a form of hidden fields")
-    method, action, fields = found
+async def _submit(http, session, url, method, action, fields, *, lang, bucket, what, pause):
+    """send a form of the page at `url` (method, absolute action, fields)
+    as its browser would, and go where the answer redirects; None (the page
+    again, with what the answer set) when it does not. only to a host of
+    the page's own site: the session's cookies for any other site would ride
+    along with a form the page chose. `what` names the form in errors."""
     if browser.site_of(action) != browser.site_of(url):
-        raise net.Blocked(f"the self-submitting form at {_origin(url)} posts to {_origin(action)}, another site; not sent")
-    await _pause(SCRIPT_PAUSE_S)
+        raise net.Blocked(f"{what} at {_origin(url)} posts to {_origin(action)}, another site; not sent")
+    await _pause(pause)
     if method == "GET":
         action = urlunsplit(urlsplit(action)._replace(query=urlencode(fields), fragment=""))
         resp = await _send(http, session, "GET", action, lang=lang, referer=url, bucket=bucket, follow=False)
@@ -1027,16 +1093,48 @@ async def _pay_form(http, session, url, html, lang, bucket):
         resp = await _send(http, session, "POST", action, lang=lang, referer=url, data=urlencode(fields), bucket=bucket,
                            headers={"Content-Type": "application/x-www-form-urlencoded", "Origin": _origin(url)},
                            follow=False)
-    log.info("tolls: %s submitted the self-submitting form at %s -> http %d", session, _origin(url), resp.status_code)
+    log.info("tolls: %s submitted %s at %s -> http %d", session, what, _origin(url), resp.status_code)
     if resp.status_code >= 400:
-        raise net.Blocked(f"the self-submitting form at {_origin(url)} was answered with http {resp.status_code} ({_origin(action)})")
+        raise net.Blocked(f"{what} at {_origin(url)} was answered with http {resp.status_code} ({_origin(action)})")
     location = resp.headers.get("location")
     if resp.status_code in (301, 302, 303, 307, 308) and location:
         target = _join(action, location)
         if target is None:
-            raise net.Blocked(f"the self-submitting form at {_origin(url)} redirected to no http(s) url")
+            raise net.Blocked(f"{what} at {_origin(url)} redirected to no http(s) url")
         return await _vetted(target)
     return None
+
+
+async def _pay_form(http, session, url, html, lang, bucket):
+    """submit the form a page submits as it loads (auto_form)."""
+    found = auto_form(url, html)
+    if found is None:
+        raise net.Blocked(f"self-submitting form page at {_origin(url)} without a form of hidden fields")
+    method, action, fields = found
+    return await _submit(http, session, url, method, action, fields, lang=lang, bucket=bucket,
+                         what="the self-submitting form", pause=SCRIPT_PAUSE_S)
+
+
+async def _pay_consent(http, session, url, html, lang, bucket):
+    """press "reject all" on google's consent page (google_consent_form),
+    after the pause of a person who reads the page first. its javascript
+    form holds no form to press: then on the page its <noscript> refresh
+    names (google_consent_fallback), as a browser without javascript does."""
+    found = google_consent_form(url, html)
+    fallback = google_consent_fallback(url, html) if found is None else None
+    if fallback is not None:
+        resp = await _send(http, session, "GET", fallback, lang=lang, referer=url, bucket=bucket)
+        if resp.status_code >= 400:
+            raise net.Blocked(f"google consent page at {_origin(url)}: its page for browsers without javascript "
+                              f"answered http {resp.status_code}")
+        url, html = str(resp.url), resp.text or ""
+        found = google_consent_form(url, html)
+    if found is None:
+        raise net.Blocked(f"google consent page at {_origin(url)} without its 'reject all' form (hidden fields "
+                          "with set_eom=true posted to /save): google changed the page")
+    action, fields = found
+    return await _submit(http, session, url, "POST", action, fields, lang=lang, bucket=bucket,
+                         what="the 'reject all' button of the google consent page", pause=CLICK_PAUSE_S)
 
 
 # -- paying ------------------------------------------------------------------------
@@ -1111,6 +1209,9 @@ async def pay(http, session, url, html, lang, kind, bucket=None):
     if kind == AWS_WAF:
         raise net.Blocked(f"aws waf javascript challenge at {_origin(url)}: it wants a browser that runs aws's own "
                           "script; fetch with route='browser' reads such a page, or another source carries on")
+    if kind == RUISHU:
+        raise net.Blocked(f"ruishu javascript challenge at {_origin(url)}: it wants a browser that runs its script; "
+                          "fetch with route='browser' reads such a page, or another source carries on")
     if kind == AKAMAI:
         await _pay_akamai(http, session, url, html, lang, bucket)
         return None
@@ -1135,4 +1236,6 @@ async def pay(http, session, url, html, lang, kind, bucket=None):
         return await _vetted(target)
     if kind == AUTO_FORM:
         return await _pay_form(http, session, url, html, lang, bucket)
+    if kind == GOOGLE_CONSENT:
+        return await _pay_consent(http, session, url, html, lang, bucket)
     raise net.Blocked(f"no way to answer a {kind!r} toll; the kinds known: {', '.join(KINDS)}")

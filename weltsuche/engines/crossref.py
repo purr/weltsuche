@@ -4,7 +4,7 @@ json api, no login."""
 
 import re
 
-from .common import api_json, plain, since_date
+from .common import answer_shape, api_json, hits_of, plain, since_date
 
 NAME = "crossref"
 HOME = "https://search.crossref.org/"
@@ -32,6 +32,8 @@ def _author(a):
 
 
 def to_hit(item):
+    if item.get("type") in _PARTS:
+        return None
     authors = [_author(a) for a in item.get("author") or []]
     cited = item.get("is-referenced-by-count")
     facts = [" ".join(_TAGS.sub(" ", item.get("abstract") or "").split())[:240], _date(item),
@@ -50,4 +52,5 @@ async def search(http, query, lang, region, n, params=None):
     if (params or {}).get("time"):
         args["filter"] = f"from-pub-date:{since_date(params['time']).isoformat()}"
     data = await api_json(http, NAME, API, query, params=args)
-    return [to_hit(i) for i in (data.get("message") or {}).get("items") or [] if i.get("type") not in _PARTS]
+    with answer_shape():
+        return hits_of(NAME, (data.get("message") or {}).get("items") or [], to_hit)

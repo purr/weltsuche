@@ -40,7 +40,8 @@ class Runtime:
         spacing bucket per host that `fetch` has read. a site engine rests
         under its carrier's name, so the modules are all the names there are."""
         known = engines.MODULES
-        return {name: b for name, b in (await self.breakers.all()).items() if name in known}
+        # a per-store breaker (amazon:amazon.de) is its engine's too
+        return {name: b for name, b in (await self.breakers.all()).items() if name.split(":", 1)[0] in known}
 
     async def close(self):
         """end this runtime's work in flight, then the sessions and the

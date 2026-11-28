@@ -7,12 +7,12 @@ store's front page first, as a person arrives, and keeps the cookies it is
 given there. a sponsored hit links through a click tracker, so every hit is
 cited as the store's /dp/ page; the snippet says when it is an ad."""
 
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 from selectolax.parser import HTMLParser
 
 from .. import net
-from .common import ParseError, amount, settle, text
+from .common import ParseError, amount, browser_cookies_held, browser_session_get, settle, text
 
 NAME = "amazon"
 HOME = "https://www.amazon.com/"
@@ -28,8 +28,49 @@ SORTS = {"relevance": "", "price_asc": "price-asc-rank", "price_desc": "price-de
          "newest": "date-desc-rank", "rating": "review-rank"}
 PARAMS = {"price_min": float, "price_max": float, "sort": tuple(SORTS)}
 
+# each store's currency and language as amazon keeps them, in i18n-prefs and
+# a cookie of the store's own name: amazon.nl answered this client in english
+# ("4.6 out of 5 stars"), and in dutch with these set (2026-11-26). names and
+# values as the real browser got them on the other stores (2026-11-25). no
+# delivery address or postcode is set
+LOCALES = {
+    "amazon.com": ("USD", "lc-main", "en_US"), "amazon.de": ("EUR", "lc-acbde", "de_DE"),
+    "amazon.fr": ("EUR", "lc-acbfr", "fr_FR"), "amazon.es": ("EUR", "lc-acbes", "es_ES"),
+    "amazon.it": ("EUR", "lc-acbit", "it_IT"), "amazon.nl": ("EUR", "lc-acbnl", "nl_NL"),
+}
+
+
 def store(region):
     return f"https://www.{STORES.get(region, 'amazon.com')}/"
+
+
+def _host(base):
+    return urlsplit(base).hostname.removeprefix("www.")
+
+
+def locale_cookies(base):
+    """the cookies that set the store at `base` to its own currency and
+    language, in the shape net.Http.import_cookies takes; none for a store
+    not in LOCALES."""
+    host = _host(base)
+    if host not in LOCALES:
+        return []
+    currency, name, locale = LOCALES[host]
+    return [{"name": n, "value": v, "domain": f".{host}", "path": "/"}
+            for n, v in (("i18n-prefs", currency), (name, locale))]
+
+
+def _bucket(base):
+    """the breaker and spacing bucket of the store at `base`: one per store,
+    since each walls this client off on its own (amazon.de with aws waf while
+    amazon.com answered, 2026-11-24); one breaker for all of them rested
+    amazon.com for a block on amazon.de."""
+    return f"{NAME}:{_host(base)}"
+
+
+def breaker_for(region):
+    """engines.run's breaker for a search in `region`: its store's."""
+    return _bucket(store(region))
 
 
 # when the store walls this client off, engines.run finds products through
@@ -67,10 +108,8 @@ def wall(status, headers, html):
     return None
 
 
-def _check_wall(resp):
-    reason = wall(resp.status_code, resp.headers, resp.text)
-    if reason:
-        raise net.Blocked(f"amazon {reason} from {net.brief_url(resp.url)}")
+def _wall_of(resp):
+    return wall(resp.status_code, resp.headers, resp.text)
 
 
 def query_params(query, params):
@@ -117,14 +156,42 @@ async def _known(http, base, lang):
     if not await http.has_cookie(NAME, "session-id", domain=domain):
         # the front page answers http 202 to a fresh session; what counts is
         # the cookies it sets, the search request after it is judged
-        await http.get(NAME, base, lang=lang, check=False)
+        await http.get(NAME, base, lang=lang, check=False, bucket=_bucket(base))
+    # after the front page, which may set the currency of this machine's address
+    if locale_cookies(base):
+        await http.import_cookies(NAME, locale_cookies(base))
+
+
+async def _get(http, base, url, lang, **kw):
+    """`url` of the store at `base` through the engine's own session, or,
+    when the store walls it off (or walled it before), through the cookies
+    the real browser earned there. amazon.de and .fr answered curl with aws
+    waf's challenge and the browser with their pages (2026-11-25); the 503
+    after akamai's toll that amazon.fr gave on 2026-11-24 did not recur."""
+    if await browser_cookies_held(http, NAME, base, "session-id"):
+        refused = "the store walled this client before"
+    else:
+        try:
+            await _known(http, base, lang)
+            resp = await http.get(NAME, url, lang=lang, referer=base, check=False, bucket=_bucket(base), **kw)
+        except net.Blocked as e:
+            # net raises for a clear wall even with check=False (the front
+            # page's aws waf 202, 2026-11-25)
+            refused = str(e)
+        else:
+            refused = _wall_of(resp)
+            if not refused:
+                return resp
+    try:
+        return await browser_session_get(http, NAME, base, url, lang=lang, wall=_wall_of, cookie="session-id",
+                                         referer=base, bucket=_bucket(base), jar=locale_cookies(base), **kw)
+    except net.Blocked as e:
+        raise net.Blocked(f"amazon: {refused}; {e}") from None
 
 
 async def search(http, query, lang, region, n, params=None):
     base = store(region)
-    await _known(http, base, lang)
-    resp = await http.get(NAME, base + "s", lang=lang, referer=base, params=query_params(query, params or {}), check=False)
-    _check_wall(resp)
+    resp = await _get(http, base, base + "s", lang, params=query_params(query, params or {}))
     return settle(resp, lambda html: parse(html, base), query)[:n]
 
 
@@ -162,8 +229,6 @@ async def product(http, url, lang):
     does not know an interstitial instead of the product."""
     base = url.split("/", 3)
     base = f"{base[0]}//{base[2]}/"
-    await _known(http, base, lang)
-    resp = await http.get(NAME, url, lang=lang, referer=base, check=False)
-    _check_wall(resp)
+    resp = await _get(http, base, url, lang)
     net.classify(resp)
     return product_text(resp.text)

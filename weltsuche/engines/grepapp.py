@@ -6,7 +6,7 @@ from urllib.parse import quote
 
 from selectolax.parser import HTMLParser
 
-from .common import api_json
+from .common import answer_shape, api_json, hits_of
 
 NAME = "grepapp"
 HOME = "https://grep.app/"
@@ -32,13 +32,15 @@ def code_lines(snippet):
     return "; ".join(lines)
 
 
+def to_hit(hit):
+    repo, branch, path = hit.get("repo", ""), hit.get("branch", ""), hit.get("path", "")
+    # escaped: a "#" or "?" in a path (src/C#/Foo.cs) cut the link short
+    # at a fragment or a query (review 2026-10-31)
+    return {"title": f"{repo}: {path}", "url": f"{GITHUB}{repo}/blob/{quote(branch)}/{quote(path)}",
+            "snippet": code_lines((hit.get("content") or {}).get("snippet"))}
+
+
 async def search(http, query, lang, region, n):
     data = await api_json(http, NAME, "https://grep.app/api/search", query, params={"q": query, "page": 1})
-    hits = []
-    for hit in ((data.get("hits") or {}).get("hits") or [])[:n]:
-        repo, branch, path = hit.get("repo", ""), hit.get("branch", ""), hit.get("path", "")
-        # escaped: a "#" or "?" in a path (src/C#/Foo.cs) cut the link short
-        # at a fragment or a query (review 2026-10-31)
-        hits.append({"title": f"{repo}: {path}", "url": f"{GITHUB}{repo}/blob/{quote(branch)}/{quote(path)}",
-                     "snippet": code_lines((hit.get("content") or {}).get("snippet"))})
-    return hits
+    with answer_shape():
+        return hits_of(NAME, ((data.get("hits") or {}).get("hits") or [])[:n], to_hit)

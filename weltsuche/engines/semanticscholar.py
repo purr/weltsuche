@@ -3,7 +3,7 @@ anonymous api shares one rate pool among every keyless client, so it often
 answers 429; the breaker then rests it and openalex and crossref carry.
 not in a set by default; ask for it by name."""
 
-from .common import api_json
+from .common import answer_shape, api_json, hits_of
 
 NAME = "semanticscholar"
 HOME = "https://www.semanticscholar.org/"
@@ -22,4 +22,5 @@ def to_hit(p):
 
 async def search(http, query, lang, region, n):
     data = await api_json(http, NAME, API, query, params={"query": query, "limit": n, "fields": _FIELDS})
-    return [to_hit(p) for p in data.get("data") or []]
+    with answer_shape():
+        return hits_of(NAME, data.get("data") or [], to_hit)

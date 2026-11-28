@@ -24,7 +24,7 @@ from types import SimpleNamespace
 from curl_cffi.requests import BrowserType
 from curl_cffi.requests.impersonate import resolve_latest_browser_type
 
-from . import engines, fetch, tor
+from . import engines, fetch, search, tor
 
 PACKAGE = Path(__file__).resolve().parent
 # inside the package so that an installed wheel carries it too
@@ -170,6 +170,15 @@ def config_faults(config):
     bad = [r for r in config.FETCH_RESCUE if r not in fetch.RESCUES]
     if bad:
         faults.append(f"FETCH_RESCUE: {', '.join(map(repr, bad))} not one of {', '.join(fetch.RESCUES)}")
+    bad = [s for s in config.SEARCH_ESCALATION if s not in search.ESCALATION]
+    if bad:
+        faults.append(f"SEARCH_ESCALATION: {', '.join(map(repr, bad))} not one of {', '.join(search.ESCALATION)}")
+    # a step named twice ran twice: the deep set asked again, the same page rendered again (review 2026-11-27)
+    twice = [s for s in dict.fromkeys(config.SEARCH_ESCALATION) if config.SEARCH_ESCALATION.count(s) > 1]
+    if twice:
+        faults.append(f"SEARCH_ESCALATION: {', '.join(map(repr, twice))} named more than once; each step runs once")
+    if not isinstance(config.SEARXNG_MAX_INSTANCES, int) or config.SEARXNG_MAX_INSTANCES < 1:
+        faults.append("SEARXNG_MAX_INSTANCES must be a whole number >= 1")
     if tor.setup_fault(config.TOR):
         faults.append(tor.setup_fault(config.TOR))
     if config.SAFE_SEARCH not in SAFE_SEARCH:

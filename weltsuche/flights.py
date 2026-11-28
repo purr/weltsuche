@@ -25,6 +25,12 @@ departure/arrival time, [20]/[21] their dates, [11] minutes, [14] legroom,
 a round trip lists the outbound flights, each priced for the whole trip;
 google picks the return after one is chosen, so the url is given to open it.
 every failure comes back in `error` with its reason, never as an empty list.
+
+an EU exit ip gets google's consent page first, under every profile
+(2026-11-27). it is answered with "reject all" (maps._past_consent) once
+per profile session, whose cookie file keeps the answer; a consent page
+that cannot be answered or stays ends the search, as no other profile
+would get past it.
 """
 
 import asyncio
@@ -39,7 +45,7 @@ from curl_cffi.requests.exceptions import RequestException
 from pydantic import BaseModel, Field
 
 from . import net
-from .maps import CONSENT_COOKIES, MIN_STEP_S, NET_TRIES, REQUEST_CAP_S, _at, _secs, _wall
+from .maps import MIN_STEP_S, NET_TRIES, REQUEST_CAP_S, ConsentWall, _at, _past_consent, _secs, _wall
 
 log = logging.getLogger("weltsuche.flights")
 
@@ -459,9 +465,17 @@ async def flights(rt, origin, destination, date, return_date=None, adults=1, chi
             except ValueError:
                 pass  # a cache entry of an older shape: searched again
 
-    tried, faults = [], 0
+    tried, faults, consent = [], 0, False
     html = found = airports = None
     end = asyncio.get_running_loop().time() + DEADLINE_S
+
+    async def get(profile, spaced):
+        # no CONSENT_COOKIES: /travel/flights answered their truncated SOCS
+        # with the consent page, and sent with the request it went out ahead
+        # of the SOCS the session got for answering that page (2026-11-27)
+        return await rt.http.get(SESSION, URL, lang=lang, params=params, check=False, impersonate=profile,
+                                 referer="https://www.google.com/travel/flights", spaced=spaced, bucket=SESSION)
+
     for i, profile in enumerate(rt.http.profiles()):
         left = end - asyncio.get_running_loop().time()
         if left < MIN_STEP_S:
@@ -470,9 +484,7 @@ async def flights(rt, origin, destination, date, return_date=None, adults=1, chi
         wait = min(REQUEST_CAP_S, left)
         try:
             async with asyncio.timeout(wait):
-                resp = await rt.http.get(SESSION, URL, lang=lang, params=params, check=False, impersonate=profile,
-                                         cookies=CONSENT_COOKIES, referer="https://www.google.com/travel/flights",
-                                         spaced=i == 0, bucket=SESSION)
+                resp = await _past_consent(rt, SESSION, profile, lambda again: get(profile, i == 0 and not again), lang)
         except net.Resting as e:
             return reply.model_copy(update={"error": f"google flights is {e}; retry after that, or open the url"})
         except (TimeoutError, RequestException) as e:
@@ -483,6 +495,18 @@ async def flights(rt, origin, destination, date, return_date=None, adults=1, chi
                 # a fault says nothing about the fingerprint (as in maps._google)
                 tried.append(f"no further profile tried after {faults} network faults")
                 break
+            continue
+        except ConsentWall as e:
+            # the same consent page stands in front of every profile from this
+            # ip: all six were sent into it before (2026-11-27)
+            tried.append(f"{profile}: {e}")
+            consent = True
+            break
+        except net.Blocked as e:
+            # a toll on the way that net could not pay (it raises that whatever
+            # `check` says) came out as an internal error: a wall for this
+            # profile, as in maps._google
+            tried.append(f"{profile}: a wall on the way: {e}")
             continue
         wall = _wall(resp)
         if wall:
@@ -521,6 +545,9 @@ async def flights(rt, origin, destination, date, return_date=None, adults=1, chi
             await rt.breakers.open(SESSION, VERIFYING_REST_S, VERIFYING_WALL)
             advice = (f"; resting {VERIFYING_REST_S}s (it lifted within minutes when measured), then retry; "
                       f"meanwhile `url` opens the search in a browser")
+        elif consent:
+            advice = ("; google's consent page stands in front of every browser profile from this ip, so no further "
+                      "profile was asked; `url` opens the search in a browser")
         return reply.model_copy(update={"error": f"google flights did not answer with results under any browser profile: {reason}{advice}"})
 
     notes = [f"answered after: {'; '.join(tried)}"] if tried else []

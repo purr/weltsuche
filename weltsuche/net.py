@@ -29,6 +29,7 @@ here too (`request`, every engine and api call):
 
 import asyncio
 import collections
+import contextvars
 import email.utils
 import io
 import ipaddress
@@ -56,6 +57,12 @@ from . import state
 from .text import decode_html
 
 log = logging.getLogger("weltsuche.net")
+
+# set by engines.run for its requests: a check=False GET that meets a clear
+# wall (wall_marker) goes out again under the other browser profiles, as a
+# check=True request's block does. off elsewhere: fetch rotates profiles as
+# a rescue of its own, and http_request decides per call
+ROTATE_ON_WALL = contextvars.ContextVar("weltsuche_rotate_on_wall", default=False)
 
 ACCEPT_LANGUAGE = {
     "en": "en-US,en;q=0.9",
@@ -842,7 +849,12 @@ async def vet_url(url):
     first lookup and answered the second with 127.0.0.1 got the request sent
     there, and only the check of the connected address after it kept the
     answer out (found in audit 2026-10-12)."""
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+    except ValueError as e:
+        # "https://[x" raised ValueError past every caller that catches
+        # UnsafeUrl (tests/test_fuzz.py, 2026-11-25)
+        raise UnsafeUrl(f"{url[:200]}: not a url that can be read ({e})") from None
     check_scheme(url)
     if holds_onion(url):
         # before any lookup: a .onion name sent to the system resolver leaks
@@ -1270,7 +1282,7 @@ class Http:
 
     async def request(self, name, method, url, *, lang, referer=None, params=None, data=None, json_body=None,
                       document=True, cookies=None, check=True, allow_redirects=True, extra_headers=None,
-                      spaced=True, query="", bucket=None, gap=None, impersonate=None, rotate=True,
+                      spaced=True, query="", bucket=None, gap=None, impersonate=None, prefer=None, rotate=True,
                       pay_tolls=True, warm=None, log_query=True):
         """one request; a toll on the way is paid (tolls.py, see
         _request_once). on a block (challenge page, captcha, 403) the
@@ -1281,11 +1293,15 @@ class Http:
 
         `impersonate` forces one profile: rotation and the automatic warm-up
         are off, the caller manages its fingerprints (it can call warm_up).
+        `prefer` is the profile tried first, the others after it on a wall,
+        as for the configured one.
         `rotate=False` turns both off too, and so does a caller's own `gap`:
         an engine spaced that carefully (yandex) is not sent two extra
         requests in a burst. with `check=False` the caller judges the answer
-        itself and nothing rotates, but a clear wall (wall_marker) still gets
-        the warm-up and one more try, whose answer the caller then judges.
+        itself, but a clear wall (wall_marker) still gets the warm-up and one
+        more try, whose answer the caller then judges; inside an engine's run
+        (ROTATE_ON_WALL) a GET still walled then goes out under the other
+        profiles too, and the last answer goes back.
         `warm` forces the warm-up on or off; `pay_tolls=False` takes the
         answer as it comes (a toll's own requests). `log_query=False` keeps
         the url's query out of weltsuche.log (an onion engine's query sent
@@ -1298,7 +1314,11 @@ class Http:
         UnsafeUrl when a hop leads off the public web, before any request
         goes there; curl_cffi's DNSError when a hop's name does not
         resolve."""
-        profiles = [impersonate] if impersonate else (self.profiles() if rotate and check else [self.config.IMPERSONATE])
+        walls = not check and ROTATE_ON_WALL.get() and gap is None and method in ("GET", "HEAD")
+        # an engine's own first profile (google news: firefox) was a pin, so a
+        # wall under it rested the engine with no other profile tried
+        order = [prefer, *(p for p in self.profiles() if p != prefer)] if prefer else self.profiles()
+        profiles = [impersonate] if impersonate else (order if rotate and (check or walls) else order[:1])
         if warm is None:
             warm = rotate and impersonate is None and gap is None and document and allow_redirects
         kw = dict(lang=lang, referer=referer, params=params, data=data, json_body=json_body, document=document,
@@ -1320,16 +1340,24 @@ class Http:
                 if i + 1 < len(profiles):
                     log.info("net: %s blocked as %s, trying %s", name, profile, profiles[i + 1])
                 continue
-            if not check and not warmed:
+            if not check:
                 marker = wall_marker(resp, query)
-                if marker and self._cold(session, url, params):
+                if marker and not warmed and self._cold(session, url, params):
+                    warmed = True
                     retry, reason = await self._retry_warm(session, method, url, f"a wall ({marker})", kw)
                     if retry is not None:
-                        return retry
-                    # the warm-up failed or its retry hit a toll it could not
-                    # pay: the first answer goes back, saying so, for the
-                    # caller's own verdict
-                    _note(resp, reason)
+                        resp, marker = retry, wall_marker(retry, query)
+                    else:
+                        # the warm-up failed or its retry hit a toll it could
+                        # not pay: the first answer goes on, saying so, for
+                        # the caller's own verdict
+                        _note(resp, reason)
+                if marker and i + 1 < len(profiles):
+                    failures.append(f"{profile}: a wall ({marker})")
+                    log.info("net: %s met a wall as %s, trying %s", name, profile, profiles[i + 1])
+                    continue
+                if failures:
+                    _note(resp, f"after a wall under {', '.join(f.split(': ', 1)[0] for f in failures)}")
             return resp
         raise Blocked("; ".join(failures) if len(failures) > 1 else failures[0].split(": ", 1)[1])
 

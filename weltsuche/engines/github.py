@@ -17,7 +17,7 @@ import time
 import weakref
 
 from .. import net
-from .common import NeedsLogin, QueryError, decode_json, since_date
+from .common import NeedsLogin, QueryError, answer_shape, decode_json, hits_of, since_date
 
 log = logging.getLogger("weltsuche.engines.github")
 
@@ -147,17 +147,19 @@ async def api(http, engine, path, params, *, accept="application/vnd.github+json
     return decode_json(resp)
 
 
+def to_hit(repo):
+    facts = [repo.get("description") or "", f"★{repo.get('stargazers_count', 0):,}", repo.get("language") or ""]
+    if repo.get("topics"):
+        facts.append("topics: " + ", ".join(repo["topics"][:8]))
+    if repo.get("pushed_at"):
+        facts.append("pushed " + repo["pushed_at"][:10])
+    return {"title": repo.get("full_name", ""), "url": repo.get("html_url", ""),
+            "snippet": " · ".join(f for f in facts if f)}
+
+
 async def search(http, query, lang, region, n, params=None):
     if (params or {}).get("time"):
         query = f"{query} pushed:>={since_date(params['time']).isoformat()}"
     data = await api(http, NAME, "/search/repositories", {"q": query, "per_page": n})
-    hits = []
-    for repo in data.get("items") or []:
-        facts = [repo.get("description") or "", f"★{repo.get('stargazers_count', 0):,}", repo.get("language") or ""]
-        if repo.get("topics"):
-            facts.append("topics: " + ", ".join(repo["topics"][:8]))
-        if repo.get("pushed_at"):
-            facts.append("pushed " + repo["pushed_at"][:10])
-        hits.append({"title": repo.get("full_name", ""), "url": repo.get("html_url", ""),
-                     "snippet": " · ".join(f for f in facts if f)})
-    return hits
+    with answer_shape():
+        return hits_of(NAME, data.get("items") or [], to_hit)

@@ -1,30 +1,20 @@
-"""offline tests of the tolls (tolls.py), anubis's challenge kinds, and the
-toll payment, warm-up and cookie import in net.Http. no network: the
-sessions, navigate and dns vetting are stand-ins. run: uv run --frozen pytest -q"""
+"""offline tests of the tolls (tolls.py), anubis's challenge kinds and payment
+(anubis.py), and the toll payment, warm-up and cookie import in net.Http. no
+network: the sessions, navigate and dns vetting are stand-ins.
+run: uv run --frozen pytest -q tests/test_tolls.py"""
 
 import asyncio
 import hashlib
 import json
+import threading
 import time
 from types import SimpleNamespace
 from urllib.parse import parse_qsl, urlsplit
 
 import pytest
 
-from weltsuche import anubis, net, settings, tolls
-
-
-def config(**over):
-    defaults = settings._keys(settings.EXAMPLE)
-    return SimpleNamespace(**{**defaults, "JITTER_S": (0, 0), **over})
-
-
-def run(coro):
-    return asyncio.run(coro)
-
-
-# where the stand-in dns puts every host name, and what the answers say they came from
-PUBLIC_IP = "93.184.216.34"
+from tests.helpers import HANDOFF, PUBLIC_IP, config, quick, run
+from weltsuche import anubis, net, tolls
 
 
 @pytest.fixture(autouse=True)
@@ -55,9 +45,6 @@ def instant(monkeypatch):
 
 
 # -- real-looking pages ---------------------------------------------------------------
-# shaped after the pages met 2026-11-24 (aws waf captured from amazon.fr; the
-# bm-verify and button pages as amazon eu served them earlier that day),
-# tokens shortened
 
 AKAMAI = """<!DOCTYPE html>
 <html lang="en"><head>
@@ -74,7 +61,10 @@ AKAMAI = """<!DOCTYPE html>
     window.location.reload();
 </script>
 </body></html>"""
+
+
 AKAMAI_POW = 1764031234 + 492138076
+
 
 AMAZON_BUTTON = """<!doctype html><html lang="de-de" class="a-no-js"><head><meta charset="utf-8">
 <title dir="ltr">Amazon.de</title><link rel="stylesheet" href="https://images-eu.ssl-images-amazon.com/images/G/01/AUIClients/AmazonUI.secure.min._V1_.css"></head>
@@ -92,10 +82,12 @@ AMAZON_BUTTON = """<!doctype html><html lang="de-de" class="a-no-js"><head><meta
 <div class="a-text-center a-spacing-small a-size-mini"><a href="https://www.amazon.de/gp/help/customer/display.html/ref=footer_cou?ie=UTF8&nodeId=505048">Nutzungsbedingungen</a></div>
 </div></body></html>"""
 
+
 AMAZON_CAPTCHA = AMAZON_BUTTON.replace(
     '<input type=hidden name="field-keywords" value="KXMRTJ" />',
     '<img src="https://images-na.ssl-images-amazon.com/captcha/usvmgloq/Captcha_kwrrnqwkph.jpg">'
     '<input autocomplete="off" placeholder="Zeichen eingeben" id="captchacharacters" name="field-keywords" type="text">')
+
 
 AWS_WAF = """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title></title>
@@ -112,9 +104,11 @@ AWS_WAF = """<!DOCTYPE html>
 <noscript><h1>JavaScript is disabled</h1>In order to continue, we need to verify that you're not a robot.</noscript>
 </body></html>"""
 
+
 COOKIE_WALL = """<html><head><title>One moment</title></head><body>
 <script>document.cookie = "wall_ok=1a2b3c; path=/; max-age=3600"; window.location.reload();</script>
 <noscript>Please enable JavaScript and cookies to continue.</noscript></body></html>"""
+
 
 REDIRECT_META = """<!DOCTYPE html><html><head><meta charset="utf-8"><title>Redirecting…</title>
 <link rel="canonical" href="https://docs.example.org/en/stable/">
@@ -122,9 +116,11 @@ REDIRECT_META = """<!DOCTYPE html><html><head><meta charset="utf-8"><title>Redir
 <meta name="robots" content="noindex"></head><body><h1>Redirecting…</h1>
 <a href="https://docs.example.org/en/stable/">Click here if you are not redirected.</a></body></html>"""
 
+
 REDIRECT_JS = """<!DOCTYPE html><html lang="en-US"><meta charset="utf-8"><title>Redirecting&hellip;</title>
 <script>location="https://new.example.org/page"</script><h1>Redirecting&hellip;</h1>
 <a href="https://new.example.org/page">Click here if you are not redirected.</a></html>"""
+
 
 ANUBIS_PAGE = """<!doctype html><html><head><title>Making sure you&#39;re not a bot!</title>
 <script id="anubis_version" type="application/json">"v1.26.2"</script>
@@ -132,6 +128,7 @@ ANUBIS_PAGE = """<!doctype html><html><head><title>Making sure you&#39;re not a 
 "challenge":{"id":"01a21016-fd0c","randomData":"5f1e0c9a"}}</script>
 <script id="anubis_base_prefix" type="application/json">""</script></head>
 <body><main><h1 id="title">Making sure you&#39;re not a bot!</h1></main></body></html>"""
+
 
 ARTICLE = "<p>" + "A long paragraph of an ordinary article, with words a reader came for. " * 40 + "</p>"
 
@@ -435,6 +432,21 @@ def test_pay_redirects_and_aws_waf():
     assert not http.sent  # following a redirect is the caller's load, nothing is sent here
 
 
+# ruishu's challenge as nhc.gov.cn served it with http 412 (2026-11-28), its scripts cut short
+RUISHU = "<html><head><script>$_ts=window['$_ts'];</script><script src='/x.js'></script></head><body></body></html>"
+
+
+def test_ruishus_412_is_named_and_not_paid():
+    url = "https://www.health.example/a.html"
+    assert tolls.detect(412, url, RUISHU) == tolls.RUISHU
+    assert tolls.detect(200, url, RUISHU) is None
+    http = FakeHttp()
+    with pytest.raises(net.Blocked, match=r"^ruishu javascript challenge at https://www\.health\.example: it wants a "
+                                          r"browser that runs its script"):
+        run(tolls.pay(http, "fetch", url, RUISHU, "zh", tolls.RUISHU))
+    assert not http.sent
+
+
 @pytest.mark.parametrize("target", ["http://127.0.0.1:8080/admin", "http://192.168.1.1/", "http://[::1]/", "http://10.0.0.7/x"])
 def test_next_url_off_the_public_web_is_refused(target):
     meta = f'<html><head><meta http-equiv="refresh" content="0; url={target}"></head><body>moved</body></html>'
@@ -709,3 +721,287 @@ def test_import_cookies_into_jar_and_file(tmp_path):
     # another process (a fresh Http on the same folder) sees them
     other = net.Http(config(), None, tmp_path)
     assert run(other.has_cookie("amazon@firefox", "aws-waf-token", "amazon.fr"))
+
+
+# -- the self-submitting form toll -------------------------------------------------------
+
+class FormHttp:
+    def __init__(self, answer):
+        self.answer, self.sent = answer, []
+
+    async def request(self, session, method, url, **kw):
+        await net.vet_url(url)  # as net.Http vets every hop
+        self.sent.append((session, method, url, kw))
+        return self.answer
+
+
+@pytest.fixture
+def instant_tolls(monkeypatch):
+    async def no_sleep(seconds):
+        return None
+
+    async def vet(url):
+        net.check_scheme(url)
+        return url.split("/")[2], 443, [PUBLIC_IP]
+
+    monkeypatch.setattr(tolls, "_sleep", no_sleep)
+    monkeypatch.setattr(net, "vet_url", vet)
+
+
+def test_the_hand_over_form_is_submitted_and_its_redirect_followed(instant_tolls):
+    page = "https://www.airbnb.com/s/Lissabon/homes"
+    assert tolls.detect(200, page, HANDOFF) == tolls.AUTO_FORM
+    landing = "https://de.airbnb.com/s/Lissabon/homes"
+    http = FormHttp(SimpleNamespace(status_code=302, url="", headers={"location": landing}))
+    assert run(tolls.pay(http, "airbnb", page, HANDOFF, "de", tolls.AUTO_FORM)) == landing
+    ((session, method, url, kw),) = http.sent
+    assert (session, method, url) == ("airbnb", "POST", "https://de.airbnb.com/v2/domain_switch/handoff")
+    assert kw["data"] == "version=1&payload=eyJjb29raWVzIjp7fX0.sig"
+    assert kw["extra_headers"]["Content-Type"] == "application/x-www-form-urlencoded"
+
+
+def test_a_form_to_another_site_or_one_with_a_field_to_fill_is_no_toll(instant_tolls):
+    other = HANDOFF.replace("https://de.airbnb.com/", "https://tracker.example/")
+    with pytest.raises(net.Blocked, match="another site"):
+        run(tolls.pay(FormHttp(None), "fetch", "https://www.airbnb.com/s/x", other, "de", tolls.AUTO_FORM))
+    typed = HANDOFF.replace('type="hidden" name="version"', 'type="text" name="version"')
+    assert tolls.detect(200, "https://www.airbnb.com/s/x", typed) is None
+    assert tolls.detect(200, "https://e.org/", "<html><body><form action='/s'><input type='hidden' name='q'></form>"
+                                               "<p>a search form nobody submits by itself</p></body></html>") is None
+
+
+def test_amazons_continue_button_asks_for_the_page_again(instant_tolls):
+    button = ('<html><body><form method="get" action="/errors/validateCaptcha"><input type="hidden" name="amzn" '
+              'value="x"></form></body></html>')
+    http = FormHttp(SimpleNamespace(status_code=200, url="https://www.amazon.de/", text="<html>front</html>", headers={}))
+    assert run(tolls.pay(http, "fetch", "https://www.amazon.de/dp/B0D819VQD6", button, "de", tolls.AMAZON)) is None
+
+
+# -- cookies -----------------------------------------------------------------------------
+
+def test_a_cookie_for_a_public_suffix_is_refused():
+    assert tolls._cookie("gh=planted; domain=github.io; path=/; max-age=60", "https://attacker.github.io/") is None
+    assert tolls._cookie("x=1; domain=co.uk; max-age=60", "https://attacker.co.uk/") is None
+    assert tolls._cookie("x=1; domain=example.com; max-age=60", "https://www.example.com/a")["domain"] == ".example.com"
+
+
+# -- no regex reads a hostile page in quadratic time -------------------------------------
+
+def test_anubis_detect_is_linear_and_still_finds_the_challenge():
+    for hostile in ("<script " * 7000, "<script src=\"" * 4000, "<SCRIPT id=\"x " * 4000):
+        assert quick(anubis.detect, hostile) is False
+    assert anubis.detect('<p>x</p><script id="anubis_challenge" type="application/json">{}</script>')
+    assert anubis.detect('<SCRIPT async SRC="/.within.website/x/cmd/anubis/static/js/main.mjs"></script>')
+    # escaped in an article, and the path outside a src value, are no challenge
+    assert not anubis.detect('&lt;script id="anubis_challenge"&gt;')
+    assert not anubis.detect('<script data-x="/.within.website/x/cmd/anubis/">')
+
+
+def test_auto_form_onload_is_linear_on_hostile_markup():
+    assert quick(tolls.auto_form, "https://e.org/", "<body " * 5000) is None
+    page = ('<html><body onload="document.forms[0].submit()"><form method="post" action="/handoff">'
+            '<input type="hidden" name="a" value="1"></form></body></html>')
+    assert tolls.auto_form("https://e.org/", page) == ("POST", "https://e.org/handoff", [("a", "1")])
+
+
+# -- a toll posts to its own site only ---------------------------------------------------
+
+def test_amazon_and_akamai_tolls_refuse_to_send_to_another_site():
+    button = ('<html><body><form method="post" action="https://evil.example/errors/validateCaptcha">'
+              '<input type=hidden name="amzn" value="x"></form></body></html>')
+    with pytest.raises(net.Blocked, match="sends its form to https://evil.example, another site; not sent"):
+        tolls.amazon_form("https://www.amazon.de/s?k=x", button)
+    assert tolls.amazon_form("https://www.amazon.de/s?k=x", button.replace("https://evil.example", ""))[1] == \
+        "https://www.amazon.de/errors/validateCaptcha"
+    verify = ('<html><body><script>var xhr = new XMLHttpRequest(); xhr.open("POST", "{}/_sec/verify"); '
+              'xhr.send(JSON.stringify({{"bm-verify": "TOKEN", "pow": 3}}));</script></body></html>')
+    with pytest.raises(net.Blocked, match="posts to https://evil.example, another site; not sent"):
+        tolls.akamai_answer("https://www.amazon.fr/s", verify.format("https://evil.example"))
+    assert tolls.akamai_answer("https://www.amazon.fr/s", verify.format("https://www.amazon.fr")) == \
+        ("https://www.amazon.fr/_sec/verify", '{"bm-verify":"TOKEN","pow":3}', "application/json")
+
+
+# -- anubis: stoppable, one payment per origin and session -------------------------------
+
+def test_a_stopped_solve_ends_within_one_block():
+    stop = threading.Event()
+    done = []
+
+    def search():
+        try:
+            anubis.solve("abc", 6, stop)  # about 17 million hashes: minutes
+        except anubis.Stopped:
+            done.append(time.monotonic())
+
+    worker = threading.Thread(target=search, daemon=True)
+    worker.start()
+    time.sleep(0.05)
+    stopped = time.monotonic()
+    stop.set()
+    worker.join(5)
+    assert done and done[0] - stopped < 2
+
+
+CHALLENGE = ('<html><script id="anubis_challenge" type="application/json">{"challenge": {"id": "c1", '
+             '"randomData": "abc"}, "rules": {"algorithm": "fast", "difficulty": 1}}</script></html>')
+
+
+class PayHttp:
+    def __init__(self):
+        self.locks, self.sent = {}, []
+
+    def _lock(self, key):
+        return self.locks.setdefault(key, asyncio.Lock())
+
+    async def request(self, name, method, url, **kw):
+        self.sent.append((name, url))
+        return SimpleNamespace(status_code=302, headers={})
+
+
+def test_one_anubis_payment_per_origin_and_session(monkeypatch):
+    solves = []
+    real = anubis.solve
+
+    def counted(data, difficulty, stop):
+        solves.append(data)
+        time.sleep(0.05)  # long enough for the second request to queue behind the first
+        return real(data, difficulty, stop)
+
+    async def vet(url):
+        return urlsplit(url).hostname, 443, [PUBLIC_IP]
+
+    monkeypatch.setattr(anubis, "solve", counted)
+    monkeypatch.setattr(anubis, "_paid", {})
+    monkeypatch.setattr(net, "vet_url", vet)
+    http = PayHttp()
+
+    async def both(a, b, page):
+        return await asyncio.gather(anubis.pay(http, a, page, CHALLENGE, "en"), anubis.pay(http, b, page, CHALLENGE, "en"))
+
+    assert run(both("startpage", "startpage", "https://www.startpage.example/")) == [True, False]
+    assert len(solves) == 1
+    # every profile has its own cookie jar, so each pays its own toll
+    assert run(both("startpage", "startpage@safari", "https://eu.startpage.example/")) == [True, True]
+    assert len(solves) == 3
+
+
+# -- meta refresh ------------------------------------------------------------------------
+
+def test_a_refresh_to_an_unreadable_url_is_no_toll():
+    page = '<html><head><meta http-equiv="refresh" content="0; url=http://[x"></head><body>moved</body></html>'
+    assert tolls.detect(200, "https://e.org/a", page) is None
+
+
+# -- google's consent page ----------------------------------------------------------------
+
+# google's consent forms as an EU exit ip got them in front of
+# www.google.com/travel/flights (2026-11-28), cut down, with placeholders for
+# the region (gl) and the page's own token (escs)
+CONSENT_FIELDS = ('<input type="hidden" name="gl" value="FR"><input type="hidden" name="m" value="0">'
+                  '<input type="hidden" name="app" value="0"><input type="hidden" name="pc" value="flt">'
+                  '<input type="hidden" name="continue" value="https://www.google.com/travel/flights?hl=en&amp;curr=CAD">'
+                  '<input type="hidden" name="x" value="6">'
+                  '<input type="hidden" name="bl" value="boq_identityfrontenduiserver_20261124.13_p0">'
+                  '<input type="hidden" name="hl" value="en"><input type="hidden" name="src" value="1">'
+                  '<input type="hidden" name="cm" value="2"><input type="hidden" name="escs" value="AdYYexampletoken">')
+REJECT_FORM = ('<form action="https://consent.google.com/save" method="POST" style="display:inline;">'
+               '<button><span>Reject all</span></button>' + CONSENT_FIELDS
+               + '<input type="hidden" name="set_eom" value="true" required></form>')
+ACCEPT_FORM = ('<form action="https://consent.google.com/save" method="POST" style="display:inline;">'
+               '<button><span>Accept all</span></button>' + CONSENT_FIELDS
+               + '<input type="hidden" name="set_sc" value="true" required><input type="hidden" name="set_aps" '
+               'value="true" required><input type="hidden" name="set_eom" value="false" required></form>')
+# the real page is about 650 kb, nearly all of it inline script ahead of its
+# forms: reject, accept, and both again
+CONSENT_PAGE = ('<!doctype html><html lang="en"><head><title>Before you continue</title><script nonce="n">var w = "'
+                + "x" * 100000 + '";</script></head><body><h1>Before you continue to Google</h1>'
+                '<p>We use cookies and data to deliver and maintain Google services.</p>'
+                + REJECT_FORM + ACCEPT_FORM + ACCEPT_FORM + REJECT_FORM + "</body></html>")
+CONSENT_URL = ("https://consent.google.com/m?continue=https://www.google.com/travel/flights?hl%3Den%26curr%3DCAD"
+               "&gl=FR&m=0&pc=flt&cm=2&hl=en&src=1")
+REJECT_ALL = [("gl", "FR"), ("m", "0"), ("app", "0"), ("pc", "flt"),
+              ("continue", "https://www.google.com/travel/flights?hl=en&curr=CAD"), ("x", "6"),
+              ("bl", "boq_identityfrontenduiserver_20261124.13_p0"), ("hl", "en"), ("src", "1"), ("cm", "2"),
+              ("escs", "AdYYexampletoken"), ("set_eom", "true")]
+
+
+def test_googles_consent_page_is_told_by_its_host_at_any_length():
+    # its forms sit past MAX_CHARS: it was read as no toll (2026-11-27)
+    assert tolls.detect(200, CONSENT_URL, CONSENT_PAGE) == tolls.GOOGLE_CONSENT
+    for url in ("https://www.google.com/travel/flights", "https://consent.google.com.example.org/m",
+                "https://consent.example.org/m"):
+        assert tolls.detect(200, url, CONSENT_PAGE) is None
+    # without a "reject all" form it is no page this client answers
+    assert tolls.detect(200, CONSENT_URL, CONSENT_PAGE.replace(REJECT_FORM, "")) is None
+
+
+def test_the_consent_form_sent_is_reject_all():
+    assert tolls.google_consent_form(CONSENT_URL, CONSENT_PAGE) == ("https://consent.google.com/save", REJECT_ALL)
+    # told by set_eom=true, not by its place: "accept all" first changes nothing
+    swapped = CONSENT_PAGE.replace(REJECT_FORM + ACCEPT_FORM, ACCEPT_FORM + REJECT_FORM, 1)
+    assert tolls.google_consent_form(CONSENT_URL, swapped)[1] == REJECT_ALL
+
+
+def test_paying_googles_consent_presses_reject_all_and_follows_the_redirect_back():
+    back = "https://www.google.com/travel/flights?hl=en&curr=CAD"
+    http = FakeHttp([Resp(303, "", headers={"location": back})])
+    assert run(tolls.pay(http, "flights@safari", CONSENT_URL, CONSENT_PAGE, "en", tolls.GOOGLE_CONSENT)) == back
+    ((session, method, url, kw),) = http.sent
+    assert (session, method, url) == ("flights@safari", "POST", "https://consent.google.com/save")
+    assert parse_qsl(kw["data"]) == REJECT_ALL
+    assert kw["extra_headers"] == {"Content-Type": "application/x-www-form-urlencoded", "Origin": "https://consent.google.com"}
+    assert (kw["referer"], kw["allow_redirects"], kw["pay_tolls"]) == (CONSENT_URL, False, False)
+
+
+def test_a_consent_page_that_cannot_be_answered_is_a_named_block():
+    with pytest.raises(net.Blocked, match="consent page at https://consent.google.com without its 'reject all' form"):
+        run(tolls.pay(FakeHttp(), "flights", CONSENT_URL, CONSENT_PAGE.replace(REJECT_FORM, ""), "en",
+                      tolls.GOOGLE_CONSENT))
+    http = FakeHttp()
+    elsewhere = CONSENT_PAGE.replace("https://consent.google.com/save", "https://consent.example.org/save")
+    with pytest.raises(net.Blocked, match="posts to https://consent.example.org, another site; not sent"):
+        run(tolls.pay(http, "flights", CONSENT_URL, elsewhere, "en", tolls.GOOGLE_CONSENT))
+    assert not http.sent
+    http = FakeHttp([Resp(400, "https://consent.google.com/save", "bad request")])
+    with pytest.raises(net.Blocked, match="consent page at https://consent.google.com was answered with http 400"):
+        run(tolls.pay(http, "flights", CONSENT_URL, CONSENT_PAGE, "en", tolls.GOOGLE_CONSENT))
+
+
+# the other form of the page (consent.google.com/c/o, 877 kb, 2026-11-28),
+# cut down: a javascript app without a form, whose <noscript> refresh sends a
+# browser without javascript to /ml
+ML_URL = ("https://consent.google.com/ml?continue=https://www.google.com/travel/flights?hl%3Den%26curr%3DCAD"
+          "&gl=FR&m=0&pc=flt&cm=2&hl=en&src=1")
+CONSENT_JS_URL = "https://consent.google.com/c/o?continue=https://www.google.com/travel/flights?hl%3Den%26curr%3DCAD&hl=en"
+CONSENT_JS = ('<!doctype html><html lang="en" dir="ltr"><head><base href="https://consent.google.com/">'
+              '<noscript><meta http-equiv="refresh" content="0;URL=\'' + ML_URL.replace("&", "&amp;") + '\'"></noscript>'
+              '<title>Before you continue to Google</title><script nonce="n">var w = "' + "x" * 100000
+              + '";</script></head><body><div><button>Reject all</button><button>Accept all</button></div></body></html>')
+
+
+def test_the_javascript_consent_page_is_answered_on_its_no_script_page():
+    assert tolls.google_consent_form(CONSENT_JS_URL, CONSENT_JS) is None
+    assert tolls.google_consent_fallback(CONSENT_JS_URL, CONSENT_JS) == ML_URL
+    assert tolls.detect(200, CONSENT_JS_URL, CONSENT_JS) == tolls.GOOGLE_CONSENT
+    back = "https://www.google.com/travel/flights?hl=en&curr=CAD"
+    http = FakeHttp([Resp(200, ML_URL, CONSENT_PAGE), Resp(303, "", headers={"location": back})])
+    assert run(tolls.pay(http, "flights", CONSENT_JS_URL, CONSENT_JS, "en", tolls.GOOGLE_CONSENT)) == back
+    (_, m1, u1, k1), (_, m2, u2, k2) = http.sent
+    assert (m1, u1, k1["referer"]) == ("GET", ML_URL, CONSENT_JS_URL)
+    assert (m2, u2, k2["referer"], parse_qsl(k2["data"])) == ("POST", "https://consent.google.com/save", ML_URL, REJECT_ALL)
+    # that page failing is said as such, not as a page google changed
+    http = FakeHttp([Resp(503, ML_URL, "")])
+    with pytest.raises(net.Blocked, match="its page for browsers without javascript answered http 503"):
+        run(tolls.pay(http, "flights", CONSENT_JS_URL, CONSENT_JS, "en", tolls.GOOGLE_CONSENT))
+
+
+def test_a_no_script_refresh_off_the_consent_host_is_not_followed():
+    away = CONSENT_JS.replace("https://consent.google.com/ml", "https://www.example.org/ml")
+    assert tolls.google_consent_fallback(CONSENT_JS_URL, away) is None
+    assert tolls.detect(200, CONSENT_JS_URL, away) is None
+
+
+def test_a_refresh_in_a_comment_inside_the_no_script_is_not_followed():
+    # a browser never sees it; a copy of refresh_target's loop followed it (review 2026-11-28)
+    commented = CONSENT_JS.replace("<noscript>", '<noscript><!-- <meta http-equiv="refresh" content="0;url=/old"> -->', 1)
+    assert tolls.google_consent_fallback(CONSENT_JS_URL, commented) == ML_URL

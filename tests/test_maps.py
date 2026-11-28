@@ -7,13 +7,14 @@ carry reviewers' names. run: uv run --frozen pytest -q tests/test_maps.py"""
 import asyncio
 import json
 from types import SimpleNamespace
+from urllib.parse import urlsplit
 
 import pytest
 
-from weltsuche import maps, net
+from tests.helpers import PUBLIC_IP, MemCache, OpenBreakers, QuietBreakers, run
+from weltsuche import maps, net, tolls
 
 # -- payload builders ----------------------------------------------------------------
-
 
 def info(slots, size=260):
     """a google place array with `slots` filled ({index: value})."""
@@ -60,6 +61,7 @@ BISTRO = info({
     178: [["+1 514-555-0187", [["(514) 555-0187", 1]], None, "+15145550187"]],
     203: [WEEK, [WEEK[0], 0, 4, None, ["Closed\xa0· Opens 11 AM", []]], 3],
 })
+
 
 CLOSED_CAFE = info({
     4: [None] * 7 + [4.3, 30438],
@@ -130,7 +132,6 @@ def directions_answer(chosen=0):
 
 
 # -- pure functions --------------------------------------------------------------------
-
 
 def test_list_answer_places_hours_and_anchor():
     data = list_answer("Zahnarzt near Quebec City Hall",
@@ -289,14 +290,9 @@ def test_rendered_cards_and_popular_times():
 
 # -- the public functions, with a fake runtime --------------------------------------------
 
-
-class Resp(SimpleNamespace):
-    pass
-
-
 def resp(status=200, text="", url="https://www.google.com/search", headers=None):
     h = {k.lower(): v for k, v in (headers or {}).items()}
-    return Resp(status_code=status, text=text, url=url, headers=SimpleNamespace(get=lambda k, d=None: h.get(k.lower(), d)))
+    return SimpleNamespace(status_code=status, text=text, url=url, headers=SimpleNamespace(get=lambda k, d=None: h.get(k.lower(), d)))
 
 
 class FakeHttp:
@@ -306,9 +302,18 @@ class FakeHttp:
     def __init__(self, routes):
         self.routes = routes
         self.calls = []
+        self.held = set()  # (session, cookie name, cookie domain) its jar holds
 
     def profiles(self):
         return ["chrome", "safari"]
+
+    def session_name(self, name, impersonate=None):
+        return name if impersonate in (None, "chrome") else f"{name}@{impersonate}"
+
+    async def has_cookie(self, name, cookie_name, domain=None):
+        # matched at a dot as net.Http.has_cookie does, so a wrong domain from maps fails here too (review 2026-11-28)
+        return any(s == name and c == cookie_name and (domain is None or d.lstrip(".") == domain or d.endswith("." + domain))
+                   for s, c, d in self.held)
 
     async def _answer(self, url, kw):
         self.calls.append((url, kw))
@@ -324,31 +329,12 @@ class FakeHttp:
     async def post(self, name, url, **kw):
         return await self._answer(url, kw)
 
-
-class FakeCache:
-    def __init__(self):
-        self.store = {}
-
-    async def get(self, key, ttl):
-        return self.store.get(key)
-
-    async def put(self, key, value):
-        self.store[key] = json.loads(json.dumps(value))
-
-
-class FakeBreakers:
-    def __init__(self):
-        self.opened = []
-
-    async def status(self, bucket):
-        return False, "", 0
-
-    async def open(self, bucket, seconds, reason):
-        self.opened.append((bucket, seconds, reason))
+    async def request(self, name, method, url, **kw):
+        return await self._answer(url, kw)
 
 
 def fake_rt(routes):
-    return SimpleNamespace(http=FakeHttp(routes), cache=FakeCache(), breakers=FakeBreakers(),
+    return SimpleNamespace(http=FakeHttp(routes), cache=MemCache(), breakers=QuietBreakers(),
                            config=SimpleNamespace(BREAKER_RATE_LIMIT_S=600, REGION_BY_LANG={"en": "us", "de": "de", "ja": "jp"},
                                                   MAPS_DEADLINE_S=100))
 
@@ -358,10 +344,6 @@ def no_browser(monkeypatch):
     async def refuse(rt, url, lang, **kw):
         raise maps.MapsError("browser: switched off in the tests")
     monkeypatch.setattr(maps, "_rendered_html", refuse)
-
-
-def run(coro):
-    return asyncio.run(coro)
 
 
 def test_places_text_near_uses_googles_anchor_and_widens():
@@ -377,7 +359,7 @@ def test_places_text_near_uses_googles_anchor_and_widens():
     params = rt.http.calls[0][1]["params"]
     assert params["q"] == "Zahnarzt near Quebec City Hall" and params["gl"] == "de" and params["tbm"] == "map"
     assert r.maps_url == "https://www.google.com/maps/search/?api=1&query=Zahnarzt+near+Quebec+City+Hall"
-    assert len(rt.cache.store) == 1  # answered, so cached
+    assert len(rt.cache.data) == 1  # answered, so cached
     again = run(maps.places(rt, "Zahnarzt", near="Quebec City Hall", lang="de"))
     assert again.cached and len(rt.http.calls) == 2
 
@@ -455,7 +437,7 @@ def test_places_reports_every_failure():
     assert r.places == [] and r.error.startswith("no places found")
     assert "unusual traffic" in r.error and "nominatim: http 503" in r.error and "photon: http 500" in r.error
     assert rt.breakers.opened and rt.breakers.opened[0][0] == maps.GM_SESSION
-    assert rt.cache.store == {}  # failures are not cached
+    assert rt.cache.data == {}  # failures are not cached
 
 
 def test_places_never_raises():
@@ -567,7 +549,7 @@ def test_google_refusal_renews_the_request_off_the_page():
     rt = fake_rt({"/maps/search/": resp(text=page, url="https://www.google.com/maps/search/x"), "www.google.com/search": search})
     r = run(maps.places(rt, "x"))
     assert [p.name for p in r.places] == ["Dr. A"] and any("fresh one off the maps page" in n for n in r.notes)
-    assert calls[1].endswith("!10b1!NEW") and rt.cache.store[maps._TEMPLATE_KEY] == "!10b1!NEW"
+    assert calls[1].endswith("!10b1!NEW") and rt.cache.data[maps._TEMPLATE_KEY] == "!10b1!NEW"
 
 
 def test_network_errors_are_named():
@@ -584,7 +566,6 @@ def test_network_errors_are_named():
 
 
 # -- regressions of the review of 2026-11-25 (each bug was confirmed first) ---------------------
-
 
 SIX = ["chrome", "safari", "firefox", "chrome_android", "safari_ios", "edge"]
 
@@ -670,7 +651,7 @@ def test_every_call_ends_within_its_deadline(monkeypatch):
 def test_a_step_that_ignores_its_bound_meets_the_hard_stop(monkeypatch):
     monkeypatch.setattr(maps, "GRACE_S", 0.5)
 
-    class SlowCache(FakeCache):
+    class SlowCache(MemCache):
         async def get(self, key, ttl):
             await asyncio.sleep(60)
     rt = fake_rt({})
@@ -787,7 +768,7 @@ def test_route_cache_keys_do_not_collide():
     assert not second.cached and [v.query for v in second.via] == ["B"]
 
 
-class TimedCache(FakeCache):
+class TimedCache(MemCache):
     """a cache that honours the ttl a get asks for, on a clock the test moves."""
 
     def __init__(self):
@@ -795,7 +776,7 @@ class TimedCache(FakeCache):
         self.now, self.stamps = 0.0, {}
 
     async def get(self, key, ttl):
-        return self.store.get(key) if key in self.store and self.now - self.stamps[key] <= ttl else None
+        return self.data.get(key) if key in self.data and self.now - self.stamps[key] <= ttl else None
 
     async def put(self, key, value):
         await super().put(key, value)
@@ -811,7 +792,7 @@ def test_an_answer_after_a_failure_is_kept_briefly():
                   "nominatim": resp(text=json.dumps(nominatim)), "interpreter": resp(text=json.dumps(elements))})
     rt.cache = TimedCache()
     assert run(maps.places(rt, "cafe", near="Place d'Armes, Montreal")).source == "openstreetmap (overpass)"
-    [entry] = [v for k, v in rt.cache.store.items() if "|places|" in k]
+    [entry] = [v for k, v in rt.cache.data.items() if "|places|" in k]
     assert entry["ttl"] == maps.CACHE_DEGRADED_S
     rt.cache.now = 300
     assert run(maps.places(rt, "cafe", near="Place d'Armes, Montreal")).cached
@@ -834,14 +815,14 @@ def test_a_matrix_with_a_point_not_located_is_kept_briefly():
     rt = fake_rt({"nominatim": nominatim, "photon": resp(status=500, text="x"), "/table/v1/driving/": resp(text=json.dumps(table))})
     m = run(maps.distance_matrix(rt, ["A", "B"], ["C"]))
     assert m.rows[1].cells[0].note == "not located" and m.rows[0].cells[0].distance_km == 4.0
-    [entry] = [v for k, v in rt.cache.store.items() if "|matrix|" in k]
+    [entry] = [v for k, v in rt.cache.data.items() if "|matrix|" in k]
     assert entry["ttl"] == maps.CACHE_DEGRADED_S
     # photon's match, taken while nominatim was down, is kept a day, not the month
     photon = {"features": [{"geometry": {"coordinates": [-73.56, 45.5]}, "properties": {"name": "B"}}]}
     rt = fake_rt({"nominatim": resp(status=503, text="busy"), "photon": resp(text=json.dumps(photon))})
     rt.cache = TimedCache()
     assert run(maps.geocode(rt, "B", "en", [])).source == "photon"
-    [entry] = [v for k, v in rt.cache.store.items() if "|geo|" in k]
+    [entry] = [v for k, v in rt.cache.data.items() if "|geo|" in k]
     assert entry["ttl"] == 86400
     rt.cache.now = 2 * 86400
     rt.http.routes["photon"] = resp(status=500, text="x")
@@ -1015,4 +996,130 @@ def test_place_details_renews_a_stale_template_too():
     rt = fake_rt({"/maps/search/": resp(text=page, url="https://www.google.com/maps/search/x"), "www.google.com/search": search})
     d = run(maps.place_details(rt, "Bistro Exemple"))
     assert d.name == "Bistro Exemple" and any("fresh one off the maps page" in n for n in d.notes)
-    assert rt.cache.store[maps._TEMPLATE_KEY] == "!10b1!NEW"
+    assert rt.cache.data[maps._TEMPLATE_KEY] == "!10b1!NEW"
+
+
+# -- maps --------------------------------------------------------------------------------
+
+def test_a_small_search_answer_without_either_place_list_is_drift():
+    with pytest.raises(maps.MapsError, match="neither place list"):
+        maps.parse_search([None, "x"], 500)
+    # google found nothing: its reading of the query is still there
+    assert maps.parse_search([["q", [], None, 1]], 500) == []
+
+
+@pytest.mark.parametrize("query, what", [
+    ("Kaffee in der Nähe", "Kaffee"), ("cafe near me now", "cafe"), ("pizza in my area", "pizza"),
+    ("cafe nearby", "cafe"),
+])
+def test_near_me_phrases(query, what):
+    assert maps.split_near(query) == (what, "") and maps.near_me(query)
+
+
+def test_near_a_place_is_still_a_place():
+    assert maps.split_near("restaurant near Times Square now") == ("restaurant", "Times Square now")
+    assert not maps.near_me("restaurant near Times Square now")
+
+
+def test_car_park_is_parking():
+    assert maps.category_of("car park")[1] == "parking"
+
+
+def test_matrix_cells_name_the_table_error(monkeypatch):
+    async def located(rt, texts, lang, notes, what):
+        return [maps.Spot(t, t, 45.5, -73.56, "test") for t in texts]
+
+    async def down(rt, service, url, params, lang, **kw):
+        raise maps.MapsError(f"{service}: http 503")
+
+    monkeypatch.setattr(maps, "_locate_all", located)
+    monkeypatch.setattr(maps, "_open_get", down)
+    reply = asyncio.run(maps._matrix(SimpleNamespace(), ["a"], ["b"], "driving", "en", True))
+    assert reply.error == "no table: osrm: http 503; fossgis: http 503"
+    assert reply.rows[0].cells[0].note == "no table: osrm: http 503; fossgis: http 503"
+
+
+# -- maps --------------------------------------------------------------------------------
+
+def test_googles_unusual_traffic_block_ends_the_tries():
+    class Http:
+        def __init__(self):
+            self.profiles_asked = []
+
+        def profiles(self):
+            return ["chrome", "safari", "firefox", "chrome_android", "safari_ios", "edge"]
+
+        def session_name(self, name, impersonate=None):
+            return name
+
+        async def has_cookie(self, name, cookie_name, domain=None):
+            return False
+
+        async def get(self, name, url, **kw):
+            self.profiles_asked.append(kw["impersonate"])
+            return SimpleNamespace(url="https://www.google.com/sorry/index", status_code=429, text="unusual traffic",
+                                   headers={})
+
+    breakers = OpenBreakers()
+    rt = SimpleNamespace(http=Http(), breakers=breakers, config=SimpleNamespace(BREAKER_RATE_LIMIT_S=600))
+    with pytest.raises(maps.MapsError, match="unusual traffic"):
+        run(maps._google(rt, "/search", {"q": "cafe"}, "en", "places"))
+    assert rt.http.profiles_asked == ["chrome"] and breakers.opened == [maps.GM_SESSION]
+
+
+# -- google's consent page ---------------------------------------------------------------
+
+CONSENT_URL = "https://consent.google.com/m?continue=https://www.google.com/search?tbm%3Dmap&gl=FR&m=0&hl=en"
+CONSENT_PAGE = ('<html><head><title>Before you continue</title></head><body>'
+                '<form action="https://consent.google.com/save" method="POST"><button>Reject all</button>'
+                '<input type="hidden" name="gl" value="FR"><input type="hidden" name="continue" '
+                'value="https://www.google.com/search?tbm=map"><input type="hidden" name="set_eom" value="true">'
+                '</form></body></html>')
+
+
+def consent_rt(monkeypatch, stays=False):
+    """google's consent page in front of /search until the session's jar
+    holds the SOCS its answer sets (always, with `stays`); no waits, no dns."""
+    async def no_sleep(seconds):
+        return None
+
+    async def vet(url):
+        return urlsplit(url).hostname, 443, [PUBLIC_IP]
+
+    monkeypatch.setattr(tolls, "_sleep", no_sleep)
+    monkeypatch.setattr(net, "vet_url", vet)
+    found = guarded(single_answer(CLOSED_CAFE))
+
+    def search(url, kw):
+        if ("maps", "SOCS", ".google.com") in rt.http.held and not stays:
+            return resp(text=found)
+        return resp(url=CONSENT_URL, text=CONSENT_PAGE)
+
+    def save(url, kw):
+        # google's answer sets its SOCS for .google.com (seen 2026-11-27)
+        rt.http.held.add(("maps", "SOCS", ".google.com"))
+        return resp(303, headers={"Location": "https://www.google.com/search?tbm=map"})
+
+    rt = fake_rt({"consent.google.com/save": save, "www.google.com/search": search})
+    return rt, found
+
+
+def test_googles_consent_page_is_answered_and_asked_again_without_the_stand_in_cookies(monkeypatch):
+    # sent with the request, their truncated SOCS went out ahead of the SOCS
+    # the answer set, and google showed its consent page again (2026-11-27)
+    rt, found = consent_rt(monkeypatch)
+    assert run(maps._google(rt, "/search", {"q": "cafe"}, "en", "google maps search")) == (found, [])
+    assert [(url, kw.get("cookies"), kw.get("data")) for url, kw in rt.http.calls] == [
+        ("https://www.google.com/search", {"SOCS": "CAESHAgBEhIaAB", "CONSENT": "PENDING+987"}, None),
+        ("https://consent.google.com/save", None, "gl=FR&continue=https%3A%2F%2Fwww.google.com%2Fsearch%3Ftbm%3Dmap&set_eom=true"),
+        ("https://www.google.com/search", None, None)]
+
+
+def test_a_consent_page_that_stays_ends_the_maps_tries(monkeypatch):
+    # the same page for every profile from this ip: the next one is not asked
+    rt, _ = consent_rt(monkeypatch, stays=True)
+    with pytest.raises(maps.MapsError) as e:
+        run(maps._google(rt, "/search", {"q": "cafe"}, "en", "google maps search"))
+    assert str(e.value) == ("google maps search: google maps did not answer (1 try): chrome: consent wall "
+                            "(consent.google.com) again right after answering it with 'reject all'")
+    assert [kw.get("impersonate") for url, kw in rt.http.calls] == ["chrome", None, "chrome"]

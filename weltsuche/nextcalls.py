@@ -1,0 +1,188 @@
+"""the `next` field of a failed or empty reply: a few concrete calls worth
+making next, derived from what the reply says was tried and asked.
+
+a route a reply already tried is not suggested again, and an address that
+carries a secret (a share key, a login) or an onion address is never
+suggested to a third party: no archive, no reader, no search engine gets
+it; the browser route reads it from this machine, as a direct load does.
+at most MAX calls, in a fixed order for the same reply, so the same failure
+always suggests the same thing.
+"""
+
+import json
+import posixpath
+import re
+from urllib.parse import urlsplit
+
+from .models import NextCall
+
+MAX = 4
+
+# fetch's route names by the label its `tried` lines start with (fetch._rescue_routes)
+_ROUTE_LABELS = {"wayback": "wayback", "archive.today": "archive_today", "jina reader": "jina", "browser": "browser"}
+# fetch's routes in the order they are worth suggesting: the browser runs
+# the page's javascript, the archives hold what the site no longer serves
+_PAGE_ROUTES = ("browser", "wayback", "archive_today", "jina")
+_GONE_ROUTES = ("wayback", "archive_today")
+# replies whose fix is in the arguments, not in another call
+_NOT_SENT = ("not sent", "not searched", "refused", "empty query", "rejected")
+
+
+def calls(*entries):
+    """NextCalls of (tool, args) entries, None ones left out, each call once,
+    at most MAX."""
+    out, seen = [], set()
+    for entry in entries:
+        if not entry:
+            continue
+        tool, args = entry
+        key = json.dumps([tool, args], sort_keys=True, ensure_ascii=False)
+        if key not in seen:
+            seen.add(key)
+            out.append(NextCall(tool=tool, args=args))
+        if len(out) >= MAX:
+            break
+    return out
+
+
+def merged(*lists):
+    """the calls of several replies' `next`, taken in turn from each list."""
+    rows = [list(x) for x in lists if x]
+    flat = [row[i] for i in range(max(map(len, rows), default=0)) for row in rows if i < len(row)]
+    return calls(*((c.tool, c.args) for c in flat))
+
+
+def _tried_routes(tried):
+    """the fetch routes a page's `tried` lines name as tried to the end; a
+    route stopped at the deadline or not begun counts as not tried."""
+    out = set()
+    for line in tried or ():
+        label, _, why = line.partition(":")
+        if "stopped at the fetch's deadline" in why or label.startswith("not tried"):
+            continue
+        if label.startswith("direct"):
+            out.add("direct")
+        elif label in _ROUTE_LABELS:
+            out.add(_ROUTE_LABELS[label])
+    return out
+
+
+def page_words(url, title=""):
+    """a search for the page: its title, else its host and the words of its
+    path (no query: that is where tokens sit)."""
+    if title.strip():
+        return " ".join(title.split())[:200]
+    parts = urlsplit(url)
+    path = posixpath.splitext(parts.path)[0]
+    words = [w for w in re.split(r"[/_.\-+%]+", path) if len(w) >= 3 and not w.isdigit()]
+    return " ".join([(parts.hostname or "").removeprefix("www."), *words[-6:]]).strip()
+
+
+def for_page(page, *, rescue=True, route="auto", private=False, jina=True):
+    """the next calls for a page that failed or came back without text.
+    `rescue` and `route` as the fetch was called; `private`: the url holds a
+    secret or an onion address (no third party); `jina`: the reader is in
+    FETCH_RESCUE."""
+    if (page.text or "").strip() and not page.error:
+        return []
+    url = page.url
+    error = page.error or ""
+    if error.startswith(_NOT_SENT) or not url.startswith(("http://", "https://")):
+        return []
+    tried = _tried_routes(page.tried) | ({route} if route and route != "auto" else set())
+    gone = page.status in (404, 410) or error.startswith("gone")
+    entries = [("fetch", {"url": url}) if not rescue else None]
+    for name in _GONE_ROUTES if gone else _PAGE_ROUTES:
+        if name in tried or (private and name != "browser") or (name == "jina" and not jina):
+            continue
+        entries.append(("fetch", {"url": url, "route": name}))
+    if not private:
+        # a wall served with http 200 keeps the wall's own title ("Just a
+        # moment..."), which was searched for in place of the page (review 2026-11-27)
+        words = page_words(url, "" if page.error else page.title)
+        if words:
+            entries.append(("search", {"query": words}))
+    return calls(*entries)
+
+
+def for_search(reply, *, searched=True, deep_asked=False, sites=(), exclude_sites=(), filetype=None, time=None,
+               unknown_only=False):
+    """the next calls for a search that found nothing. `searched`: some
+    engine was asked; `deep_asked`: the deep set's engines were among them;
+    the filters as the search was called; `unknown_only`: nothing was
+    searched because every engine name was unknown."""
+    if reply.results or not reply.query.strip():
+        return []
+    # every engine refused the query itself (the csam filter of the onion
+    # engines): its fix is in the arguments, and the clear web was offered it (review 2026-11-27)
+    if reply.engines and all(s.note.startswith(_NOT_SENT) for s in reply.engines):
+        return []
+    base = {"query": reply.query, "lang": reply.lang}
+    if not searched:
+        return calls(("search", base)) if unknown_only else []
+    filtered = bool(sites or exclude_sites or filetype or time)
+    return calls(
+        ("site_search", {"site": sites[0], "query": reply.query}) if len(sites) == 1 else None,
+        ("find_files", {"query": reply.query, "filetypes": [filetype]}) if filetype else None,
+        ("search", base) if filtered else None,
+        ("search", {**base, "engines": ["deep"]}) if not deep_asked else None,
+        ("search", {"query": reply.query, "lang": "en"}) if reply.lang != "en" else None,
+        ("suggest", base),
+    )
+
+
+def for_research(reply):
+    """the next calls of a research call that read nothing: those of its
+    searches and pages, in turn."""
+    if any(not p.error and p.text for p in reply.pages):
+        return []
+    return merged(*(s.next for s in reply.searches), *(p.next for p in reply.pages))
+
+
+def for_http(reply, *, method="GET", warmup=False, private=False):
+    """the next calls for an http_request that failed or met an error
+    status. only a GET or HEAD is suggested to fetch: another method would
+    be sent again with a body."""
+    if not reply.error and (reply.status or 0) < 400:
+        return []
+    error = reply.error or ""
+    url = reply.url
+    if error.startswith(_NOT_SENT) or not url.startswith(("http://", "https://")):
+        return []
+    readable = method.upper() in ("GET", "HEAD")
+    walled = error.startswith("blocked") or reply.status in (401, 403, 451)
+    gone = reply.status in (404, 410)
+    return calls(
+        ("http_request", {"url": url, "warmup": True}) if walled and readable and not warmup else None,
+        ("fetch", {"url": url}) if readable and not private else None,
+        ("fetch", {"url": url, "route": "wayback"}) if readable and gone and not private else None,
+        ("fetch", {"url": url, "route": "browser"}) if readable and (walled or private) else None,
+    )
+
+
+def for_site_search(reply, host):
+    """the next calls for a site_search that found nothing. `host`: the
+    site's host name, for site: on the web engines."""
+    if reply.results or (reply.error or "").startswith(_NOT_SENT):
+        return []
+    web = reply.how.startswith("site: fallback") or "web engines" in (reply.error or "")
+    return calls(
+        ("site_search", {"site": reply.site, "query": reply.query, "method": "web"}) if not web else None,
+        ("search", {"query": reply.query, "sites": [host], "engines": ["deep"]}) if host else None,
+        ("fetch", {"url": reply.search_url, "route": "browser"}) if reply.search_url else None,
+        ("crawl", {"url": reply.site, "prefer": reply.query}),
+    )
+
+
+def for_files(reply):
+    """the next calls for a find_files call that found no file."""
+    if reply.files or (reply.error or "").startswith(_NOT_SENT):
+        return []
+    langs = [lang.split("-", 1)[0] for lang in reply.langs]
+    others = [lang for lang in ("en", "ru", "zh") if lang not in langs][:2]
+    types = reply.filetypes or ["pdf"]
+    return calls(
+        ("find_files", {"query": reply.query, "filetypes": types, "langs": [*reply.langs, *others][:3]}) if others else None,
+        ("dork_search", {"preset": "files", "query": reply.query, "types": types}),
+        ("search", {"query": reply.query, "filetype": types[0], "engines": ["deep"]}),
+    )

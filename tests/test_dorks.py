@@ -10,12 +10,13 @@ import asyncio
 import random
 import re
 import time
-from datetime import date
+from datetime import date, timedelta
 from types import SimpleNamespace
 
 import pytest
 
-from weltsuche import dorks, settings
+from tests.helpers import config
+from weltsuche import dorks
 from weltsuche.dorks import AROUND, CLOSE, NOT, OP, OPEN, OR, PHRASE, RANGE, WORD
 from weltsuche.models import EngineStatus, Hit, SearchReply
 
@@ -330,6 +331,8 @@ def test_describe_never_raises():
 
 LANGS = ["en", "de", "fr", "es", "it", "pt", "nl", "pl", "cs", "sv", "ru", "uk", "zh", "zh-TW", "ja", "ko", "tr",
          "ar", "he", "fi", None]
+
+
 # what no preset may contain on its own: credentials, secrets, configuration,
 # backups, logs, login and admin pages, vulnerabilities
 FORBIDDEN = re.compile(r"(?i)pass(?:word|wd)|credential|secret|token|api[_ -]?key|private key|id_rsa|\.env\b|"
@@ -406,8 +409,6 @@ def test_preset_errors_and_plan():
     assert dorks.plan("forums", "x", lang="zh-TW").queries[2] == "x (site:ptt.cc OR site:mobile01.com OR site:dcard.tw)"
     assert dorks.plan("files", None).error
 
-
-# == regressions of the second pass, 2026-11-24 ===========================================
 
 def rw(q, engine):
     return dorks.rewrite(q, engine, today=TODAY)
@@ -656,6 +657,8 @@ def test_presets_leave_no_type_out_and_speak_the_language():
 
 _FUZZ_WORDS = ["rust", "смартфон", "深度学习", "파이썬", "Waschmaschine", "أخبار", "取扱説明書", "C++", "-5", "+49",
                "2016..2017", "*", "f(x)"]
+
+
 _FUZZ_OPS = ["site:docs.rs", "site:reddit.com/r/x", "-site:pinterest.com", "filetype:pdf", "ext:pdf", "mime:pdf",
              "filetype:doc", "intitle:changelog", 'intitle:"release notes"', "inurl:forum", "intext:x", "inbody:y",
              "after:2025-06-01", "before:2017-01-01", "date:>20250101", "year>2020", "tld:edu", "domain:by",
@@ -731,7 +734,7 @@ class _Breakers:
 
 
 def _fake_rt(resting=()):
-    return SimpleNamespace(config=SimpleNamespace(**settings._keys(settings.EXAMPLE)), breakers=_Breakers(resting))
+    return SimpleNamespace(config=config(), breakers=_Breakers(resting))
 
 
 def _fake_search(answers, calls, delay=0.0):
@@ -813,10 +816,13 @@ def test_dork_search_never_raises(monkeypatch):
     assert not reply.error and all("weltsuche bug" in r.note for r in reply.runs)
     reply = asyncio.run(dorks.dork_search(SimpleNamespace(), "files", "x"))      # no config at all
     assert reply.error.startswith("internal error")
-    # an after: becomes the freshness filter of the engine that needs it
+    # an after: becomes the freshness filter of the engine that needs it.
+    # three days back from the day the test runs: after:2026-11-20 read as
+    # time=month from 2026-11-28 on, and the test failed by the calendar
     calls = []
     monkeypatch.setattr("weltsuche.search.search", _fake_search({}, calls))
-    asyncio.run(dorks.dork_search(_fake_rt(), "news", "election after:2026-11-20", engines=["duckduckgo"]))
+    after = (date.today() - timedelta(days=3)).isoformat()
+    asyncio.run(dorks.dork_search(_fake_rt(), "news", f"election after:{after}", engines=["duckduckgo"]))
     assert calls and all(t == "week" for _e, _q, t in calls if "after:" not in _q)
 
 
@@ -825,3 +831,25 @@ def test_duckduckgo_keeps_its_brackets_until_remeasured():
     # recheck of 2026-11-24 drew its anomaly page, so the dialect is unchanged
     q = "asyncio taskgroup (site:docs.python.org OR site:stackoverflow.com) -site:reddit.com"
     assert tr(q, "duckduckgo")[0] == q
+
+
+# -- dork_search -------------------------------------------------------------------------
+
+def test_dork_search_filters_hits_by_search_s_rule(monkeypatch):
+    urls = ["https://arxiv.org/pdf/2310.06825", "https://example.com/a.html"]
+
+    async def search(rt, query, lang=None, region=None, engines_arg=None, **kw):
+        return SearchReply(query=query, lang="en", region="", summary="",
+                           results=[Hit(title="t", url=u, engines=["bing"]) for u in urls],
+                           engines=[EngineStatus(engine="bing", ok=True, count=len(urls))])
+
+    monkeypatch.setattr("weltsuche.search.search", search)
+    rt = SimpleNamespace(config=config(), breakers=SimpleNamespace(status=lambda name: _not_resting()))
+    # naver takes no filetype:, so its hits are filtered by the type
+    reply = asyncio.run(dorks.dork_search(rt, "papers", "mistral 7b", engines=["naver"], limit=1))
+    assert not reply.error and dorks.rewrite(reply.runs[0].query, "naver").filetype == "pdf"
+    assert [h.url for h in reply.results] == ["https://arxiv.org/pdf/2310.06825"]
+
+
+async def _not_resting():
+    return False, "", 0

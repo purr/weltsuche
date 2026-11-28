@@ -1,8 +1,8 @@
 """places and routes: google maps first, openstreetmap as the fallback.
 
 google maps answers a plain client without a key or a browser (measured
-2026-11-24 with the chrome fingerprint and the consent cookies flights.py
-sends). three json endpoints, each behind google's `)]}'` guard:
+2026-11-24 with the chrome fingerprint and CONSENT_COOKIES). three json
+endpoints, each behind google's `)]}'` guard:
 
     /search?tbm=map&q=..&pb=..      the result list. the maps page
                                     /maps/search/<q> preloads exactly this
@@ -90,15 +90,17 @@ from curl_cffi.requests.exceptions import RequestException
 from pydantic import BaseModel, Field
 from selectolax.parser import HTMLParser
 
-from . import browser, jsonshape, net
+from . import browser, jsonshape, net, tolls
 
 log = logging.getLogger("weltsuche.maps")
 
 GOOGLE = "https://www.google.com"
 MAPS_HOME = "https://www.google.com/maps/"
-# google's consent wall is skipped by the cookies a browser holds once its
-# owner chose "reject all"; flights.py sends these too (engines/google.py
-# has its own copy)
+# a truncated SOCS and the legacy CONSENT cookie. from an EU exit ip they got
+# /search (engines/google.py sends them too), /search?tbm=map and
+# /maps/preview/directions past google's consent page (2026-11-27/28), but
+# not /travel/flights: it answered them with a 302 to consent.google.com
+# (2026-11-27), and that page is answered instead (tolls.GOOGLE_CONSENT)
 CONSENT_COOKIES = {"SOCS": "CAESHAgBEhIaAB", "CONSENT": "PENDING+987"}
 GM_SESSION = "maps"
 GUARD = ")]}'"
@@ -392,6 +394,12 @@ class MapsError(Exception):
 
 class OutOfTime(MapsError):
     """too little is left of the call's deadline to begin this step."""
+
+
+class ConsentWall(Exception):
+    """google's consent page could not be answered, or was back right after
+    its answer. it is the same page for every browser profile from this ip,
+    so no other profile is asked."""
 
 
 class Spot:
@@ -739,6 +747,41 @@ def _wall(resp):
     return ""
 
 
+async def _past_consent(rt, name, profile, load, lang):
+    """`await load(again)`, past google's consent page, which an EU exit ip
+    gets in front of google's pages for every browser profile: the page is
+    answered with "reject all" (tolls.GOOGLE_CONSENT) through the session of
+    `name` under `profile`, whose cookie file keeps the SOCS cookie the
+    answer sets, and loaded again (`again` True). net.Http does not pay it on
+    the way: it reads pages for tolls up to TOLL_MAX_BYTES, and this one is
+    650 to 880 kb. ConsentWall when it cannot be answered or comes back
+    (flights.py goes through here too)."""
+    resp = await load(False)
+    if not _wall(resp).startswith("consent"):
+        return resp
+    try:
+        await tolls.pay(rt.http, rt.http.session_name(name, profile), str(resp.url), resp.text, lang,
+                        tolls.GOOGLE_CONSENT, bucket=name)
+    except (net.Blocked, net.UnsafeUrl) as e:
+        raise ConsentWall(f"{_wall(resp)}, not answered: {e}") from None
+    resp = await load(True)
+    if _wall(resp).startswith("consent"):
+        raise ConsentWall(f"{_wall(resp)} again right after answering it with 'reject all'")
+    return resp
+
+
+async def _google_get(rt, profile, path, params, lang, document, spaced):
+    # sent with a request, the truncated SOCS went out as a host-only
+    # www.google.com cookie ahead of the session's own .google.com one, and
+    # google read it: the consent page came back after its answer (seen on
+    # /travel/flights 2026-11-27). so CONSENT_COOKIES go only while the
+    # session holds no SOCS of its own
+    own = await rt.http.has_cookie(rt.http.session_name(GM_SESSION, profile), "SOCS", "google.com")
+    return await rt.http.get(GM_SESSION, GOOGLE + path, lang=lang, params=params, check=False, document=document,
+                             impersonate=profile, cookies=None if own else CONSENT_COOKIES, referer=MAPS_HOME,
+                             spaced=spaced, bucket=GM_SESSION)
+
+
 def _not_json(text):
     low = (text or "")[:20000].lower()
     if "unusual traffic" in low or "/sorry/" in low:
@@ -757,11 +800,12 @@ class Refused(MapsError):
 
 async def _google(rt, path, params, lang, what, document=False):
     """(response text, tried) of one google request, tried under each browser
-    profile until one is not refused. a wall (the consent page, a 403, a
-    toll on the way that could not be paid) moves on to the next profile;
-    'unusual traffic' (a 429, /sorry/) ends the tries: it is the ip's block,
-    which every profile meets and more requests only lengthen (six profiles
-    went out in a burst into it, review 2026-11-24). a network error, a
+    profile until one is not refused. google's consent page is answered and
+    the request sent again (_past_consent). a wall (a 403, a toll on the way
+    that could not be paid) moves on to the next profile; 'unusual traffic'
+    (a 429, /sorry/) and a consent page that stays end the tries: each is
+    the ip's, which every profile meets and more requests only lengthen (six
+    profiles went out in a burst into it, review 2026-11-24). a network error, a
     timeout or a 5xx says nothing about the fingerprint and gets one more
     profile, not five (six tries of curl's 25 s each were 150 s, review
     2026-11-25). every try takes what is left of the call's deadline.
@@ -780,11 +824,13 @@ async def _google(rt, path, params, lang, what, document=False):
         tries += 1
         try:
             async with asyncio.timeout(wait):
-                resp = await rt.http.get(GM_SESSION, GOOGLE + path, lang=lang, params=params, check=False,
-                                         document=document, impersonate=profile, cookies=CONSENT_COOKIES,
-                                         referer=MAPS_HOME, spaced=i == 0, bucket=GM_SESSION)
+                resp = await _past_consent(rt, GM_SESSION, profile, lambda again: _google_get(
+                    rt, profile, path, params, lang, document, i == 0 and not again), lang)
         except net.Resting as e:
             raise MapsError(f"{what}: google maps is {e}") from None
+        except ConsentWall as e:
+            tried.append(f"{profile}: {e}")
+            break
         except TimeoutError:
             tried.append(f"{profile}: no answer within {_secs(wait)}")
         except RequestException as e:
@@ -1550,7 +1596,9 @@ async def _open_get(rt, service, url, params, lang, gap=GAP_OPEN_S, method="GET"
     if resp.status_code >= 400:
         raise MapsError(f"{service}: http {resp.status_code} from {urlsplit(str(resp.url)).hostname}")
     try:
-        return await asyncio.to_thread(json.loads, resp.text or "")
+        # jsonshape.loads: json.loads kept a lone surrogate (half an emoji in a
+        # place name), which failed the reply's serialization (tests/test_fuzz.py, 2026-11-25)
+        return await asyncio.to_thread(jsonshape.loads, resp.text or "")
     except (ValueError, RecursionError):
         raise MapsError(f"{service}: the answer is not json ({(resp.text or '')[:80]!r})") from None
 
@@ -2334,7 +2382,9 @@ def parse_maps_url(url):
     pluses before: review 2026-11-25)."""
     raw = _text(url)
     text = unquote(raw)
-    args = parse_qs(urlsplit(raw).query)
+    # the query cut out by hand: urlsplit refuses a host like "www.google.com["
+    # and raised out of places (tests/test_fuzz.py, 2026-11-25)
+    args = parse_qs(raw.partition("#")[0].partition("?")[2])
 
     def arg(*names):
         for k in names:

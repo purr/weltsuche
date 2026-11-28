@@ -6,7 +6,7 @@ replies are sent without fields that still hold their default (an empty
 author, no notes), which keeps them short; required fields are always sent.
 """
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -69,8 +69,8 @@ class Query(_Request):
     engines: list[str] | None = Field(None, description="engine or set names instead of the defaults")
     max_results: int | None = Field(None, ge=1, le=30, description="results to return")
     params: dict[str, str | int | float | bool] | None = Field(None, description="engine filters, e.g. price_max, sort (engines_status with detail engines lists them)")
-    sites: list[str] | None = Field(None, description="only results on these domains (sent as site: and enforced)")
-    exclude_sites: list[str] | None = Field(None, description="no results on these domains (sent as -site: and enforced)")
+    sites: list[str] | None = Field(None, description="only results on these domains (sent as site:, and held on every hit whose address is known)")
+    exclude_sites: list[str] | None = Field(None, description="no results on these domains (sent as -site:, and held on every hit whose address is known)")
     filetype: str | None = Field(None, description="only this file type, e.g. pdf, docx, xlsx")
     time: Literal["day", "week", "month", "year"] | None = Field(None, description="only results this recent, where an engine filters by date")
 
@@ -125,14 +125,23 @@ class Hit(BaseModel):
         return _one_line(value, SNIPPET_MAX_CHARS)
 
 
+class NextCall(BaseModel):
+    """a concrete call worth making after a failed or empty reply (nextcalls.py)."""
+    tool: str
+    args: dict[str, Any]
+
+
 class EngineStatus(BaseModel):
     """what one engine did for one query: answered (`ok`, `count`), came from
-    the cache, or why it did not answer (`note`)."""
+    the cache, or why it did not answer (`note`). `raw`: the start of the
+    visible text of a full results page its parser found nothing on, so the
+    page can still be read."""
     engine: str
     ok: bool
     count: int
     cached: bool = False
     note: str = ""
+    raw: str = ""
 
 
 class SearchReply(BaseModel):
@@ -142,6 +151,7 @@ class SearchReply(BaseModel):
     results: list[Hit]
     engines: list[EngineStatus]
     summary: str
+    next: list[NextCall] = Field(default_factory=list)
 
 
 class Page(BaseModel):
@@ -154,7 +164,9 @@ class Page(BaseModel):
     degraded answer never looks like a clean one. `partial`: the answer is
     incomplete for a reason that may pass (a download that ran out of time, a
     side request that failed, a thin fallback); it is not cached, so a later
-    try reads again.
+    try reads again. `raw_excerpt`: the start of the visible text of a page
+    nothing usable was extracted from (a wall, a javascript notice). `next`:
+    calls worth making when the page failed or came back empty.
     """
     url: str
     via: str = ""
@@ -170,6 +182,8 @@ class Page(BaseModel):
     tried: list[str] = Field(default_factory=list)
     error: str = ""
     partial: bool = False
+    raw_excerpt: str = ""
+    next: list[NextCall] = Field(default_factory=list)
     text: str = ""
 
     @field_validator("title", "author", "date", "sitename", "description")
@@ -200,11 +214,13 @@ class ResearchReply(BaseModel):
     """`research`: every search, compact, and the best pages already read.
     `pages` carry the full fetch replies (focus applied); `skipped` names
     every result url that was not read and why (duplicate, the per-site cap,
-    the read limit), so nothing disappears unexplained."""
+    the read limit), and each page that could not be read with the result
+    read in its place, so nothing disappears unexplained."""
     searches: list[SearchReply]
     pages: list[FetchReply]
     skipped: list[str] = Field(default_factory=list)
     summary: str
+    next: list[NextCall] = Field(default_factory=list)
 
 
 class BreakerStatus(BaseModel):

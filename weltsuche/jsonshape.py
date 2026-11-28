@@ -87,8 +87,10 @@ def loads(text):
         # 100,000 nested brackets ended the call as an internal
         # RecursionError (2026-11-24): such a body is shown as text
         raise ValueError("nested deeper than python's json reader goes") from None
-    # only an escape makes a surrogate: a text without one needs no walk
-    return scrub(value) if _SURROGATE_ESCAPE.search(text) else value
+    # only an escape, or a text decoded with "surrogatepass" (projects), holds
+    # a surrogate: a text without one needs no walk. the raw kind was kept
+    # (tests/test_fuzz.py, 2026-11-25)
+    return scrub(value) if _SURROGATE_ESCAPE.search(text) or _LONE_SURROGATE.search(text) else value
 
 
 def parse_json(raw, jsonp=False):

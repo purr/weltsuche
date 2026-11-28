@@ -221,6 +221,22 @@ def script_chars(html):
                in ("text/javascript", "application/javascript", "module"))
 
 
+# the most characters of an excerpt of a page nothing usable came from
+# (EngineStatus.raw, Page.raw_excerpt)
+EXCERPT_CHARS = 300
+
+
+def excerpt(text, limit=EXCERPT_CHARS):
+    """the start of `text` on one line, at most `limit` characters, cut at a
+    space when one is near the end; "" for blank text."""
+    flat = " ".join((text or "").split())
+    if len(flat) <= limit:
+        return flat
+    head = flat[:limit]
+    space = head.rfind(" ")
+    return (head[:space] if space > limit * 2 // 3 else head) + " …"
+
+
 def tokens(text):
     """about the tokens `text` costs a model: one per han, kana or hangul
     character, one per four characters of anything else. a budget in

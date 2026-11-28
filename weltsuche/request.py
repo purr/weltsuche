@@ -43,6 +43,7 @@ what it does beyond a plain http client, and why:
 """
 
 import asyncio
+import html as html_mod
 import json as jsonlib
 import logging
 import os
@@ -58,15 +59,17 @@ from dataclasses import dataclass, field
 from http import HTTPStatus
 from io import BytesIO
 from typing import Any
-from urllib.parse import urlencode, urljoin, urlsplit, urlunsplit
+from urllib.parse import quote, quote_plus, unquote, urlencode, urljoin, urlsplit, urlunsplit
 
 from curl_cffi import CurlECode, CurlOpt
 from curl_cffi.requests.exceptions import ImpersonateError, RequestException
 from pydantic import BaseModel, Field, PrivateAttr
 from selectolax.parser import HTMLParser
 
-from . import formats, net, state, tolls
+from . import fetch as fetch_mod
+from . import formats, net, nextcalls, state, tolls
 from . import proc as proc_mod
+from .models import NextCall
 from .jsonshape import NAME_CHARS, XSSI, PathError, clip, dumps, parse_json, parse_path, pick, scrub, shape
 from .text import decode_html, visible_text
 
@@ -165,6 +168,15 @@ _CANONICAL = {h.lower(): h for h in ("Accept", "Accept-Language", "Upgrade-Insec
 # values (a session's secrets) stay out of the model's context; this sends
 # the value without it passing through the model
 _COOKIE_REF = re.compile(r"\{cookie:([!#$%&'*+.^_`|~0-9A-Za-z-]+)\}")
+# a value inspect withheld from its reply: {withheld:NAME} in the url, params,
+# a header or a body, filled from what inspect kept for the session and the
+# origin (scheme, host, port) it captured it on. a public search key
+# (algolia's x-algolia-api-key) was withheld with no way to send it back, so a
+# replay failed (2026-11-26)
+_WITHHELD_REF = re.compile(r"\{withheld:([A-Za-z0-9_.-]{1,80})\}")
+# a cookie value filled into a header ({cookie:NAME}) is masked in the reply
+# from this length on: a shorter one ("1", "de") stands in every page
+MASK_MIN_CHARS = 8
 
 _MODE_NOTE = {
     "page": "sent as a page load (sec-fetch-mode navigate)",
@@ -259,6 +271,8 @@ with warnings.catch_warnings():
         profile: str = ""
         session: str = ""
         timing_ms: int = 0
+        # calls worth making after a failure or an error status (nextcalls.for_http)
+        next: list[NextCall] = Field(default_factory=list)
         # where `text` starts in the text it pages (offset), when it is a
         # page of one: _fit moves next_offset by it when it cuts the text
         _page_start: int | None = PrivateAttr(default=None)
@@ -285,6 +299,8 @@ class _State:
     # profile, an explicit one like chrome124 included): fresh_session
     # empties every one of them
     jars: dict = field(default_factory=dict)
+    # (session, origin) -> {name: value} inspect withheld from its reply
+    withheld: dict = field(default_factory=dict)
 
 
 # keyed by the process's net.Http, so a test's runtime starts with nothing
@@ -295,6 +311,73 @@ def _state(rt):
     if rt.http not in _STATES:
         _STATES[rt.http] = _State()
     return _STATES[rt.http]
+
+
+def keep_withheld(rt, session, origin, values):
+    """keep the values inspect withheld from its reply (name -> value) for
+    the replays of `session` to `origin` (scheme://host[:port], as
+    _origin_of writes it) alone: keyed by the host, a value captured over
+    https went out over plain http, and to another port of the host (review
+    2026-11-27). a new capture replaces them. in memory only: a value lives
+    as long as the process."""
+    _state(rt).withheld[(session, origin)] = dict(values)
+
+
+def _hold(filled, value, placeholder):
+    """`value` into `filled` under its placeholder, with the spellings an echo
+    of it takes: json's escapes (php's "\\/" too), a url's and a form's
+    percent-encoding, html's entities, and the value decoded when it was
+    captured encoded. an answer that echoed one of them showed the value
+    (review 2026-11-27). an empty value is held under no spelling: replaced
+    everywhere, "" wrote the placeholder between every two characters."""
+    for base in {value, unquote(value)} - {""}:
+        escaped = jsonlib.dumps(base)[1:-1]
+        for spelling in (base, escaped, escaped.replace("/", "\\/"), quote(base, safe=""), quote_plus(base),
+                         html_mod.escape(base)):
+            filled[spelling] = placeholder
+
+
+def _filled(rt, session, origin, value, filled, where):
+    """`value` (a string, or a list or object of them) with every
+    {withheld:NAME} replaced by what inspect kept for `session` and `origin`;
+    `filled` maps each value sent to its placeholder, for the reply's mask.
+    _Refused for a name inspect kept nothing under there."""
+    if isinstance(value, dict):
+        return {k: _filled(rt, session, origin, v, filled, where) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_filled(rt, session, origin, v, filled, where) for v in value]
+    if not isinstance(value, str) or "{withheld:" not in value:
+        return value
+    held = _state(rt).withheld.get((session, origin), {})
+
+    def sub(m):
+        if m.group(1) not in held:
+            raise _Refused(f"{where} names the withheld value {m.group(1)!r}, which inspect kept for no call of "
+                           f"session {session!r} to {origin} in this process; inspect the page again")
+        _hold(filled, held[m.group(1)], m.group(0))
+        return held[m.group(1)]
+    return _WITHHELD_REF.sub(sub, value)
+
+
+def _masked(value, filled):
+    """`value` (any part of a reply) with every withheld value sent written
+    as its placeholder again, the longest first."""
+    if isinstance(value, str):
+        for secret in sorted(filled, key=len, reverse=True):
+            value = value.replace(secret, filled[secret])
+        return value
+    if isinstance(value, list):
+        return [_masked(v, filled) for v in value]
+    if isinstance(value, dict):
+        return {_masked(k, filled): _masked(v, filled) for k, v in value.items()}
+    if isinstance(value, BaseModel):
+        return value.model_copy(update={k: _masked(getattr(value, k), filled) for k in type(value).model_fields})
+    return value
+
+
+def _mask_reply(reply, filled):
+    for name in type(reply).model_fields:
+        setattr(reply, name, _masked(getattr(reply, name), filled))
 
 
 def jar_name(session):
@@ -761,14 +844,16 @@ def _partial(e, max_bytes, timeout_s, method):
 
 
 async def _exchange(rt, base, profile, method, url, caller, data, ctype, mode, follow, spaced, max_bytes,
-                    bound=frozenset(), via=""):
+                    bound=frozenset(), via="", withheld=False):
     """one request and the redirects after it, each hop checked (_checked);
     net.Http vets and pins it before it is sent and checks it again once
     connected. a
     redirect turns a POST into a GET as browsers do (301/302/303), and drops
     what was meant for the first host when it leads to another: credentials,
     and the headers in `bound` (lower-case names), filled from that host's
-    cookies. `via` says what led to `url` in a refusal of it (a toll's page)."""
+    cookies. `via` says what led to `url` in a refusal of it (a toll's page).
+    `withheld`: the url or body carries values inspect withheld, which stay
+    out of weltsuche.log and off any other origin."""
     caller = dict(caller)
     ex = _Exchange(url=url, method=method, caller=caller, data=data, ctype=ctype)
     sname = rt.http.session_name(base, profile)
@@ -798,7 +883,8 @@ async def _exchange(rt, base, profile, method, url, caller, data, ctype, mode, f
             resp = await rt.http.request(base, method, url, lang="en", data=data, document=mode == "page",
                                          check=False, allow_redirects=False,
                                          extra_headers=_hop_headers(mode, method, url, caller, ctype if data is not None else None),
-                                         spaced=spaced and hop == 0, bucket=f"fetch:{host}", impersonate=profile)
+                                         spaced=spaced and hop == 0, bucket=f"fetch:{host}", impersonate=profile,
+                                         log_query=not withheld)
         except net.Resting as e:
             ex.error, ex.kind = f"resting: {e}; fetch:{host} was parked after a refusal, retry after that", "resting"
             return ex
@@ -852,6 +938,11 @@ async def _exchange(rt, base, profile, method, url, caller, data, ctype, mode, f
             ex.notes.append(f"http {resp.status_code} turned the {method} into a GET without its body, as browsers do")
             method, data, ctype = "GET", None, None
             caller = {k: v for k, v in caller.items() if k.lower() not in net.BODY_HEADERS}
+        if withheld and data is not None and _origin_of(nxt) != _origin_of(url):
+            ex.error, ex.kind = (f"refused: the http {resp.status_code} redirect to {clip(_origin_of(nxt), NAME_CHARS)} "
+                                 f"would carry the body, which holds a value withheld for {_origin_of(url)}; not "
+                                 f"followed"), "refused"
+            return ex
         caller, gone = _carry(caller, url, nxt, drops)
         if gone:
             ex.notes.append(f"not carried on to {clip(_host_of(nxt), NAME_CHARS)}: {', '.join(gone)} (meant for {host})")
@@ -860,14 +951,16 @@ async def _exchange(rt, base, profile, method, url, caller, data, ctype, mode, f
     return ex
 
 
-async def _pay_tolls(rt, base, profile, ex, again):
+async def _pay_tolls(rt, base, profile, ex, again, filled, withheld=False):
     """the answer after paying the tolls `ex` ran into (tolls.py), each
     through the session and followed by the request again at once (`again`,
     given the next url and the exchange so far), as net.Http._pass_tolls
     does for the requests whose redirects curl follows (here _exchange vets
     every hop). GET only: a toll in the way of a POST is reported, never
     paid by sending the POST twice. a toll that cannot be paid, or is back
-    right after its payment, is left in `ex.toll`."""
+    right after its payment, is left in `ex.toll`. `filled` masks the
+    withheld values in the log; `withheld`: the url or body carries some,
+    and a body holding them goes to no other origin, as in _exchange."""
     sname = rt.http.session_name(base, profile)
     paid, seen = [], set()
     while ex.resp is not None and ex.method == "GET" and not ex.error:
@@ -877,7 +970,8 @@ async def _pay_tolls(rt, base, profile, ex, again):
         except Exception as e:  # noqa: BLE001 - detect reads hostile pages: a fault there is no toll, the page is the answer
             # a meta refresh to "http://[x" made urljoin raise inside detect,
             # which ended the call as an internal error (2026-11-24)
-            log.warning("request: reading %s for a toll failed: %s: %s", net._short(ex.url), type(e).__name__, e)
+            log.warning("request: reading %s for a toll failed: %s: %s", net._short(_masked(ex.url, filled)),
+                        type(e).__name__, e)
             ex.notes.append(f"the page could not be read for a toll ({type(e).__name__}: {clip(e)}); taken as it is")
             break
         if kind is None:
@@ -899,11 +993,19 @@ async def _pay_tolls(rt, base, profile, ex, again):
             ex.toll = f"the {what}, not paid: network error: {net.describe(e)}"
             break
         except Exception as e:  # noqa: BLE001 - a fault in paying a toll ends the payments, not the request
-            log.exception("request: paying the %s at %s failed", kind, net._short(ex.url))
+            log.exception("request: paying the %s at %s failed", kind, net._short(_masked(ex.url, filled)))
             ex.toll = f"the {what}, not paid: internal {type(e).__name__}: {clip(e)}"
             break
         paid.append(kind)
-        nxt = await again(next_url or ex.url, ex)
+        target = next_url or ex.url
+        if withheld and ex.data is not None and _origin_of(target) != _origin_of(ex.url):
+            # a meta refresh to another host got the body, a withheld value in
+            # it, sent there; only an http redirect was refused (review 2026-11-27)
+            ex.error, ex.kind = (f"refused: the {what} leads to {clip(_origin_of(target), NAME_CHARS)}, and asking "
+                                 f"again there would carry the body, which holds a value withheld for "
+                                 f"{_origin_of(ex.url)}; not followed"), "refused"
+            break
+        nxt = await again(target, ex)
         nxt.hops = [*ex.hops, *nxt.hops]
         nxt.cookies = [*ex.cookies, *nxt.cookies]
         nxt.notes = [*ex.notes, f"paid the {what} at {_host_of(ex.url)} and asked again", *nxt.notes]
@@ -1486,29 +1588,43 @@ def _names(names, n=30):
     return ", ".join(clip(x, 60) for x in names[:n]) + (f" and {len(names) - n} more" if len(names) > n else "")
 
 
-async def _fill_cookie_refs(rt, sname, host, caller):
+async def _fill_cookie_refs(rt, sname, host, https, caller, filled):
     """(the caller's headers with every {cookie:NAME} replaced by the value
-    the session's jar holds for `host`, the names of the headers filled).
-    the cookie file is merged into the jar first, as before any request of
-    the session. _Refused, naming what the jar holds, for a cookie it lacks."""
+    the session's jar holds for `host`, the names of the headers filled). a
+    secure cookie goes into an https request only, as a browser sends it: its
+    value went into a header sent over plain http (review 2026-11-27). each
+    value sent goes into `filled`, so an echo of it shows the reference: an
+    answer that echoed it showed the value (review 2026-11-27). the cookie
+    file is merged into the jar first, as before any request of the session.
+    _Refused, naming what the jar holds, for a cookie it lacks."""
     if not any(isinstance(v, str) and "{cookie:" in v for v in caller.values()):
         return caller, frozenset()
     await rt.http._sync_cookies(sname)
-    values = {}
+    values, secure = {}, set()
     for c in _jar_cookies(rt, sname, host):
-        values.setdefault(c.name, c.value or "")
-    out, filled = {}, set()
+        if c.secure and not https:
+            secure.add(c.name)
+        else:
+            values.setdefault(c.name, c.value or "")
+    out, bound = {}, set()
     for name, value in caller.items():
         if isinstance(value, str) and "{cookie:" in value:
-            missing = [n for n in _COOKIE_REF.findall(value) if n not in values]
+            refs = _COOKIE_REF.findall(value)
+            missing = [n for n in refs if n not in values]
+            if missing and missing[0] in secure:
+                raise _Refused(f"header {name} names the cookie {clip(missing[0], NAME_CHARS)!r}, a secure cookie, "
+                               f"which goes out over https only")
             if missing:
                 raise _Refused(f"header {name} names the cookie {clip(missing[0], NAME_CHARS)!r}, which the "
                                f"session's jar does not hold for {host} (it holds: {_names(list(values)) or 'none'}); "
                                f"warmup=true or a first request to the site may set it")
+            for ref in refs:
+                if len(values[ref]) >= MASK_MIN_CHARS:
+                    _hold(filled, values[ref], "{cookie:%s}" % ref)
             value = _COOKIE_REF.sub(lambda m: values[m.group(1)], value)
-            filled.add(name.lower())
+            bound.add(name.lower())
         out[name] = value
-    return out, frozenset(filled)
+    return out, frozenset(bound)
 
 
 # -- the session's jar ---------------------------------------------------------------
@@ -1550,9 +1666,10 @@ def _candidates(rt, profile, base):
 
 # -- kept answers -----------------------------------------------------------------------
 
-def _keep(rt, reply, kind, raw):
-    """keep an answer for response_id; returns its id. the oldest go first
-    past KEEP_MAX_ANSWERS or KEEP_MAX_CHARS."""
+def _keep(rt, reply, kind, raw, filled):
+    """keep an answer for response_id, with the values its reply was masked
+    for (`filled`); returns its id. the oldest go first past
+    KEEP_MAX_ANSWERS or KEEP_MAX_CHARS."""
     kept = _state(rt).kept
     now = time.time()
     for rid in [r for r, (at, _) in kept.items() if now - at > KEEP_S]:
@@ -1560,14 +1677,18 @@ def _keep(rt, reply, kind, raw):
     rid = "r" + secrets.token_hex(5)
     meta = reply.model_dump(include={"status", "url", "method", "redirects", "content_type", "size",
                                      "cookies_set", "headers", "profile", "session"})
-    kept[rid] = (now, {"kind": kind, "raw": raw[:KEEP_MAX_CHARS], **meta})
+    kept[rid] = (now, {"kind": kind, "raw": raw[:KEEP_MAX_CHARS], "filled": dict(filled), **meta})
     while len(kept) > KEEP_MAX_ANSWERS or (len(kept) > 1 and sum(len(e["raw"]) for _, e in kept.values()) > KEEP_MAX_CHARS):
         kept.popitem(last=False)
     return rid
 
 
-async def _reread(rt, reply, rid, view, max_chars, offset, find, steps, path_text):
-    """the reply from a kept answer: nothing is sent."""
+async def _reread(rt, reply, rid, view, max_chars, offset, find, steps, path_text, filled):
+    """the reply from a kept answer: nothing is sent. `filled` takes the
+    values the answer was masked for, which http_request masks this reply
+    for too: a view that decodes the answer (as_='json' reading "\\u0041"
+    as "A") showed a value the mask of its bytes had missed (review
+    2026-11-27)."""
     if not _RESPONSE_ID.fullmatch(rid):
         reply.error = f"not read: {clip(rid, 40)!r} is no response_id this tool hands out"
         return reply
@@ -1577,6 +1698,7 @@ async def _reread(rt, reply, rid, view, max_chars, offset, find, steps, path_tex
                        f"that got them; send the request again")
         return reply
     at, kept = entry
+    filled.update(kept["filled"])
     for key in ("status", "url", "method", "redirects", "content_type", "size", "cookies_set", "headers", "profile",
                 "session"):
         setattr(reply, key, kept[key])
@@ -1752,23 +1874,31 @@ async def http_request(rt, url, method="GET", headers=None, params=None, body=No
     reply = HttpReply(url=clip(str(url or "").strip(), URL_CHARS), method=clip(str(method or "GET").strip().upper(), 20))
     stage = ["preparing the request"]
     deadline = float(rt.config.FETCH_DEADLINE_S)
+    filled = {}
     try:
         async with asyncio.timeout(deadline):
             await _run(rt, reply, stage, url, method, headers, params, body, json, form, profile, session, warmup,
                        follow_redirects, max_chars, offset, fresh_session, as_, find, json_path, cookies,
-                       response_id)
+                       response_id, filled)
     except TimeoutError:
         reply.error = (f"timeout: no answer within {deadline:.0f}s (FETCH_DEADLINE_S) while {clip(stage[0])}; "
                        f"worth one retry")
     except Exception as e:  # the reply names the failure; the log keeps the traceback
-        log.exception("request: %s %s", reply.method, net._short(reply.url))
+        # masked: reply.url is the url as it went out, withheld values and all,
+        # which net._short blanks only under a secret's name (review 2026-11-27)
+        log.exception("request: %s %s", reply.method, net._short(_masked(reply.url, filled)))
         reply.error = (f"internal {type(e).__name__}: {clip(e, 500)} (a weltsuche bug; the traceback is in "
                        f"weltsuche.log in the data folder)")
+    # whatever path the call took: no withheld value reaches the reply
+    _mask_reply(reply, filled)
     try:
         _fit(reply)
     except Exception:  # the reply goes out as it is; the log says why it could not be cut
         log.exception("request: fitting the reply of %s %s", reply.method, net._short(reply.url))
     reply.timing_ms = int((time.monotonic() - started) * 1000)
+    if reply.error or (reply.status or 0) >= 400:
+        reply.next = nextcalls.for_http(reply, method=reply.method, warmup=bool(warmup),
+                                        private=fetch_mod.private_url(reply.url))
     log.info("request: %s %s -> %s in %dms%s", reply.method, net._short(reply.url),
              reply.status if reply.status is not None else "no answer", reply.timing_ms,
              f" ({reply.error[:120]})" if reply.error else "")
@@ -1776,7 +1906,7 @@ async def http_request(rt, url, method="GET", headers=None, params=None, body=No
 
 
 async def _run(rt, reply, stage, url, method, headers, params, body, json_value, form, profile, session, warmup,
-               follow, max_chars, offset, fresh_session, view, find, json_path, cookies, response_id):
+               follow, max_chars, offset, fresh_session, view, find, json_path, cookies, response_id, filled):
     notes = reply.notes
     try:
         max_chars, offset, view = _bounds(max_chars, offset, view, notes)
@@ -1790,7 +1920,7 @@ async def _run(rt, reply, stage, url, method, headers, params, body, json_value,
         notes.append(find_note)
     if response_id:
         stage[0] = "reading a kept answer"
-        await _reread(rt, reply, str(response_id).strip(), view, max_chars, offset, find, steps, path_text)
+        await _reread(rt, reply, str(response_id).strip(), view, max_chars, offset, find, steps, path_text, filled)
         return
     # a lone surrogate (a "\ud800" escape in the tool call's json) has no
     # utf-8: a body, form or param holding one ended the call as an internal
@@ -1802,7 +1932,18 @@ async def _run(rt, reply, stage, url, method, headers, params, body, json_value,
         method = _method(method)
         session = _session(session)
         profile = _profile(profile)
+        # withheld values are kept per origin: by host, one captured over https
+        # went out over plain http and to the host's other ports (review 2026-11-27)
+        home = _origin_of(_target(url, None))
+        url, params, body, json_value, form = (_filled(rt, session, home, v, filled, where) for v, where in (
+            (url, "the url"), (params, "params"), (body, "body"), (json_value, "json"), (form, "form")))
+        in_url_or_body = bool(filled)
+        held_headers = {k for k, v in headers.items() if isinstance(v, str) and "{withheld:" in v} \
+            if isinstance(headers, dict) else set()
+        headers = _filled(rt, session, home, headers, filled, "a header")
         target = _target(url, params)
+        if filled and _origin_of(target) != home:
+            raise _Refused("a withheld value may fill the query, never the scheme, host or port")
         caller, header_notes = _caller_headers(headers)
         data, ctype = _payload(method, body, json_value, form)
         jar_cookies = _cookie_args(cookies)
@@ -1861,10 +2002,12 @@ async def _run(rt, reply, stage, url, method, headers, params, body, json_value,
                 + (f"; the jar holds cookies for {host}: {_names(held)}" if held else ""))
         try:
             # after the warm-up, whose cookies may be the ones named
-            sent, bound = await _fill_cookie_refs(rt, sname, host, caller)
+            sent, bound = await _fill_cookie_refs(rt, sname, host, target.startswith("https:"), caller, filled)
         except _Refused as e:
             reply.profile, reply.error = p, f"not sent: {e}"
             return
+        # headers that carry a withheld value stay with its host, as cookie-filled ones do
+        bound |= {str(k).strip().lower() for k in held_headers}
         stage[0] = f"{method} {target} as {p}"
 
         async def again(next_url, last, p=p, bound=bound):
@@ -1875,7 +2018,7 @@ async def _run(rt, reply, stage, url, method, headers, params, body, json_value,
             # origin stays there (_carry)
             carried, gone = _carry(last.caller, last.url, next_url, net.CROSS_ORIGIN_DROPS | bound)
             nxt = await _exchange(rt, base, p, last.method, next_url, carried, last.data, last.ctype, mode, follow,
-                                  False, max_bytes, bound, via=" (a toll's page led there)")
+                                  False, max_bytes, bound, via=" (a toll's page led there)", withheld=in_url_or_body)
             if gone:
                 nxt.notes.insert(0, f"not carried on to {clip(_host_of(next_url), NAME_CHARS)}: {', '.join(gone)} "
                                     f"(meant for {_host_of(last.url)})")
@@ -1886,13 +2029,15 @@ async def _run(rt, reply, stage, url, method, headers, params, body, json_value,
         # not seen it, and with spacing off every call after the first warm-up
         # (warm within WARM_UP_EVERY_S, so no load at all) went out in a
         # burst (2026-11-24)
-        ex = await _exchange(rt, base, p, method, target, sent, data, ctype, mode, follow, i == 0, max_bytes, bound)
-        ex = await _pay_tolls(rt, base, p, ex, again)
+        ex = await _exchange(rt, base, p, method, target, sent, data, ctype, mode, follow, i == 0, max_bytes, bound,
+                             withheld=in_url_or_body)
+        ex = await _pay_tolls(rt, base, p, ex, again, filled, withheld=in_url_or_body)
         wall = _wall(ex)
         if i + 1 < len(candidates) and (wall or (ex.resp is None and ex.kind in _PROFILE_FAULTS)):
             reply.tried.append(clip(f"{p}: " + (f"a wall ({wall})" if wall else ex.error), 500))
-            log.info("request: %s %s met %s as %s, trying %s", method, net._short(target), wall or ex.kind, p,
-                     candidates[i + 1])
+            # masked: net._short blanks a withheld value only under a secret's name (review 2026-11-27)
+            log.info("request: %s %s met %s as %s, trying %s", method, net._short(_masked(target, filled)),
+                     wall or ex.kind, p, candidates[i + 1])
             continue
         break
 
@@ -1924,7 +2069,12 @@ async def _run(rt, reply, stage, url, method, headers, params, body, json_value,
         notes.append(f"the session's jar holds cookies for {host}: {_names(held)}")
 
     stage[0] = "reading the answer"
-    out, kind, raw = await _render(_classify, (ex.body, content_type), ex.url, view, max_chars, offset, find, steps,
+    body_bytes = ex.body
+    for secret in sorted(filled, key=len, reverse=True):
+        # an answer that echoes a withheld value or a cookie sent by its name
+        # (an api's own request log) says its name instead, in each spelling _hold keeps
+        body_bytes = body_bytes.replace(secret.encode("utf-8"), filled[secret].encode("utf-8"))
+    out, kind, raw = await _render(_classify, (body_bytes, content_type), ex.url, view, max_chars, offset, find, steps,
                                    path_text)
     _fill(reply, out)
     if kind == "empty" and not ex.error:
@@ -1943,9 +2093,10 @@ async def _run(rt, reply, stage, url, method, headers, params, body, json_value,
         reply.error = _status_error(resp, _excerpt(reply))
     # fitted before the keeping: a body cut only to fit the reply (json's
     # escapes) is kept too, so its next_offset reads on without sending the
-    # request again
+    # request again. masked first: the kept answer's url and headers too
+    _mask_reply(reply, filled)
     _fit(reply)
     if not reply.error and kind in ("json", "html", "text") and (reply.truncated or kind == "html" or find or steps):
-        reply.response_id = _keep(rt, reply, kind, raw)
+        reply.response_id = _keep(rt, reply, kind, raw, filled)
         notes.append(f"response_id {reply.response_id} reads this answer again (offset, as_, find, json_path) "
                      f"without sending the request; kept {KEEP_S // 60} minutes")

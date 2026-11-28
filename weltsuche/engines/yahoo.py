@@ -98,7 +98,8 @@ SAFE = {"off": "p", "strict": "r"}
 
 
 async def search(http, query, lang, region, n, params=None):
-    # yahoo answers non-safari fingerprints with an empty 500: always safari
+    # yahoo answers non-safari fingerprints with an empty 500 (chrome again on
+    # 2026-11-26): always safari, since another profile cannot get past a wall
     base = host(region)
     q = {"p": query, "ei": "UTF-8", "nojs": "1"}
     if (params or {}).get("time") in ("day", "week", "month"):

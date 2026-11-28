@@ -9,7 +9,7 @@ day; the budget resets at midnight utc. no key is sent: a key is tied to a
 person's email address."""
 
 from .. import net
-from .common import decode_json, plain, since_date
+from .common import answer_shape, decode_json, hits_of, plain, since_date
 
 NAME = "openalex"
 HOME = "https://openalex.org/"
@@ -67,4 +67,5 @@ async def search(http, query, lang, region, n, params=None):
                               f"costs {SEARCH_CREDITS}); it resets at midnight utc",
                               net.retry_after_s(resp.headers.get("x-ratelimit-reset")))
     net.classify(resp, query, markers=False)
-    return [to_hit(w) for w in decode_json(resp, query).get("results") or []]
+    with answer_shape():
+        return hits_of(NAME, decode_json(resp, query).get("results") or [], to_hit)

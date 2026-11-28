@@ -1,5 +1,10 @@
+"""offline tests of forums.py against saved forum threads.
+run: uv run --frozen pytest -q tests/test_forums.py"""
+
 import time
 from pathlib import Path
+
+from selectolax.parser import HTMLParser
 
 from weltsuche import forums
 
@@ -7,11 +12,16 @@ from weltsuche import forums
 # real captures and is gitignored)
 FIXTURES = Path(__file__).parent / "pages" / "forums"
 
+
 FIRST = ("The first post explains the problem in detail: the filter clogs after two weeks, the pump hums at "
          "night, and the manual says nothing about either of them. Has anyone seen this before?")
+
+
 # the first 160 characters, cut back to a word
 EXCERPT = ("The first post explains the problem in detail: the filter clogs after two weeks, the pump hums at "
            "night, and the manual says nothing about either of them. Has …")
+
+
 REPLY = "Same here, I rinse it every week now."
 
 
@@ -133,3 +143,9 @@ def test_discourse_post_without_a_number_is_left_out():
     text, _, notes = forums.thread(html, "https://discuss.example.com/t/filter-clogs-after-two-weeks/123")
     assert text == f"#1 · alice · 2025-04-04\n{FIRST}"
     assert notes[0].startswith("read as a forum thread (discourse): 1 post, oldest first")
+
+
+def test_forum_reaction_counts_with_a_unit():
+    assert forums._count("1.2K") == 1200 and forums._count("1,234") == 1234 and forums._count("3M") == 3_000_000
+    post = HTMLParser('<article><div class="reactionsBar"><bdi>alice</bdi> and 1.2K others</div></article>').css_first("article")
+    assert forums._xf_reactions(post) == "1201 reactions"

@@ -1,0 +1,79 @@
+---
+name: weltsuche-social
+description: use when a task needs what people post or say - a reddit thread and its comments, an x or twitter post or profile, a youtube video's transcript, an instagram, tiktok, threads, bluesky, mastodon or telegram post or channel, a hacker news or stack overflow discussion, bilibili or weibo, owner reports and experiences, or a thread on a forum (discourse, phpbb, xenforo, vbulletin) that web search indexes badly. tools - fetch and fetch_many on the post url, search with engines forums, reddit, video, youtube, bilibili, site_search on a forum, dork_search forums and discussions presets.
+---
+
+# weltsuche: social media and forums
+
+finding and reading are two steps. find the posts with a search, then read
+them with `fetch_many`: these sites wall off plain clients, and fetch reads
+each through its api, embed page or a public frontend. `url` in the reply
+stays the original to cite; `via` names what was read.
+
+## reading, by site
+
+| url | what fetch returns |
+|---|---|
+| reddit thread, subreddit, user page | the post and its comments: the post page and up to 2 more pages through reddit's own loader, in the thread's own sort, which the note names (`?sort=top`, `new` or `old` in the url reads another order; `focus` finds a comment far down a big thread); archives (arctic shift, pullpush) for removed posts |
+| x post or profile | the post with its thread and top replies, or a profile with its latest posts (fxtwitter, syndication, nitter) |
+| youtube video | title, channel, views, description, the full transcript; `lang` picks the transcript language. channels and playlists too |
+| instagram profile or post | bio, counts, the latest 12 posts; a post's caption, likes and the first comments. older posts and stories need a login |
+| tiktok video or profile | caption, author, counts, sound |
+| threads | the post and its counts, no replies; or a profile's latest posts with their like and reply counts |
+| bluesky, mastodon | the post with replies, or a profile's latest posts |
+| telegram | a post as `t.me/<channel>/<id>`, a channel as `t.me/s/<channel>` |
+| hacker news item | the story with its whole comment tree |
+| stack exchange question | question and answers through the api (300 requests a day keyless) |
+| bilibili, weibo | video facts and comments; weibo through m.weibo.cn |
+
+zhihu and xiaohongshu have no route: use search snippets. linkedin
+profiles are a login wall; company and job pages read.
+
+## finding
+
+- `engines: ["forums"]` asks reddit and hacker news; `["reddit"]` alone, or
+  `sites: ["reddit.com"]` on the web engines.
+- `engines: ["video"]` is youtube, plus bilibili for `zh`; `time` filters
+  by upload date.
+- x has no working search here: `sites: ["x.com"]` on the web engines.
+- `dork_search` preset `forums` (thread urls of the language's big forums)
+  or `discussions` (reddit, hn, stack exchange and the language's q&a sites).
+- the language's own places: 5ch (ja), pikabu (ru), tieba (zh), naver blog
+  and cafe (ko), dcinside (ko).
+
+## a forum the engines miss
+
+`site_search` runs the forum's own search (discourse, phpbb, xenforo,
+vbulletin, invision, smf, discuz, flarum, nodebb, lemmy, mastodon). the
+first search of a site takes 10 to 70 s; `how` says which search answered.
+
+## examples
+
+threads about a problem, then the best ones read:
+
+```json
+{"tool": "research", "queries": [
+  {"query": "sony wh-1000xm5 hinge crack", "engines": ["forums"]},
+  {"query": "WH-1000XM5 ヒンジ 割れ", "lang": "ja", "sites": ["5ch.net", "kakaku.com"]}], "read": 5, "focus": "hinge crack ヒンジ"}
+```
+
+several posts at once:
+
+```json
+{"tool": "fetch_many", "requests": [
+  {"url": "https://www.reddit.com/r/headphones/comments/abc123/"},
+  {"url": "https://x.com/example/status/1234567890"},
+  {"url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "lang": "en", "focus": "battery"}]}
+```
+
+a discourse forum's own search, two threads read:
+
+```json
+{"tool": "site_search", "site": "discuss.python.org", "query": "free threading wheels", "read": 2}
+```
+
+## reporting
+
+self-reports are unverified experience. count how many independent
+posters report the same thing, give the date of each post, and weigh it
+against tests or papers where they exist.

@@ -1,6 +1,7 @@
 # similar tools and what weltsuche lacks
 
-as of 2026-11-24.
+as of 2026-11-24; the state of the working tree and the gap statuses were
+updated on 2026-11-26.
 
 this file merges four research sweeps run on 2026-11-24 (MCP servers and search tools like weltsuche; code and project search; browser capture and reverse-engineering tools; keyless vertical sources) and checks them against this working tree on the same day, uncommitted modules included. an item marked [unverified] was not tested by the sweep that found it, nor since. some sweep notes carry UTC dates and read 2026-11-25.
 
@@ -10,28 +11,31 @@ where: "inside" is weltsuche itself; "inside, opt-in" is off by default because 
 
 ## state of the working tree
 
-the sweeps of 2026-11-24 found 8 registered tools and the modules below unregistered. on 2026-11-25 `server.build` registers 21 tools:
+the sweeps of 2026-11-24 found 8 registered tools and the modules below unregistered. on 2026-11-25 `server.build` registered 21 tools, on 2026-11-26 23:
 
-| tools | module | state on 2026-11-25 |
+| tools | module | state on 2026-11-26 |
 |---|---|---|
 | search, search_many, research, fetch, fetch_many, links, flights, engines_status | search.py, research.py, fetch.py, links.py, flights.py | registered |
 | find_files, crawl | files.py, crawl.py | registered |
-| site_search | sitesearch.py | registered |
+| site_search | sitesearch/ (a package since 2026-11-26) | registered |
 | dork_search, dorks | dorks.py, skills/weltsuche/dorks.md | registered; search rewrites each engine's operators through `dorks.rewrite` |
 | suggest (autocomplete, alphabet run) | suggest.py | registered |
 | places, place_details, route, distance_matrix | maps.py | registered |
-| repo (one repository: overview, tree, files, read, grep) | repo.py | registered |
+| repo (one repository: overview, tree, files, read, grep) | repo/ (a package since 2026-11-26) | registered |
 | find_projects | projects.py | registered |
 | http_request (the touchdown request) | request.py | registered |
-| tolls: anubis, akamai bm-verify, amazon "continue shopping", js cookie, meta refresh, js redirect | tolls.py, anubis.py | used by net.py, fetch.py and request.py |
-| browser rescue, cookie harvest | browser.py | camoufox; records main-frame document responses only |
+| inspect (a page's xhr and fetch calls, with replays) | inspect_tool.py | registered 2026-11-26 |
+| paper (metadata and the open full text) | papers.py | registered 2026-11-26; fetch uses it for paywalled publisher pages |
+| the escalation's searxng step, the `next` field | searxng.py, nextcalls.py | used by search.py and every tool's failed reply |
+| tolls: anubis, akamai bm-verify, amazon "continue shopping", js cookie, meta refresh, js redirect, self-submitting form, google consent page (reject all, since 2026-11-28) | tolls.py, anubis.py | used by net.py, fetch.py and request.py |
+| browser rescue, cookie harvest | browser.py | camoufox; records main-frame document responses, and the xhr and fetch calls through inspect's tap |
 
 ## checks made for this file
 
 - grep.app's web API (`https://grep.app/api/search?q=impersonate&page=1`) answered 200 with JSON under the curl_cffi chrome, firefox and safari profiles. sweep 2 had seen HTTP 429 with a "Vercel Security Checkpoint" page, so the checkpoint comes and goes. `https://mcp.grep.app` answered `tools/list` with 200 and the `searchGitHub` tool.
 - DNS: archive.ph was NXDOMAIN through two resolvers (9.9.9.9 among them) while 1.1.1.1 and 8.8.8.8 returned addresses; archive.today resolved.
 - venv: curl_cffi 0.16.3, camoufox 0.5.9, playwright 1.62.0, mcp 1.30.0, trafilatura 2.2.0, selectolax 0.4.13, pypdf 6.19.0, pydantic 2.13.5. Python 3.14 with SQLite 3.50: an FTS5 table with the trigram tokenizer answered a substring MATCH.
-- camoufox's browser download takes 2.41 GB under `%LOCALAPPDATA%\camoufox` (camoufox/pkgman.py sets `INSTALL_DIR` from platformdirs' `user_cache_dir`); browser.py says "about 100 mb".
+- camoufox's browser download takes 2.41 GB under `%LOCALAPPDATA%\camoufox` (camoufox/pkgman.py sets `INSTALL_DIR` from platformdirs' `user_cache_dir`); browser.py said "about 100 mb" (status 2026-11-27: it says about 1.3 gb to download and 2.4 gb on disk).
 - read in the code: `Hit` has no date field (models.py); research splits `PAGES_BUDGET_CHARS` (78,000) evenly over the pages it reads; `fetch._focus` ranks passages by how many focus words they contain; `browser._Tab` keeps main-frame document responses only; server.py imported none of the new modules then (it registers them since, see the table); `ENGINES_BY_LANG` has rows for `*`, zh, ru, ko, cs and sk; the yahoo engine sends Japanese queries to search.yahoo.com (Bing's index).
 
 everything else comes from the sweeps.
@@ -44,7 +48,7 @@ priority 1 is gaps 1 to 9, priority 2 is gaps 10 to 22, priority 3 is gaps 23 to
 
 #### 1. register the new modules as MCP tools, with a small schema
 
-status 2026-11-25: the modules are registered (21 tools) and search rewrites operators per engine through dorks.py. open: `TOOLS_ENABLED`, `HIDDEN_PARAMS`, moving the per-engine PARAMS out of the search description, and the schema token measurement.
+status 2026-11-26: the modules are registered (23 tools since paper and inspect) and search rewrites operators per engine through dorks.py. open: `TOOLS_ENABLED`, `HIDDEN_PARAMS`, moving the per-engine PARAMS out of the search description, and the schema token measurement.
 
 why: nine modules exist (table above) and Claude can use none of them: server.py registers none of the tools in eight of them, and nothing calls dorks.py. the plugin sets `alwaysLoad: true`, so every tool schema is paid in every session; knowledge.md measured about 1.5k tokens for four tools, and the search description already inlines every engine's PARAMS and every engine set.
 
@@ -74,17 +78,19 @@ effort: S. where: inside (fetch.py, net.py). from: sweep 4 (archive entries), cr
 why: each is a few lines and removes a silent failure or a wrong statement.
 
 how:
-- grep.app: keep the web API, which answers now, and add `https://mcp.grep.app` as the fallback: POST with `Accept: application/json, text/event-stream`, JSON-RPC `tools/call` of `searchGitHub` with {query, matchCase, matchWholeWords, useRegexp, repo, path, language[]}. the server is stateless; the reply is SSE `data:` lines holding `Repository: ... Path: ... --- Snippet 1 (Line N) ---` blocks. add "Vercel Security Checkpoint" to the block markers. this covers engines/grepapp.py and `repo.grepapp()`.
+- grep.app: keep the web API, which answers now, and add `https://mcp.grep.app` as the fallback: POST with `Accept: application/json, text/event-stream`, JSON-RPC `tools/call` of `searchGitHub` with {query, matchCase, matchWholeWords, useRegexp, repo, path, language[]}. the server is stateless; the reply is SSE `data:` lines holding `Repository: ... Path: ... --- Snippet 1 (Line N) ---` blocks. add "Vercel Security Checkpoint" to the block markers. this covers engines/grepapp.py and `repo/grep.grepapp()`.
 - OpenAlex: since 2026-02-13 keyless calls share $0.10 a day per IP and a search costs $0.001, about 100 searches a day for every client on the network. read `x-ratelimit-remaining-usd` and `x-ratelimit-reset` on every answer and rest the engine below about $0.005 until the reset; resolve DOIs through `/works/doi:<doi>`, which the docs call free; offer an optional key in config.py, and never follow the notice's advice to request a key automatically (that sends an email address).
 - curl_cffi 0.16.3 to 0.17.0 (2026-10-26, curl-impersonate 2.3.0): new targets chrome151 and chrome152, firefox153 to firefox155 and safari270. the pin `>=0.11,<1` allows it: `uv lock --upgrade-package curl_cffi`, then the tests.
-- a per-host transport table in config: news.google.com answered the chrome profile with 503 "Sorry" six times and firefox and safari with 200 (sweep 4), so pin it to firefox; ecosyste.ms answers browser user agents with 402 (projects.py already sends a naming UA); Codeberg answers a Chrome/131 UA with 403 "old Chrome version", so forges get a neutral UA.
-- camoufox: correct "about 100 mb" in browser.py (2.41 GB here; the camoufox-159 zip alone is 1,266 MB per sweep 3) and `DOWNLOAD_WAIT_S=90`, which cannot cover a first download. move the install into the data folder by setting `camoufox.pkgman.INSTALL_DIR` before the first launch [whether every camoufox code path reads it at call time: unverified].
+- a per-host transport table in config: news.google.com answered the chrome profile with 503 "Sorry" six times and firefox and safari with 200 (sweep 4), so pin it to firefox (status 2026-11-26: the google_news engine starts with firefox, bing_images with safari, through an engine's own `PROFILE`; no table in config); ecosyste.ms answers browser user agents with 402 (projects.py sends curl's user agent to ecosyste.ms); Codeberg answers a Chrome/131 UA with 403 "old Chrome version", so forges get a neutral UA.
+- camoufox: correct "about 100 mb" in browser.py (2.41 GB here; the camoufox-159 zip alone is 1,266 MB per sweep 3) and `DOWNLOAD_WAIT_S=90`, which cannot cover a first download (status 2026-11-27: browser.py says about 1.3 gb to download and 2.4 gb on disk; the wait and the install folder stay open). move the install into the data folder by setting `camoufox.pkgman.INSTALL_DIR` before the first launch [whether every camoufox code path reads it at call time: unverified].
 
-effort: S each. where: inside (engines/grepapp.py, repo.py, engines/openalex.py, net.py, browser.py, uv.lock). from: sweeps 2, 3 and 4.
+effort: S each. where: inside (engines/grepapp.py, repo/, engines/openalex.py, net.py, browser.py, uv.lock). from: sweeps 2, 3 and 4.
 
 #### 4. search engines for social posts, videos and podcasts
 
-why: sites.py reads Reddit, X, YouTube, Instagram, TikTok, Threads, Bluesky, Telegram, Mastodon and Bilibili by URL, but finding the posts depends on `site:` dorks through web engines, which index social posts late and thinly.
+status 2026-11-26: videos done: the `youtube` engine (innertube's search, the web client) and `bilibili` (warm session, search.bilibili.com as the referer) in the `video` set, bilibili for zh. open: the social search (bluesky, mastodon, lemmy, hacker news comments, pullpush), niconico and the other video sources, podcasts, broadcasters, the nitter health list.
+
+why: sites/ reads Reddit, X, YouTube, Instagram, TikTok, Threads, Bluesky, Telegram, Mastodon and Bilibili by URL, but finding the posts depends on `site:` dorks through web engines, which index social posts late and thinly.
 
 how (two new engine sets, "social" and "video"):
 - Bluesky: `GET https://api.bsky.app/xrpc/app.bsky.feed.searchPosts?q=&limit=25&sort=latest|top&lang=&since=&until=`. public.api.bsky.app answers searchPosts with 403. page with `until=<oldest indexedAt>`, since cursor paging without a login got 403 (reports from July to September 2026); keep an optional app-password login in config for the day keyless search closes.
@@ -92,8 +98,8 @@ how (two new engine sets, "social" and "video"):
 - Lemmy: `GET https://lemmy.world/api/v3/search?q=&type_=Posts&sort=TopAll&limit=20`.
 - Hacker News comments: the Algolia API with `tags=comment`; the engine searches stories today.
 - Reddit: PullPush `https://api.pullpush.io/reddit/search/submission/?q=&size=25` answered, but knowledge.md dropped it on 2026-10-03 as a thin index that does not rank by relevance, so use it for recent posts in date order only. Arctic Shift search answered 422.
-- YouTube: InnerTube `POST https://www.youtube.com/youtubei/v1/search?prettyPrint=false` with `{"context":{"client":{"clientName":"WEB","clientVersion":"2.20251120.01.00","hl":"<lang>","gl":"<CC>"}},"query":"...","params":"EgIQAQ=="}`; results at `contents.twoColumnSearchResultsRenderer.primaryContents.sectionListRenderer.contents[].itemSectionRenderer.contents[].videoRenderer`. `params` `EgIoAQ==` keeps videos with subtitles, so a search with `read=N` reads transcripts through the existing player route. the upload-date sort (`CAISAhAB`) came back unsorted: sort on publishedTimeText. page 2 comes through the continuation token. fallback: `/results?search_query=&sp=EgIQAQ%253D%253D` with the `SOCS=CAI` cookie, whose ytInitialData sites.py already parses.
-- Bilibili: in one session, `GET https://www.bilibili.com/` first (it sets buvid3 and b_nut), then `GET https://api.bilibili.com/x/web-interface/search/type?search_type=video&keyword=&page=1&page_size=20` with `Referer: https://search.bilibili.com/` and 3 s or more between calls (3 of 3 answered code 0). knowledge.md's 412 of 2026-10-03 came without that warm-up. a non-JSON answer is risk control: rest 30 to 60 minutes. fallbacks: the signed `/x/web-interface/wbi/search/type` (w_rid and wts from the img_key and sub_key of `/x/web-interface/nav`, documented in bilibili-API-collect) or yt-dlp's `bilisearchN:` prefix.
+- YouTube (built 2026-11-26): InnerTube `POST https://www.youtube.com/youtubei/v1/search?prettyPrint=false` with `{"context":{"client":{"clientName":"WEB","clientVersion":"2.20251120.01.00","hl":"<lang>","gl":"<CC>"}},"query":"...","params":"EgIQAQ=="}`; results at `contents.twoColumnSearchResultsRenderer.primaryContents.sectionListRenderer.contents[].itemSectionRenderer.contents[].videoRenderer`. `params` `EgIoAQ==` keeps videos with subtitles, so a search with `read=N` reads transcripts through the existing player route. the upload-date sort (`CAISAhAB`) came back unsorted: sort on publishedTimeText. page 2 comes through the continuation token. fallback: `/results?search_query=&sp=EgIQAQ%253D%253D` with the `SOCS=CAI` cookie, whose ytInitialData sites/youtube.py already parses.
+- Bilibili (built 2026-11-26): in one session, `GET https://www.bilibili.com/` first (it sets buvid3 and b_nut), then `GET https://api.bilibili.com/x/web-interface/search/type?search_type=video&keyword=&page=1&page_size=20` with `Referer: https://search.bilibili.com/` and 3 s or more between calls (3 of 3 answered code 0). knowledge.md's 412 of 2026-10-03 came without that warm-up. a non-JSON answer is risk control: rest 30 to 60 minutes. fallbacks: the signed `/x/web-interface/wbi/search/type` (w_rid and wts from the img_key and sub_key of `/x/web-interface/nav`, documented in bilibili-API-collect) or yt-dlp's `bilisearchN:` prefix.
 - Niconico: `GET https://snapshot.search.nicovideo.jp/api/v2/snapshot/video/contents/search?q=&targets=title,description,tags&fields=contentId,title,description,viewCounter,startTime,lengthSeconds&_sort=-viewCounter&_limit=50&_context=<app name>`; a hit is `https://www.nicovideo.jp/watch/<contentId>`. SearXNG's niconico.py xpath no longer matches the HTML.
 - more video: Dailymotion `https://api.dailymotion.com/videos?search=&fields=id,title,url,created_time,duration&limit=20`, SepiaSearch for PeerTube `https://sepiasearch.org/api/v1/search/videos?search=&count=20`, Bing videos `https://www.bing.com/videos/asyncv2?q=&async=content&first=0&count=35`, Sogou video `https://v.sogou.com/api/video/shortVideoV2?query=&page=1&pagesize=20`, iQiyi `https://mesh.if.iqiyi.com/portal/lw/search/homePageV3?key=&current_page=1&mode=1&source=input&pageNum=1&pageSize=25`.
 - podcasts: iTunes Search `https://itunes.apple.com/search?term=&media=podcast&entity=podcast|podcastEpisode&country=&limit=50` (Apple documents about 20 calls a minute, so 3 s apart) and fyyd `https://api.fyyd.de/0.2/search/episode?term=`; episode text from the feed's `<podcast:transcript>` link [how many feeds carry it: unverified].
@@ -121,6 +127,8 @@ effort: M. where: inside (files.py, crawl.py, links.py). from: Crawl4AI, SearXNG
 
 #### 6. science: full text, open-access PDFs, regional literature, citation graph
 
+status 2026-11-26: partly done. the `europepmc` engine (in the new `medical` set) and the `paper` tool: metadata from citation tags, crossref, openalex, europe pmc and arxiv, and the open full text through the article page, openalex, semantic scholar, pmc's jats (ncbi efetch, then europe pmc), biorxiv and medrxiv, arxiv, core and an author's copy. unpaywall is left out on purpose (it wants an email address in every request). open: doaj, openaire, the regional sources, paper_graph, code for a paper, venue flags.
+
 why: the science set is pubmed, arxiv, openalex and crossref, with semanticscholar by name. nothing in it searches full text, finds the open-access PDF of a DOI, covers Japanese, Russian, Portuguese or Spanish literature, walks citations or links a paper to its code.
 
 how:
@@ -138,7 +146,7 @@ effort: M (S per engine, M for paper_graph). where: inside (engines/, a paper_gr
 
 #### 7. dates and freshness on hits and pages
 
-why: `Hit` carries title, URL, snippet and engines, and no date. `Page.date` is trafilatura's guess, which dated Wikipedia's World War II article 2001-11-10 and named its author "Authority control databases" (knowledge.md §8). `time=` is applied by some engines only, and the reply cannot say how many hits are dated. one `CACHE_TTL_S` (86,400 s) keeps news and prices as long as a manual.
+why: `Hit` carries title, URL, snippet and engines, and no date. `Page.date` is trafilatura's guess, which dated Wikipedia's World War II article 2001-11-10 (TODO.md); an author guess the page does not back ("Authority control databases" on the same article) is dropped since 2026-11-24, a date is not checked. `time=` is applied by some engines only, and the reply cannot say how many hits are dated. one `CACHE_TTL_S` (86,400 s) keeps news and prices as long as a manual.
 
 how:
 - `Hit.date` and `date_source` (engine API field, parsed from the snippet, or none); "dated N/M" in the summary; a note when `time=` is set and most hits are undated.
@@ -149,6 +157,8 @@ how:
 effort: M. where: inside (models.py, search.py, fetch.py, state.py). from: free-search-mcp, Jina MCP, Exa MCP, Tavily MCP.
 
 #### 8. news engines and a news set
+
+status 2026-11-26: done for google news and bing news (the `news` set), with google's link decoding as described below: fetch reads a google news link as the publisher's page and cites its url. open: gdelt, duckduckgo news, tagesschau.
 
 why: weltsuche has no news engine; `time: "day"` on the web engines is the only freshness tool (playbooks.md, "news and fresh things").
 
@@ -184,7 +194,7 @@ effort: S per engine. where: inside (engines/, config.example.py, suggest.py). f
 
 #### 10. code search across public repositories
 
-why: repo.py reads one repository well and hands whole-repository grep of big ones to grep.app. across repositories weltsuche has grep.app (GitHub default branches only) and github_code (needs the gh login). nothing searches by regex, symbol, commit or diff across repositories, searches code outside GitHub, or answers questions about a repository.
+why: repo/ reads one repository well and hands whole-repository grep of big ones to grep.app. across repositories weltsuche has grep.app (GitHub default branches only) and github_code (needs the gh login). nothing searches by regex, symbol, commit or diff across repositories, searches code outside GitHub, or answers questions about a repository.
 
 how:
 - Sourcegraph, anonymous: `GET https://sourcegraph.com/.api/search/stream?q=<query>&v=V3&display=<n>` with `Accept: text/event-stream`; events `matches` (repository, path, commit, repoStars, lineMatches), `filters`, `progress` and `done`. filters: `repo:^github\.com/o/r$`, `file:`, `lang:`, `case:yes`, `patterntype:regexp`, `count:N`, `timeout:15s`; also `type:symbol`, `type:commit` and `type:diff select:commit.diff.added <term>`. `<library> lang:python select:repo count:30 timeout:15s` answers "who uses this library" (30 repositories in 0.5 s for curl_cffi). forks and archived repositories are left out unless the query adds `fork:yes archived:yes`; small repositories are not indexed, so fall through to the next source. GraphQL fallback: `POST https://sourcegraph.com/.api/graphql`. it sends no rate headers: 1 or 2 requests at once, cache by (query, commit). its MCP endpoint needs a token.
@@ -197,7 +207,7 @@ how:
 - one JSON-RPC helper for grep.app, DeepWiki, GitMCP, Context7 and the HF MCP: initialize when the server is stateful, `tools/call`, parse SSE and plain JSON.
 - each of these services sees the queries: one config switch per service.
 
-effort: M. where: inside (engines/, repo.py). from: sweep 2 (Sourcegraph, searchcode, DeepWiki, GitMCP, Context7, Debian Code Search, Searchfox, Elixir, jsDelivr, Software Heritage).
+effort: M. where: inside (engines/, repo/). from: sweep 2 (Sourcegraph, searchcode, DeepWiki, GitMCP, Context7, Debian Code Search, Searchfox, Elixir, jsDelivr, Software Heritage).
 
 #### 11. find_projects: sources it does not ask yet
 
@@ -220,6 +230,8 @@ effort: M. where: inside (projects.py). from: sweep 2 (SimRepo, Sourcegraph, MCP
 
 #### 12. touchdown 1: capture a page's API calls and replay them
 
+status 2026-11-26: the light part is done. `inspect(url, wait_s, match, max_calls)` records a page's xhr and fetch calls in camoufox, each with a `replay` for http_request; cookie values become `{cookie:NAME}` and other secrets `{withheld:NAME}`, which http_request fills in only for that session and the host they were captured on, from this process's memory. open: the capture store with HAR files, `from_capture`, websocket frames, `wait_for` and `search=`, the in-page fetch, the script scan, the handoff files.
+
 why: http_request (request.py) sends any request through weltsuche's sessions, profiles and tolls, but the model has to know the endpoint. browser.py records main-frame document responses only, so the API calls a JavaScript app makes stay invisible, and a failed fetch hands the model nothing to continue from.
 
 how (camoufox 0.5.9, Playwright 1.62.0 and curl_cffi are installed):
@@ -228,7 +240,7 @@ how (camoufox 0.5.9, Playwright 1.62.0 and curl_cffi are installed):
 - during every browser rescue, keep the last 30 or so xhr and fetch entries; a fetch that still fails names the capture id and HAR path in its error.
 - `http_request(from_capture="<id>#<n>", ...)`: method, URL, headers and body of a captured call with only the given fields patched (`page=2`, `q=...`). each reply also prints the same request as a `curl-impersonate` command and a 5-line curl_cffi snippet, so the work can go on in Bash.
 - in-page fetch for walled APIs: `page.evaluate("async ([u,o]) => { const r = await fetch(u,o); return {s: r.status, h: [...r.headers], b: await r.text()} }", [url, opts])` runs on Firefox's own network stack. `context.request` and `page.request` go through Node's http module (Playwright's server/fetch.ts), so their TLS fingerprint is Node's.
-- script scan without rendering: fetch the page's `<script src>` bundles from the same host or CDN and look for quoted `/api/`, `/graphql` and `/v1/` paths, `fetch(`, `axios.get(`, `.open("GET"`, and public search keys (x-algolia-application-id with x-algolia-api-key, Typesense, Meilisearch). sitesearch.py already scans scripts for Algolia DocSearch; generalize that code. jsluice (BishopFox, MIT) is the reference extractor.
+- script scan without rendering: fetch the page's `<script src>` bundles from the same host or CDN and look for quoted `/api/`, `/graphql` and `/v1/` paths, `fetch(`, `axios.get(`, `.open("GET"`, and public search keys (x-algolia-application-id with x-algolia-api-key, Typesense, Meilisearch). sitesearch/platforms.py already scans scripts for Algolia DocSearch; generalize that code. jsluice (BishopFox, MIT) is the reference extractor.
 - handoff files for the separate MCP (gap 15): HAR 1.2, a Netscape cookies.txt and the browser's user agent (`browser.user_agent` exists). import a Playwright storage_state JSON into the curl jars, so a login done in Playwright MCP or Scrapling carries over.
 - a zero-code variant: `new_context(record_har_path=..., record_har_content="attach")` [unverified on camoufox's Juggler build].
 - safety: GET and HEAD by default; POST allowed and said in the reply; a jar's cookies never go to another registrable domain; Authorization and Cookie values are redacted in replies.
@@ -245,9 +257,11 @@ how:
 - learned fetch tiers per domain (wigolo): record which rung worked (direct, profile X, jina, browser, archive) and start there for N days; unlearn when a cheaper rung succeeds again.
 - learned actions (Stagehand's cache): a selector or click path that got past an interstitial, stored per site.
 
-effort: M. where: inside (state.py, engines/__init__.py, fetch.py, sitesearch.py). from: unbrowse, SearXNG, wigolo, Stagehand, browser-harness (domain skills).
+effort: M. where: inside (state.py, engines/__init__.py, fetch.py, sitesearch/). from: unbrowse, SearXNG, wigolo, Stagehand, browser-harness (domain skills).
 
 #### 14. fewer tokens per answer: subagent, topic skills, scriptable CLI
+
+status 2026-11-26: the topic skills exist (files, travel, shopping, projects, social, science, legal, news, each `skills/weltsuche-<topic>/SKILL.md`). open: the quick-search agent, the playbooks, the parameter coaching, code mode.
 
 why: every research reply lands in the main context (research declares 100,000 characters). the plugin ships one skill and no agent, and the CLI has no research, links or JSON output, so Claude cannot fan out queries from Bash and filter them before reading.
 
@@ -292,7 +306,7 @@ effort: M. where: inside (fetch.py, research.py). from: GPT Researcher, Crawl4AI
 
 #### 17. merge and ranking
 
-why: `search.merge` adds weight/(rank+1) per engine on normalized URLs and multiplies by 1 + 0.5 for each extra engine. the same article under bbc.co.uk and bbc.com, an AMP copy or a retitled reprint stay separate hits. an engine answering with off-topic hits is caught only by the decoy check (no hit mentions any query token), which also takes typo corrections for decoys (knowledge.md §8). research.pick goes round-robin by rank alone.
+why: `search.merge` adds weight/(rank+1) per engine on normalized URLs and multiplies by 1 + 0.5 for each extra engine. the same article under bbc.co.uk and bbc.com, an AMP copy or a retitled reprint stay separate hits. an engine answering with off-topic hits is caught only by the decoy check (no hit mentions any query token), which also takes typo corrections for decoys (TODO.md). research.pick goes round-robin by rank alone.
 
 how:
 - dedupe beyond the URL: title token-set similarity of 0.92 or more (rapidfuzz is not installed; a token-set ratio over `engines.common.query_tokens`, or difflib, does it), country TLDs collapsed (bbc.co.uk = bbc.com), http and https and AMP variants merged.
@@ -307,7 +321,7 @@ effort: M. where: inside (search.py, research.py, engines/brave.py). from: free-
 
 #### 18. adaptive pacing, quota headers and parser drift warnings
 
-why: spacing is fixed: `ENGINE_GAP_S` 5 s plus 0.4 to 1.6 s of jitter, rests of 600, 3,600 and 120 s. knowledge.md §8 records brave, duckduckgo and yandex resting quickly while five sessions searched, and names a per-engine gap as the fix. several APIs announce their remaining quota in headers that only some modules read.
+why: spacing is fixed: `ENGINE_GAP_S` 5 s plus 0.4 to 1.6 s of jitter, rests of 600, 3,600 and 120 s. brave, duckduckgo and yandex rested quickly while five sessions searched (2026-09-29); brave got a fixed gap of its own, `ENGINE_GAPS` (15 s, as google_news), which config.example.py calls only a floor. several APIs announce their remaining quota in headers that only some modules read.
 
 how:
 - per engine: record every 429 and captcha in state (engine, wait, retry count, success, error type, like Local Deep Research's RateLimitAttempt) and set the gap to the smallest wait that keeps the success rate above 0.9; double it on a 429 or honour Retry-After, and ease it after successes (Scrapling's AutoThrottle).
@@ -319,6 +333,8 @@ how:
 effort: M. where: inside (state.py, net.py, engines/__init__.py, app.py). from: Scrapling, Local Deep Research, free-search-mcp, 4get, SearXNG.
 
 #### 19. shops: price comparison and currency conversion
+
+status 2026-11-26: geizhals (de, at; eu offers elsewhere) and idealo (de, at, fr, it, es, gb) are engines in the `shopping` set. open: kakaku, smzdm, danawa, pricespy, currency conversion, app and game prices.
 
 why: the shop engines are amazon, ebay, kleinanzeigen and airbnb. the price comparison sites that sources.md and playbooks.md name (geizhals, idealo, kakaku, smzdm, danawa, pricespy) have no engine, and prices from different stores come in different currencies. none of the four sweeps measured shop endpoints, so this gap needs its own measurement pass.
 
@@ -336,7 +352,7 @@ why: maps.py (Google Maps first, then Nominatim, Photon, Overpass, OSRM, FOSSGIS
 
 how:
 - QLever osm-planet when the mirrors stall: `GET https://qlever.dev/api/osm-planet?query=PREFIX osmkey: <https://www.openstreetmap.org/wiki/Key:> SELECT ?osm WHERE { ?osm osmkey:amenity "cafe" ; osmkey:name ?n } LIMIT 50` with `Accept: application/sparql-results+json` (0.9 s). "near a point" needs QLever's geof:distance [unverified].
-- Transitous: `/api/v1/geocode?text=` finds stops; its current docs name `/api/v5/plan`, `/api/v5/stoptimes` and an MCP endpoint at `https://api.transitous.org/api/mcp` (reported). since 2026-07-17 it rejects generic user agents (maps.py's `OPEN_UA` names the application); heavy use (about 720 plans a day) needs an agreement; credit transitous.org/sources.
+- Transitous: `/api/v1/geocode?text=` finds stops; its current docs name `/api/v5/plan`, `/api/v5/stoptimes` and an MCP endpoint at `https://api.transitous.org/api/mcp` (reported). since 2026-07-17 it rejects generic user agents; heavy use (about 720 plans a day) needs an agreement; credit transitous.org/sources.
 - Nominatim's usage policy forbids autocomplete, so place suggestions go to Photon; suggest.py does not call Nominatim today, and should not start.
 - weather, as a tool or a record source (gap 23): Open-Meteo geocoding `https://geocoding-api.open-meteo.com/v1/search?name=&count=3&language=`, forecast `https://api.open-meteo.com/v1/forecast?latitude=&longitude=&current=temperature_2m,weather_code&daily=temperature_2m_max,temperature_2m_min,precipitation_sum&timezone=auto&forecast_days=7` (600 calls a minute), history `https://archive-api.open-meteo.com/v1/archive?latitude=&longitude=&start_date=&end_date=&daily=temperature_2m_max` for checking claims like "38 °C in Seville on that day". second opinions: MET Norway `https://api.met.no/weatherapi/locationforecast/2.0/compact?lat=&lon=` (identifying UA), Bright Sky `https://api.brightsky.dev/current_weather?lat=&lon=` (DWD data), wttr.in `?format=j1`.
 - do not add db.transport.rest (its README says it is not operational; the v6 host is NXDOMAIN) or Apple Maps through DuckDuckGo's MapKit token (sweep 1 proposed it; it is someone else's credential, and sweep 4 rejected it).
@@ -353,6 +369,8 @@ how: `GET https://patents.google.com/xhr/query?url=<urlencoded inner query>&exp=
 effort: S. where: inside (engines/patents.py, a "patents" set or the science set). from: free-search-mcp (the vertical idea), sweep 4.
 
 #### 22. books and search inside books
+
+status 2026-11-26: partly done: the `openlibrary` engine (the `books` set). open: open library's search inside books, the internet archive, the dnb's sru. google books stays out (keyless quota 0, 2026-11-26).
 
 why: there is no book engine, and only the full text of scanned books answers "which book contains this sentence".
 
@@ -380,6 +398,8 @@ effort: M. where: inside (search.py, config.example.py). from: Brave Search MCP,
 
 #### 25. images
 
+status 2026-11-26: partly done: the `bing_images` engine (the `images` set), asked first as safari, since chrome got empty answers and decoy images. open: openverse, wikimedia commons, thumbnails as image content.
+
 why: there is no image search, which product identification, places and diagrams need.
 
 how: Bing `GET https://www.bing.com/images/async?q=&first=<1, 36, 71 ...>&count=35&mmasync=1&setlang=&cc=`; each `ul.dgControl_list li a.iusc` carries an `m` attribute with JSON {murl, purl, turl, desc}; time filter `qft=filterui:age-lt<minutes>` [unverified]. Openverse `https://api.openverse.org/v1/images/?q=&page_size=20&format=json` (CC licences per image; it answered 504 with retry-after 120 twice, so rest it on 504). Wikimedia Commons `https://commons.wikimedia.org/w/api.php?action=query&format=json&generator=search&gsrsearch=&gsrnamespace=6&gsrlimit=20&prop=imageinfo&iiprop=url|size|mime|extmetadata`. DuckDuckGo's i.js answers 202 with a challenge even with a valid vqd, so leave it out. optional: the top N thumbnails as MCP image content, so the model can judge them [whether Claude Code passes them to the model: unverified].
@@ -395,7 +415,7 @@ how (small adapters behind gap 23's router):
 - companies: GLEIF `https://api.gleif.org/api/v1/lei-records?filter[fulltext]=&page[size]=20`; France `https://recherche-entreprises.api.gouv.fr/search?q=&per_page=10`; Norway `https://data.brreg.no/enhetsregisteret/api/enheter?navn=&size=10`; Finland `https://avoindata.prh.fi/opendata-ytj-api/v3/companies?name=`; Czechia ARES (POST); Switzerland Zefix (POST; it matches fuzzily, "nestle" ranked "Nestler" first); US EDGAR full text `https://efts.sec.gov/LATEST/search-index?q="<phrase>"&forms=10-K` and `https://www.sec.gov/files/company_tickers.json` (the SEC wants a UA with a name and an email: a generic contact, never a person's); UK Companies House through its HTML search. OpenCorporates needs a token.
 - apps: App Store search and reviews `https://itunes.apple.com/<cc>/rss/customerreviews/id=<trackId>/sortby=mostrecent/json`; Google Play `https://play.google.com/store/search?q=&c=apps&hl=&gl=` (parse the details links and AF_initDataCallback, not class names); F-Droid `https://search.f-droid.org/?q=`; Steam; Firefox add-ons; Flathub `POST https://flathub.org/api/v2/search`.
 - music: MusicBrainz `https://musicbrainz.org/ws/2/recording?query=&fmt=json` (Lucene syntax, 1 request a second, identifying UA), Deezer `https://api.deezer.com/search?q=`, Discogs `https://api.discogs.com/database/search?q=` (25 a minute without a token), LRCLIB lyrics `https://lrclib.net/api/search?q=`, Genius `https://genius.com/api/search/song?q=`, Radio Browser and Mixcloud.
-- film: IMDb suggestions `https://v2.sg.media-imdb.com/suggestion/<first letter>/<query>.json`, with ratings and votes from QLever's imdb backend; sites.py already reads IMDb pages through its GraphQL API.
+- film: IMDb suggestions `https://v2.sg.media-imdb.com/suggestion/<first letter>/<query>.json`, with ratings and votes from QLever's imdb backend; sites/imdb.py already reads IMDb pages through its GraphQL API.
 
 effort: L in total, S per adapter. where: inside (engines/, record sources). from: sweep 4 (statistics, companies, apps, music entries), SearXNG.
 
@@ -430,13 +450,15 @@ effort: M. where: inside, opt-in. from: Keenable, You.com, AnySearch, Exa MCP, P
 
 #### 30. a second TLS stack and a Chromium engine
 
-why: when every curl_cffi profile and camoufox are refused (ebay's Akamai, knowledge.md §8; camoufox's README says some WAFs test SpiderMonkey's behaviour), nothing else is left to try.
+why: when every curl_cffi profile and camoufox are refused (ebay's Akamai, TODO.md; camoufox's README says some WAFs test SpiderMonkey's behaviour), nothing else is left to try.
 
 how: measure first, against the walled set of the eval suite. add one more transport at most: httpcloak (MIT, 1.7.4, win_amd64 wheel; Chrome 133 and 141 to 158, Firefox 133 and 148 without HTTP/3, Safari presets; sessions keep TLS resumption tickets), primp (MIT, 2.0.1) or wreq (Apache-2.0, 0.13.0). a Chromium engine: patchright (Apache-2.0, 1.64.4); it imports separately, so camoufox's `playwright<1.63` pin holds; `patchright install chromium`; headed mode is recommended and console messages are disabled. not: hrequests (no release since 2024-12-01), undetected-chromedriver (last release 2024-02-17), nodriver or zendriver inside weltsuche (AGPL-3.0; fine inside the separate MCP), CloakBrowser.
 
 effort: M. where: inside, behind a config switch. from: sweep 3 (httpcloak, primp, wreq, tls-client, patchright, zendriver, CloakBrowser).
 
 #### 31. a light JavaScript renderer: Lightpanda and the Windows alternatives
+
+status 2026-11-26: servo-fetch and Obscura were measured on 2026-11-25 (31a) and neither was added; Lightpanda stays out (no Windows build). the item stays open in TODO.md for the day memory becomes the limit.
 
 why: camoufox takes 2.41 GB on disk here and 6 to 37 s per render (browser.py's note of 2026-11-24), while friendly SPAs and docs sites need JavaScript but no stealth.
 
@@ -510,7 +532,7 @@ if WSL2 is installed later, or weltsuche runs on Linux or macOS:
 | source | why not |
 |---|---|
 | Apple Maps POIs through DuckDuckGo's MapKit token | someone else's credential (sweep 1 proposed it, sweep 4 rejected it) |
-| Google Books API without a key | 429 "Quota exceeded" twice; the shared anonymous quota has been near zero since September 2026 (reports from calibre-web users and others) |
+| Google Books API without a key | 429 "Quota exceeded" twice; the shared anonymous quota has been near zero since September 2026 (reports from calibre-web users and others), and was 0 on 2026-11-26 |
 | Anna's Archive | annas-archive.org NXDOMAIN (serverHold, January 2026), .li parked after deletion, .gl behind a DDoS-Guard 403; a US injunction in January 2026; fake mirrors |
 | db.transport.rest | its README says the API is not operational; v6.db.transport.rest is NXDOMAIN |
 | OSS Insight API | shuts down on 2026-12-04; its trending data has been empty since 2026-03-01 |
@@ -521,7 +543,7 @@ if WSL2 is installed later, or weltsuche runs on Linux or macOS:
 | DuckDuckGo i.js (images) | 202 with a challenge even with a valid vqd |
 | Sogou WeChat search, Reuters' search API | an empty 200 after a warm-up; 401 behind DataDome |
 | Espacenet OPS, Podcast Index, OpenCorporates, the BASE API | need a registration, a key or an allowed IP |
-| SearXNG public instances as a backend | 0 of 40 served JSON in weltsuche's own test |
+| SearXNG public instances as a backend | 0 of 40 served JSON in weltsuche's own test; since 2026-11-26 their html results pages are the last step of `SEARCH_ESCALATION`, asked only when every web engine failed, or (since 2026-11-28, `SEARCH_ESCALATION_GLOBAL_INDEX`) every engine of the global index failed or found nothing while the language's own engines answered |
 | unbrowse, CloakBrowser, Sourcebot v6 | telemetry on by default or impossible to turn off; CloakBrowser is a closed binary that needs a license key |
 | browser-use, chrome-devtools-mcp | telemetry or usage statistics on by default, and both need Chrome, which is not installed |
 | Stagehand | needs its own LLM key for every action while Claude is already the agent |
@@ -585,8 +607,8 @@ licences: SearXNG, 4get, wigolo, ecosyste.ms, swh-web, Lightpanda, nodriver and 
 | [Debian Code Search](https://codesearch.debian.net/grep), Searchfox, Bootlin Elixir | regex search over all Debian sources, Firefox and the Linux kernel (10) | dcs licence [unverified]; Elixir AGPL-3.0 | plain text or JSON | tested 2026-11-24 |
 | [Software Heritage](https://archive.softwareheritage.org/api/) | origin search across forges, rescue of deleted repositories (10) | swh-web AGPL-3.0 | 1 to 8 s per call | tested 2026-11-24 |
 | [repo-compass](https://github.com/exordor/repo-compass) | the facet method and the health score for similar projects (11) | MIT | Claude Code plugin | 0 stars: a method reference, not a dependency |
-| [repomix](https://github.com/yamadashy/repomix) | packing a repository and grepping the packed file; MCP mode (repo.py covers the reading) | MIT | Node 22+, git | v1.19.0, 29k stars |
-| [gitingest](https://gitingest.com/) | a hosted repository digest (repo.py covers the reading) | MIT | REST | API tested 2026-11-24 |
+| [repomix](https://github.com/yamadashy/repomix) | packing a repository and grepping the packed file; MCP mode (repo/ covers the reading) | MIT | Node 22+, git | v1.19.0, 29k stars |
+| [gitingest](https://gitingest.com/) | a hosted repository digest (repo/ covers the reading) | MIT | REST | API tested 2026-11-24 |
 | [boyter/cs](https://github.com/boyter/cs) | ranked local code search over an extracted repository (10) | MIT | Go binary, Windows zips | v3.2.0 on 2026-11-09 |
 | [LibHunt](https://www.libhunt.com/) and OpenAlternative | weak "alternatives to" signals (11) | proprietary sites | HTML | checked 2026-11-24 |
 | [OpenDigger](https://github.com/X-lab2017/open-digger) | OpenRank and activity per repository (11) | Apache-2.0 | static JSON | data of 2026-11-02 |

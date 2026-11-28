@@ -1,0 +1,31 @@
+{
+ "code": 0,
+ "message": "OK",
+ "ttl": 1,
+ "data": {
+  "page": 1,
+  "pagesize": 20,
+  "result": [
+   {
+    "type": "video",
+    "author": "huanying752",
+    "bvid": "BV1DC4HeTEpo",
+    "title": "【全12集】<em class=\"keyword\">故宫</em>  <em class=\"keyword\">纪录片</em>",
+    "description": "",
+    "play": 77764,
+    "pubdate": 1726153017,
+    "duration": "220:56"
+   },
+   {
+    "type": "video",
+    "author": "高胃酸Jim",
+    "bvid": "BV1ja411h7TJ",
+    "title": "央视大型<em class=\"keyword\">纪录片</em>《<em class=\"keyword\">故宫</em>》The Palace Museum--2005年版（第一集：肇建紫禁城）",
+    "description": "https://tv.cctv.com/\n纪录片《故宫》The Palace Museum--2005年版共12集。\n1925年10月，紫禁城完成了从皇宫到故宫博物院的历史转变。2005年10月，故宫博物院迎来了建院80周年。为了隆重纪念这",
+    "play": 500757,
+    "pubdate": 1646229401,
+    "duration": "46:7"
+   }
+  ]
+ }
+}

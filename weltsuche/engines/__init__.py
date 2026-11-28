@@ -6,6 +6,13 @@ an engine module exports:
     HOME        str, the referer a person would arrive from
     WEIGHT      float, optional, how much a hit counts in the merge (default 1.0)
     BREAKER     str, optional, the engine it rests and is spaced with (default NAME)
+    breaker_for function(region) -> str, optional, the breaker of a search in
+                that region in place of BREAKER (amazon: one per store)
+    LOOSE_MATCHES bool, optional: it answers a query it has nothing for with
+                its nearest matches (idealo), noted as weak matches, not a decoy
+    HIDDEN_MATCHES bool, optional: a json api that matches a query through
+                synonyms or fields its hits do not show (pubchem, uniprot);
+                its hits are not judged for decoys, which results pages serve
     PARAMS      dict, optional, the filters it takes: name -> choices or kind
                 (common.check_params); then search() takes them as `params`
     UNAPPLIED   dict, optional, name -> the choices of PARAMS it takes but
@@ -53,10 +60,15 @@ from pydantic import ValidationError
 
 from .. import browser, net, onion, tor
 from ..models import EngineStatus, Hit
+from ..text import excerpt, visible_text
 from . import (ahmia, airbnb, amazon, arxiv, baidu, bing, brave, codeberg, crates, crossref, csdn, darksearch, daum,
-               duckduckgo, ebay, github, github_code, gitlab, google, grepapp, hackernews, habr, juejin, kleinanzeigen,
+               duckduckgo, ebay, geizhals, github, github_code, gitlab, google, grepapp, hackernews, habr, idealo,
+               juejin, kleinanzeigen,
                marginalia, naver, naver_blog, notevil, npm, openalex, pubmed, qiita, semanticscholar, seznam, so360,
                stackexchange, startpage, v2ex, velog, wikipedia, yahoo, yandex, zenn)
+from . import bailii, chembl, clinicaltrials, courtlistener, ema, eurlex, europepmc, ncbi_gene, openfda, pubchem
+from . import rechtsinformationen, uniprot
+from . import bilibili, bing_images, bing_news, google_news, openlibrary, youtube
 from .common import NeedsLogin, ParseError, QueryError, check_params, clean_hits, looks_relevant
 
 log = logging.getLogger("weltsuche.engines")
@@ -68,7 +80,10 @@ MODULES = {m.NAME: m for m in (
     github, github_code, grepapp, codeberg, gitlab, npm, crates,
     hackernews, stackexchange, qiita, zenn, juejin, csdn, v2ex, habr, velog,
     pubmed, arxiv, openalex, crossref, semanticscholar,
-    amazon, ebay, kleinanzeigen, airbnb,
+    europepmc, clinicaltrials, openfda, ema, uniprot, ncbi_gene, chembl, pubchem,
+    courtlistener, eurlex, bailii, rechtsinformationen,
+    google_news, bing_news, youtube, bilibili, bing_images, openlibrary,
+    amazon, ebay, kleinanzeigen, geizhals, idealo, airbnb,
     ahmia, darksearch, notevil,
 )}
 
@@ -168,10 +183,11 @@ async def _take_turn(breakers, bucket, gap, end, what):
     await asyncio.sleep(wait)
 
 
-async def _spaced(breakers, config, breaker, site_query, end):
+async def _spaced(breakers, config, breaker, site_query, end, engine=None):
     """the turns a request of `breaker` waits for besides its own slot, up
     to `end` (time.monotonic): the site: bucket for a site: query, the
-    engine's ENGINE_GAPS bucket."""
+    ENGINE_GAPS bucket of the breaker, or of `engine` when its breaker has
+    no gap of its own."""
     # site: queries are spaced wider on a carrier: a burst of eight at
     # ENGINE_GAP_S drew startpage's captcha and duckduckgo's anomaly page
     # (2026-09-29)
@@ -179,10 +195,12 @@ async def _spaced(breakers, config, breaker, site_query, end):
         await _take_turn(breakers, f"{breaker} site:", config.SITE_GAP_S, end,
                          f"the site: queries of {breaker} (SITE_GAP_S)")
     # brave answered 429 after four to eight searches 5 s apart
-    # (2026-10-12), and after two or three 45-90 s apart (2026-11-24)
-    if config.ENGINE_GAPS.get(breaker):
-        await _take_turn(breakers, f"{breaker} searches", config.ENGINE_GAPS[breaker], end,
-                         f"the searches of {breaker} (ENGINE_GAPS)")
+    # (2026-10-12), and after two or three 45-90 s apart (2026-11-24).
+    # by the engine's name too: amazon's breaker is one per store
+    # (amazon:amazon.de), and ENGINE_GAPS["amazon"] spaced none of them (review 2026-11-27)
+    gap = config.ENGINE_GAPS.get(breaker) or config.ENGINE_GAPS.get(engine)
+    if gap:
+        await _take_turn(breakers, f"{breaker} searches", gap, end, f"the searches of {breaker} (ENGINE_GAPS)")
 
 
 # carriers for the fallback of an engine whose own site refuses this client:
@@ -477,6 +495,34 @@ def browser_hits(parse, rendered, n, keep=None):
     return ([], problems) if empty else (None, problems or ["no page to read"])
 
 
+def breaker_of(mod, name, region):
+    """the breaker an engine rests under for a search in `region`: its own
+    breaker_for(region) (one per amazon store), its BREAKER, or its name."""
+    pick = getattr(mod, "breaker_for", None)
+    return pick(region) if pick is not None else getattr(mod, "BREAKER", name)
+
+
+def browser_bucket(mod, name, region):
+    """the bucket an engine's results pages in the real browser are spaced
+    and rest under, apart from its own client."""
+    return f"browser:{breaker_of(mod, name, region)}"
+
+
+def _engine_params(name, mod, params):
+    """(the filters of `params` the engine module is sent, a note on the
+    others): those its PARAMS do not take, and the values it takes but
+    cannot apply (UNAPPLIED, yahoo's time=year), are named, not sent.
+    QueryError for a value check_params refuses."""
+    used, unused = check_params(name, getattr(mod, "PARAMS", None) or {}, params)
+    # a value the engine takes but cannot apply was dropped in silence before (review 2026-11-24)
+    unapplied = [f"{k}={v}" for k, v in used.items() if v in getattr(mod, "UNAPPLIED", {}).get(k, ())]
+    used = {k: v for k, v in used.items() if f"{k}={v}" not in unapplied}
+    note = "; ".join(x for x in (f"not used by this engine: {', '.join(unused)}" if unused else "",
+                                 f"not applied by this engine, which has no such filter: {', '.join(unapplied)}"
+                                 if unapplied else "") if x)
+    return used, note
+
+
 async def _cached(cache, key, ttl):
     raw = await cache.get(key, ttl)
     if raw is None:
@@ -490,7 +536,18 @@ async def _cached(cache, key, ttl):
 
 async def run(name, http, breakers, cache, config, query, lang, region, n, params=None):
     """run one engine with breaker, spacing, cache and classification.
-    returns (hits, EngineStatus); the status is what the model is shown."""
+    returns (hits, EngineStatus); the status is what the model is shown.
+    its requests rotate browser profiles on a wall too (net.ROTATE_ON_WALL):
+    an engine reads its answers itself (check=False), and net.Http rotated
+    only for check=True callers, so one walled fingerprint rested the engine."""
+    token = net.ROTATE_ON_WALL.set(True)
+    try:
+        return await _run(name, http, breakers, cache, config, query, lang, region, n, params)
+    finally:
+        net.ROTATE_ON_WALL.reset(token)
+
+
+async def _run(name, http, breakers, cache, config, query, lang, region, n, params=None):
     # when search.py stops waiting for this run: no queue turn is claimed and
     # no fallback carrier asked past it
     end = time.monotonic() + float(config.ONION_SEARCH_DEADLINE_S if is_onion(name)
@@ -521,22 +578,17 @@ async def run(name, http, breakers, cache, config, query, lang, region, n, param
         param_mod = mods[carrier]
     elif name in mods:
         # an engine that shares a site with another (naver_blog) rests with it
-        ask, breaker, via = mods[name].search, getattr(mods[name], "BREAKER", name), ""
+        ask, breaker, via = mods[name].search, breaker_of(mods[name], name, region), ""
         browser_mod, browser_query, browser_keep = mods[name], query, None
         fallback_mod = param_mod = mods[name]
     else:
         return [], EngineStatus(engine=name, ok=False, count=0, note=f"unknown engine; known: {', '.join(names(config))}")
 
-    allowed = getattr(param_mod, "PARAMS", None)
     try:
-        used, unused = check_params(name, allowed or {}, params)
+        # a filter this engine does not take is named in its status, not silently dropped
+        used, unused_note = _engine_params(name, param_mod, params)
     except QueryError as e:
         return [], EngineStatus(engine=name, ok=False, count=0, note=f"the engine rejected the query, rephrase or use another engine: {e}")
-    # a value the engine takes but cannot apply (yahoo knows no year) is
-    # named in its status and not sent; it was dropped in silence before
-    # (review 2026-11-24)
-    unapplied = [f"{k}={v}" for k, v in used.items() if v in getattr(param_mod, "UNAPPLIED", {}).get(k, ())]
-    used = {k: v for k, v in used.items() if f"{k}={v}" not in unapplied}
     if site:
         fallback_mod.FALLBACK_PARAMS = dict(used)
     # the safe-search level is weltsuche's setting, no caller's filter, so it
@@ -545,10 +597,6 @@ async def run(name, http, breakers, cache, config, query, lang, region, n, param
         used["safe"] = config.SAFE_SEARCH
     if used:
         ask = functools.partial(ask, params=used)
-    # a filter this engine does not take is named, not silently dropped
-    unused_note = "; ".join(x for x in (f"not used by this engine: {', '.join(unused)}" if unused else "",
-                                        f"not applied by this engine, which has no such filter: {', '.join(unapplied)}"
-                                        if unapplied else "") if x)
     through_tor = is_onion(name)
     if through_tor and onion.query_refused(query):
         return [], EngineStatus(engine=name, ok=False, count=0, note=onion.query_refused(query))
@@ -602,7 +650,7 @@ async def run(name, http, breakers, cache, config, query, lang, region, n, param
 
     started = time.monotonic()
     try:
-        await _spaced(breakers, config, breaker, bool(site) or bool(_SITE_OPERATOR.search(query)), end)
+        await _spaced(breakers, config, breaker, bool(site) or bool(_SITE_OPERATOR.search(query)), end, name)
         hits = clean_hits(await ask(http, query, lang, region, n), n)
     except net.Resting as e:
         # a sibling request of this search ran into a block meanwhile
@@ -643,7 +691,13 @@ async def run(name, http, breakers, cache, config, query, lang, region, n, param
         return failed(str(e))
     except ParseError as e:
         log.warning("engine %s: %s", name, e)
-        return await rescued(f"parser found nothing usable on a full page, markup may have changed: {e}")
+        hits, status = await rescued(f"parser found nothing usable on a full page, markup may have changed: {e}")
+        page = getattr(e, "page", "")  # common.settle keeps the page it could not parse
+        # never an onion engine's: its page passed neither the abuse list nor
+        # the csam filter, which every onion hit passes (review 2026-11-27)
+        if page and not status.ok and not through_tor:
+            status = status.model_copy(update={"raw": excerpt(await asyncio.to_thread(visible_text, page))})
+        return hits, status
     except RequestException as e:
         # a timeout, a dns failure, a reset: the engine's network or this
         # one's. a short rest keeps a dead engine from adding TIMEOUT_S to
@@ -666,7 +720,20 @@ async def run(name, http, breakers, cache, config, query, lang, region, n, param
         if not hits:
             return hits, EngineStatus(engine=name, ok=True, count=0, note="; ".join(x for x in (EMPTY_NOTE, notes) if x))
         return hits, EngineStatus(engine=name, ok=True, count=len(hits), note=notes)
-    if not looks_relevant(query, hits):
+    # a json api that matches through synonyms or fields its hits do not
+    # show serves no decoys: pubchem answered "paracetamol" with the record
+    # titled Acetaminophen, uniprot "achondroplasia" with FGFR3, and both
+    # were dropped as decoys (review 2026-11-27)
+    if not getattr(param_mod, "HIDDEN_MATCHES", False) and not looks_relevant(query, hits):
+        if getattr(param_mod, "LOOSE_MATCHES", False):
+            # a shop that answers any query with its nearest products (idealo
+            # gave ZzzQuil gummies for "qxzqwvlkjh zzyq", 2026-11-25) found
+            # nothing, as an empty answer does: ok and not cached. as a failure
+            # it was listed as "no answer" with the site: hint a wall gets (review 2026-11-27)
+            note = (f"weak matches: {len(hits)} results, none mentions the query; the engine answered with its "
+                    f"nearest matches, which are left out")
+            log.info("engine %s: %s", name, note)
+            return [], EngineStatus(engine=name, ok=True, count=0, note="; ".join(x for x in (note + via, unused_note) if x))
         note = f"decoy: {len(hits)} results, none mentions the query; engine is not trusting this client"
         log.warning("engine %s: %s", name, note)
         return failed(note)
@@ -677,3 +744,28 @@ async def run(name, http, breakers, cache, config, query, lang, region, n, param
         return hits, EngineStatus(engine=name, ok=True, count=0, note="; ".join(n for n in (EMPTY_NOTE, unused_note) if n))
     await cache.put(key, [h.model_dump() for h in hits])
     return hits, EngineStatus(engine=name, ok=True, count=len(hits), note=unused_note)
+
+
+async def browser_run(name, http, breakers, config, query, lang, region, n, params, budget):
+    """(hits, EngineStatus "browser:<name>") of a web engine's results page
+    read in the real browser, its own client not asked: a step of a search
+    on which every engine failed (search.py). `budget`: the seconds left."""
+    mod = MODULES.get(name)
+    label = f"browser:{name}"
+    if getattr(mod, "browser_url", None) is None:
+        return [], EngineStatus(engine=label, ok=False, count=0, note=f"{name} has no results page for the browser")
+    try:
+        # as run() does: a time=year yahoo cannot apply went out unnamed (review 2026-11-27)
+        used, unused_note = _engine_params(name, mod, params)
+    except QueryError as e:
+        return [], EngineStatus(engine=label, ok=False, count=0, note=f"browser: {e}")
+    if hasattr(mod, "SAFE"):
+        used["safe"] = config.SAFE_SEARCH
+    # at most a render's own bound, as run() gives one: the whole budget let
+    # one render hold the search to its end (review 2026-11-27)
+    hits, why = await _browser_search(mod, http, breakers, config, query, lang, region, n, used or None,
+                                      browser_bucket(mod, name, region), min(BROWSER_MAX_S, budget))
+    if hits is None:
+        return [], EngineStatus(engine=label, ok=False, count=0, note="; ".join(x for x in (why, unused_note) if x))
+    found = "" if hits else "the rendered page says it found nothing"
+    return hits, EngineStatus(engine=label, ok=True, count=len(hits), note="; ".join(x for x in (found, unused_note) if x))

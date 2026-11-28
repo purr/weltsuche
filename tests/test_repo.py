@@ -1,4 +1,4 @@
-"""offline checks of weltsuche/repo.py: url parsing, git's pkt-lines and
+"""offline checks of weltsuche/repo/: url parsing, git's pkt-lines and
 refs, the pack reader (synthetic packs with both delta kinds), archives
 (tar and zip with hostile members), globs, read and grep, the overview,
 the guarded request loop, and the whole tool against a fake git server
@@ -12,6 +12,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import tarfile
 import threading
 import time
@@ -24,16 +25,12 @@ from urllib.parse import urlsplit
 import pytest
 from curl_cffi import CurlOpt
 
-from weltsuche import net, pdftext, settings
+from tests.helpers import (FakeRepo, MemCache, QuietBreakers, _obj_header, _ofs, _tar, _varint, config, make_delta,
+                           make_pack, tree)
+from weltsuche import net, pdftext
 from weltsuche import repo as rp
 
-
-def config(**over):
-    return SimpleNamespace(**{**settings._keys(settings.EXAMPLE), "GITHUB_AUTH": "none", **over})
-
-
 # -- urls ----------------------------------------------------------------------
-
 
 @pytest.mark.parametrize("url, want", [
     ("purr/weltsuche", ("github", "github.com", "purr/weltsuche", "", (), "", "")),
@@ -61,201 +58,100 @@ def config(**over):
     ("https://git.kernel.org/pub/scm/git/git.git", ("git", "git.kernel.org", "pub/scm/git/git", "", (), "", "")),
 ])
 def test_parse_source(url, want):
-    s = rp.parse_source(url)
+    s = rp.source.parse_source(url)
     assert (s.kind, s.domain, s.path, s.ref, s.tail, s.file, s.points_at) == want
 
 
 def test_parse_source_packages_archives_and_refusals():
-    s = rp.parse_source("npm:@scope/pkg@1.2.3")
+    s = rp.source.parse_source("npm:@scope/pkg@1.2.3")
     assert (s.kind, s.path, s.version) == ("npm", "@scope/pkg", "1.2.3")
-    assert (rp.parse_source("pypi:Requests==2.32.0").path, rp.parse_source("pypi:Requests==2.32.0").version) == ("requests", "2.32.0")
-    assert rp.parse_source("https://crates.io/crates/serde/1.0.200").version == "1.0.200"
-    assert rp.parse_source("https://www.npmjs.com/package/@types/node/v/20.1.0").path == "@types/node"
-    a = rp.parse_source("https://example.org/pub/tool-1.0.tar.gz")
+    assert (rp.source.parse_source("pypi:Requests==2.32.0").path, rp.source.parse_source("pypi:Requests==2.32.0").version) == ("requests", "2.32.0")
+    assert rp.source.parse_source("https://crates.io/crates/serde/1.0.200").version == "1.0.200"
+    assert rp.source.parse_source("https://www.npmjs.com/package/@types/node/v/20.1.0").path == "@types/node"
+    a = rp.source.parse_source("https://example.org/pub/tool-1.0.tar.gz")
     assert (a.kind, a.archive_url) == ("archive", "https://example.org/pub/tool-1.0.tar.gz")
-    assert rp.parse_source("https://github.com/o/r/blob/main/a.py#L40").line == 40
+    assert rp.source.parse_source("https://github.com/o/r/blob/main/a.py#L40").line == 40
     for bad in ("", "file:///etc/passwd", "nothing", "https://github.com/onlyowner"):
         with pytest.raises(ValueError):
-            rp.parse_source(bad)
+            rp.source.parse_source(bad)
 
 
 # -- pkt-lines and refs ----------------------------------------------------------
 
-
 def test_ls_refs_v2_and_resolution():
-    body = (rp.pkt("a" * 40 + " HEAD symref-target:refs/heads/main\n") + rp.pkt("a" * 40 + " refs/heads/main\n")
-            + rp.pkt("b" * 40 + " refs/heads/feature/x\n") + rp.pkt("c" * 40 + " refs/tags/v1 peeled:" + "d" * 40 + "\n")
-            + rp.FLUSH)
-    refs = rp.parse_ls_refs(rp.Refs(base="https://h/o/r.git", v2=True), rp.pkt_lines(body))
+    body = (rp.gitproto.pkt("a" * 40 + " HEAD symref-target:refs/heads/main\n") + rp.gitproto.pkt("a" * 40 + " refs/heads/main\n")
+            + rp.gitproto.pkt("b" * 40 + " refs/heads/feature/x\n") + rp.gitproto.pkt("c" * 40 + " refs/tags/v1 peeled:" + "d" * 40 + "\n")
+            + rp.gitproto.FLUSH)
+    refs = rp.gitproto.parse_ls_refs(rp.gitproto.Refs(base="https://h/o/r.git", v2=True), rp.gitproto.pkt_lines(body))
     assert (refs.head, refs.head_sha) == ("main", "a" * 40)
     assert refs.branches == {"main": "a" * 40, "feature/x": "b" * 40}
     assert refs.tags == {"v1": "d" * 40}  # the annotated tag, peeled to its commit
-    src = rp.parse_source("https://github.com/o/r/blob/feature/x/src/a.py")
-    assert rp.resolve_ref(refs, src, None) == ("feature/x", "b" * 40, "branch", "src/a.py")
+    src = rp.source.parse_source("https://github.com/o/r/blob/feature/x/src/a.py")
+    assert rp.gitproto.resolve_ref(refs, src, None) == ("feature/x", "b" * 40, "branch", "src/a.py")
     # a ref argument wins over the url's, which still names the path
-    assert rp.resolve_ref(refs, src, "v1") == ("v1", "d" * 40, "tag", "src/a.py")
-    plain = rp.parse_source("o/r")
-    assert rp.resolve_ref(refs, plain, None) == ("main", "a" * 40, "default branch", "")
-    assert rp.resolve_ref(refs, plain, "main")[2] == "default branch"
-    assert rp.resolve_ref(refs, plain, "v1")[:3] == ("v1", "d" * 40, "tag")
-    assert rp.resolve_ref(refs, plain, "e" * 40)[:3] == ("e" * 40, "e" * 40, "commit")
-    assert rp.resolve_ref(refs, plain, "bbbbbbb")[1] == "b" * 40  # a unique short id of a tip
-    with pytest.raises(rp._Failed) as e:
-        rp.resolve_ref(refs, plain, "featur/x")
+    assert rp.gitproto.resolve_ref(refs, src, "v1") == ("v1", "d" * 40, "tag", "src/a.py")
+    plain = rp.source.parse_source("o/r")
+    assert rp.gitproto.resolve_ref(refs, plain, None) == ("main", "a" * 40, "default branch", "")
+    assert rp.gitproto.resolve_ref(refs, plain, "main")[2] == "default branch"
+    assert rp.gitproto.resolve_ref(refs, plain, "v1")[:3] == ("v1", "d" * 40, "tag")
+    assert rp.gitproto.resolve_ref(refs, plain, "e" * 40)[:3] == ("e" * 40, "e" * 40, "commit")
+    assert rp.gitproto.resolve_ref(refs, plain, "bbbbbbb")[1] == "b" * 40  # a unique short id of a tip
+    with pytest.raises(rp.models._Failed) as e:
+        rp.gitproto.resolve_ref(refs, plain, "featur/x")
     assert "feature/x" in str(e.value)
-    with pytest.raises(rp._Failed):
-        rp.resolve_ref(refs, plain, "1234567")  # a short id that names no tip
-    with pytest.raises(rp._Failed):
-        rp.resolve_ref(rp.Refs(base="x", v2=True), plain, None)  # an empty repository
+    with pytest.raises(rp.models._Failed):
+        rp.gitproto.resolve_ref(refs, plain, "1234567")  # a short id that names no tip
+    with pytest.raises(rp.models._Failed):
+        rp.gitproto.resolve_ref(rp.gitproto.Refs(base="x", v2=True), plain, None)  # an empty repository
 
 
 def test_ls_refs_v0_advertisement():
     first = ("a" * 40 + " HEAD\0multi_ack shallow filter symref=HEAD:refs/heads/trunk agent=git/2\n").encode()
-    body = (rp.pkt("# service=git-upload-pack\n") + rp.FLUSH + rp.pkt(first) + rp.pkt("a" * 40 + " refs/heads/trunk\n")
-            + rp.pkt("c" * 40 + " refs/tags/v2\n") + rp.pkt("d" * 40 + " refs/tags/v2^{}\n") + rp.FLUSH)
-    refs = rp.parse_v0("https://h/r", rp.pkt_lines(body))
+    body = (rp.gitproto.pkt("# service=git-upload-pack\n") + rp.gitproto.FLUSH + rp.gitproto.pkt(first) + rp.gitproto.pkt("a" * 40 + " refs/heads/trunk\n")
+            + rp.gitproto.pkt("c" * 40 + " refs/tags/v2\n") + rp.gitproto.pkt("d" * 40 + " refs/tags/v2^{}\n") + rp.gitproto.FLUSH)
+    refs = rp.gitproto.parse_v0("https://h/r", rp.gitproto.pkt_lines(body))
     assert (refs.head, refs.head_sha, refs.filter, refs.shallow) == ("trunk", "a" * 40, True, True)
     assert refs.tags == {"v2": "d" * 40}
-    with pytest.raises(rp.GitError):
-        rp.pkt_lines(b"<html>not git</html>")
+    with pytest.raises(rp.models.GitError):
+        rp.gitproto.pkt_lines(b"<html>not git</html>")
 
 
 # -- synthetic packs -----------------------------------------------------------------
-
-
-def _obj_header(kind, size):
-    c, size, out = (kind << 4) | (size & 0x0F), size >> 4, bytearray()
-    while size:
-        out.append(c | 0x80)
-        c, size = size & 0x7F, size >> 7
-    out.append(c)
-    return bytes(out)
-
-
-def _ofs(n):
-    out = [n & 0x7F]
-    n >>= 7
-    while n:
-        n -= 1
-        out.append(0x80 | (n & 0x7F))
-        n >>= 7
-    return bytes(reversed(out))
-
-
-def _varint(n):
-    out = bytearray()
-    while True:
-        b, n = n & 0x7F, n >> 7
-        out.append(b | 0x80 if n else b)
-        if not n:
-            return bytes(out)
-
-
-def make_delta(base, ops):
-    """ops: ("copy", offset, size) or ("insert", bytes)."""
-    target = b"".join(base[o[1]:o[1] + o[2]] if o[0] == "copy" else o[1] for o in ops)
-    out = bytearray(_varint(len(base)) + _varint(len(target)))
-    for o in ops:
-        if o[0] == "copy":
-            out += bytes([0x80 | 0x0F | 0x70]) + o[1].to_bytes(4, "little") + o[2].to_bytes(3, "little")
-        else:
-            out += bytes([len(o[1])]) + o[1]
-    return bytes(out), target
-
-
-def make_pack(items):
-    """items: ("obj", type, data), ("ofs", index of the base item, delta),
-    ("ref", base id, delta)."""
-    body = bytearray(b"PACK" + (2).to_bytes(4, "big") + len(items).to_bytes(4, "big"))
-    offsets = []
-    for item in items:
-        offsets.append(len(body))
-        if item[0] == "obj":
-            body += _obj_header(item[1], len(item[2])) + zlib.compress(item[2])
-        elif item[0] == "ofs":
-            body += _obj_header(6, len(item[2])) + _ofs(offsets[-1] - offsets[item[1]]) + zlib.compress(item[2])
-        else:
-            body += _obj_header(7, len(item[2])) + bytes.fromhex(item[1]) + zlib.compress(item[2])
-    body += hashlib.sha1(body).digest()
-    return bytes(body)
-
-
-def tree(*entries):
-    return b"".join(m + b" " + n.encode() + b"\0" + bytes.fromhex(h) for m, n, h in entries)
-
-
-def commit_obj(tree_id, subject="add things"):
-    return (f"tree {tree_id}\nauthor A U Thor <a@example.org> 1700000000 -0500\n"
-            f"committer A U Thor <a@example.org> 1700000000 -0500\n\n{subject}\n\nbody\n").encode()
-
-
-class FakeRepo:
-    """a tiny repository as git objects, and its packs."""
-
-    def __init__(self, files, sub=None):
-        self.blobs = {}
-        root, src = [], []
-        for path, data in files.items():
-            oid = rp.git_id(3, data)
-            self.blobs[oid] = data
-            mode = b"120000" if path == "link" else b"100644"
-            (src if path.startswith("src/") else root).append((mode, path.removeprefix("src/"), oid))
-        src_id = rp.git_id(2, tree(*src))
-        self.trees = {src_id: tree(*src)}
-        entries = root + [(b"40000", "src", src_id)]
-        if sub:
-            entries.append((b"160000", "lib", sub))
-            # git never writes a slash into a tree entry; the walker drops one
-            entries.append((b"100644", "../evil", rp.git_id(3, b"x")))
-        self.root = tree(*entries)
-        self.trees[rp.git_id(2, self.root)] = self.root
-        self.commit = commit_obj(rp.git_id(2, self.root))
-        self.sha = rp.git_id(1, self.commit)
-
-    def pack(self, blobs=True, only=None):
-        items = [("obj", 1, self.commit)] if only is None else []
-        if only is None:
-            items += [("obj", 2, t) for t in self.trees.values()]
-        for oid, data in self.blobs.items():
-            if (only is None and blobs) or (only is not None and oid in only):
-                items.append(("obj", 3, data))
-        return make_pack(items)
-
 
 def test_pack_reader_resolves_both_delta_kinds(tmp_path):
     base = b"the quick brown fox jumps over the lazy dog. " * 20
     d1, t1 = make_delta(base, [("insert", b"THE "), ("copy", 4, 300), ("insert", b"!")])
     d2, t2 = make_delta(t1, [("copy", 10, 100), ("insert", b" -- second generation")])
     d3, t3 = make_delta(base, [("copy", 0, 50)])
-    base_id = rp.git_id(3, base)
+    base_id = rp.pack.git_id(3, base)
     pack = make_pack([("obj", 3, base), ("ofs", 0, d1), ("ofs", 1, d2),
-                      ("ref", rp.git_id(3, t2), make_delta(t2, [("copy", 0, 20)])[0]),  # its base comes earlier
+                      ("ref", rp.pack.git_id(3, t2), make_delta(t2, [("copy", 0, 20)])[0]),  # its base comes earlier
                       ("ref", base_id, d3)])
     seen = {}
-    reader = rp.PackReader(pack)
+    reader = rp.pack.PackReader(pack)
     reader.scan(lambda oid, kind, data: seen.__setitem__(oid, (kind, data)))
     reader.verify()
     for want in (base, t1, t2, t3, t2[:20]):
-        assert seen[rp.git_id(3, want)] == (3, want)
+        assert seen[rp.pack.git_id(3, want)] == (3, want)
     # a cut-off pack and a broken checksum are named, never read as whole
-    with pytest.raises(rp.PackError):
-        rp.PackReader(pack[:40]).scan(lambda *a: None)
-    broken = rp.PackReader(pack[:-1] + bytes([pack[-1] ^ 1]))
+    with pytest.raises(rp.models.PackError):
+        rp.pack.PackReader(pack[:40]).scan(lambda *a: None)
+    broken = rp.pack.PackReader(pack[:-1] + bytes([pack[-1] ^ 1]))
     broken.scan(lambda *a: None)
-    with pytest.raises(rp.PackError):
+    with pytest.raises(rp.models.PackError):
         broken.verify()
 
 
 def test_pack_ref_delta_before_its_base():
     base = b"base contents " * 30
     delta, target = make_delta(base, [("copy", 0, 40), ("insert", b" changed")])
-    pack = make_pack([("ref", rp.git_id(3, base), delta), ("obj", 3, base)])
+    pack = make_pack([("ref", rp.pack.git_id(3, base), delta), ("obj", 3, base)])
     seen = {}
-    rp.PackReader(pack).scan(lambda oid, kind, data: seen.__setitem__(oid, data))
-    assert seen[rp.git_id(3, target)] == target
+    rp.pack.PackReader(pack).scan(lambda oid, kind, data: seen.__setitem__(oid, data))
+    assert seen[rp.pack.git_id(3, target)] == target
     thin = make_pack([("ref", "ab" * 20, delta)])
-    with pytest.raises(rp.PackError):
-        rp.PackReader(thin).scan(lambda *a: None)
+    with pytest.raises(rp.models.PackError):
+        rp.pack.PackReader(thin).scan(lambda *a: None)
 
 
 def test_build_from_pack_walks_the_tree(tmp_path):
@@ -264,7 +160,7 @@ def test_build_from_pack_walks_the_tree(tmp_path):
                      "src/blob.bin": b"\x00\x01binary"}, sub="f" * 40)
     pack_path = tmp_path / "p.pack"
     pack_path.write_bytes(fake.pack())
-    fields, notes = rp.build_from_pack(pack_path, fake.sha, tmp_path / "s.zip", False)
+    fields, notes = rp.pack.build_from_pack(pack_path, fake.sha, tmp_path / "s.zip", False)
     files = {e[0]: e for e in fields["files"]}
     assert set(files) == {"README.md", "link", "src/a.py", "src/blob.bin", "lib"}
     assert any("impossible names" in n for n in notes)
@@ -275,15 +171,14 @@ def test_build_from_pack_walks_the_tree(tmp_path):
     assert fields["commit"]["subject"] == "add things" and fields["commit"]["date"].startswith("2023-11-14T17:13:20-05:00")
     # a tree-only pack lists the same paths, none kept
     pack_path.write_bytes(fake.pack(blobs=False))
-    fields, _ = rp.build_from_pack(pack_path, fake.sha, tmp_path / "t.zip", True)
+    fields, _ = rp.pack.build_from_pack(pack_path, fake.sha, tmp_path / "t.zip", True)
     assert {e[0]: e[3] for e in fields["files"]}["src/a.py"] == "o"
 
 
 # -- the fetch stream -------------------------------------------------------------------
 
-
 def _sideband(pack, band=1, size=1000):
-    return b"".join(rp.pkt(bytes([band]) + pack[i:i + size]) for i in range(0, len(pack), size))
+    return b"".join(rp.gitproto.pkt(bytes([band]) + pack[i:i + size]) for i in range(0, len(pack), size))
 
 
 class _Out:
@@ -303,44 +198,26 @@ def _feed(sink, data, step):
 
 def test_pack_sink_demultiplexes_at_any_chunk_size():
     pack = FakeRepo({"a.txt": b"x" * 5000}).pack()
-    answer = (rp.pkt("shallow-info\n") + rp.pkt("shallow " + "a" * 40 + "\n") + rp.DELIM + rp.pkt("packfile\n")
-              + rp.pkt(b"\x02Enumerating objects: 3, done.\n") + _sideband(pack) + rp.FLUSH)
+    answer = (rp.gitproto.pkt("shallow-info\n") + rp.gitproto.pkt("shallow " + "a" * 40 + "\n") + rp.gitproto.DELIM + rp.gitproto.pkt("packfile\n")
+              + rp.gitproto.pkt(b"\x02Enumerating objects: 3, done.\n") + _sideband(pack) + rp.gitproto.FLUSH)
     for step in (1, 7, 4096, len(answer)):
         out = _Out()
-        sink = rp._PackSink(out, True)
+        sink = rp.gitproto._PackSink(out, True)
         _feed(sink, answer, step)
         assert bytes(out.data) == pack and sink.objects == 4  # commit, two trees, one blob
-    with pytest.raises(rp._TooBig):
-        _feed(rp._PackSink(_Out(), True, max_objects=3), answer, 4096)
-    with pytest.raises(rp.GitError):
-        _feed(rp._PackSink(_Out(), True), rp.pkt("ERR upload-pack: not our ref\n"), 64)
-    with pytest.raises(rp.GitError):
-        _feed(rp._PackSink(_Out(), True), rp.pkt("packfile\n") + rp.pkt(b"\x03fatal: out of memory\n"), 64)
+    with pytest.raises(rp.models._TooBig):
+        _feed(rp.gitproto._PackSink(_Out(), True, max_objects=3), answer, 4096)
+    with pytest.raises(rp.models.GitError):
+        _feed(rp.gitproto._PackSink(_Out(), True), rp.gitproto.pkt("ERR upload-pack: not our ref\n"), 64)
+    with pytest.raises(rp.models.GitError):
+        _feed(rp.gitproto._PackSink(_Out(), True), rp.gitproto.pkt("packfile\n") + rp.gitproto.pkt(b"\x03fatal: out of memory\n"), 64)
     # v0: the pack follows the NAK
     out = _Out()
-    _feed(rp._PackSink(out, False), rp.pkt("shallow " + "a" * 40 + "\n") + rp.FLUSH + rp.pkt("NAK\n") + _sideband(pack), 333)
+    _feed(rp.gitproto._PackSink(out, False), rp.gitproto.pkt("shallow " + "a" * 40 + "\n") + rp.gitproto.FLUSH + rp.gitproto.pkt("NAK\n") + _sideband(pack), 333)
     assert bytes(out.data) == pack
 
 
 # -- archives ----------------------------------------------------------------------------
-
-
-def _tar(members, pax=None):
-    buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w:gz", format=tarfile.PAX_FORMAT, pax_headers=pax or {}) as tar:
-        for name, kind, data in members:
-            info = tarfile.TarInfo(name)
-            info.mtime = 1700000000
-            if kind == "file":
-                info.size = len(data)
-                tar.addfile(info, io.BytesIO(data))
-            else:
-                info.type = {"link": tarfile.SYMTYPE, "dir": tarfile.DIRTYPE, "dev": tarfile.CHRTYPE,
-                             "fifo": tarfile.FIFOTYPE}[kind]
-                info.linkname = data.decode() if kind == "link" else ""
-                tar.addfile(info)
-    return buf.getvalue()
-
 
 def test_tar_archive_is_read_safely(tmp_path):
     sha = "ab" * 20
@@ -349,7 +226,7 @@ def test_tar_archive_is_read_safely(tmp_path):
                  ("proj-1/dev", "dev", b""), ("proj-1/pipe", "fifo", b"")], pax={"comment": sha})
     path = tmp_path / "a.tar.gz"
     path.write_bytes(data)
-    fields, notes = rp.build_from_archive(path, tmp_path / "s.zip")
+    fields, notes = rp.archive.build_from_archive(path, tmp_path / "s.zip")
     files = {e[0]: e for e in fields["files"]}
     assert set(files) == {"README", "src/x.c", "up"} and fields["top"] == "proj-1"
     assert files["up"][3:] == ["l", "../../etc/passwd"]  # listed, never followed
@@ -371,68 +248,67 @@ def test_zip_archive_is_read_safely(tmp_path):
         link = zipfile.ZipInfo("pkg/link")
         link.external_attr = 0o120777 << 16
         z.writestr(link, b"mod.py")
-    fields, notes = rp.build_from_archive(path, tmp_path / "s.zip")
+    fields, notes = rp.archive.build_from_archive(path, tmp_path / "s.zip")
     files = {e[0]: e for e in fields["files"]}
     assert set(files) == {"mod.py", "win.txt", "link"}
     assert files["link"][3:] == ["l", "mod.py"]
     assert any("outside the archive" in n for n in notes)
     bad = tmp_path / "b.tar.gz"
     bad.write_bytes(b"\x1f\x8b not really")
-    with pytest.raises(rp.PackError):
-        rp.build_from_archive(bad, tmp_path / "t.zip")
+    with pytest.raises(rp.models.PackError):
+        rp.archive.build_from_archive(bad, tmp_path / "t.zip")
 
 
 # -- globs, read, grep -------------------------------------------------------------------------
 
-
 def test_globs():
-    ok = rp.matcher(None, "**/*.pdf")
+    ok = rp.globs.matcher(None, "**/*.pdf")
     assert ok("docs/Manual.PDF") and ok("a.pdf") and not ok("a.pdfx")
-    ok = rp.matcher(None, "*.py")  # no slash: the name at any depth
+    ok = rp.globs.matcher(None, "*.py")  # no slash: the name at any depth
     assert ok("x.py") and ok("a/b/x.py") and not ok("a/b/x.pyc")
-    ok = rp.matcher(None, "src/*.c")
+    ok = rp.globs.matcher(None, "src/*.c")
     assert ok("src/a.c") and not ok("src/sub/a.c") and not ok("lib/src/a.c")
-    ok = rp.matcher(None, "*.{md,rst}, !CHANGELOG.md")
+    ok = rp.globs.matcher(None, "*.{md,rst}, !CHANGELOG.md")
     assert ok("README.md") and ok("doc/x.rst") and not ok("CHANGELOG.md")
-    ok = rp.matcher("src", "*.h")
+    ok = rp.globs.matcher("src", "*.h")
     assert ok("src/a.h") and ok("src/sub/b.h") and not ok("include/c.h")
-    ok = rp.matcher(None, "docs/")
+    ok = rp.globs.matcher(None, "docs/")
     assert ok("docs/a/b.txt") and not ok("src/docs.txt")
-    assert rp.matcher(None, "file[0-9].txt")("file3.txt") and not rp.matcher(None, "file[!0-9].txt")("file3.txt")
+    assert rp.globs.matcher(None, "file[0-9].txt")("file3.txt") and not rp.globs.matcher(None, "file[!0-9].txt")("file3.txt")
 
 
 def test_slice_text():
     text = "".join(f"line {i}\n" for i in range(1, 101))
-    body, total, first, last, nxt, nxt_off, note = rp.slice_text(text, None, 0, 60)
+    body, total, first, last, nxt, nxt_off, note = rp.actions.slice_text(text, None, 0, 60)
     assert total == 100 and first == 1 and body.splitlines()[0] == "  1\tline 1"
     assert nxt == last + 1 and text[nxt_off:].startswith(f"line {nxt}\n")
-    body, *_ = rp.slice_text(text, 50, 0, 30)
+    body, *_ = rp.actions.slice_text(text, 50, 0, 30)
     assert body.startswith(" 50\tline 50")
-    body, _, first, *_ = rp.slice_text(text, None, text.index("line 70"), 30)
+    body, _, first, *_ = rp.actions.slice_text(text, None, text.index("line 70"), 30)
     assert first == 70
     long = "a" * 500 + "b" * 500
-    body, total, first, last, nxt, nxt_off, note = rp.slice_text(long, None, 0, 200)
+    body, total, first, last, nxt, nxt_off, note = rp.actions.slice_text(long, None, 0, 200)
     assert (total, first, last, nxt, nxt_off) == (1, 1, 1, 1, 198) and body == "1\t" + "a" * 198 + " …"
     assert note == "line 1 is 1,000 characters long; its characters 1 to 198 are shown, offset=198 reads on"
     # an offset inside a long line reads on from there; its start came back
     # for every offset, and the reply said nothing was cut
-    body, total, first, last, nxt, nxt_off, note = rp.slice_text(long, None, 396, 200)
+    body, total, first, last, nxt, nxt_off, note = rp.actions.slice_text(long, None, 396, 200)
     assert (first, last, nxt, nxt_off) == (1, 1, 1, 594) and body == "1\t" + "a" * 104 + "b" * 94 + " …"
-    body, total, first, last, nxt, nxt_off, note = rp.slice_text(long + "\nend\n", None, 990, 200)
+    body, total, first, last, nxt, nxt_off, note = rp.actions.slice_text(long + "\nend\n", None, 990, 200)
     assert (body, first, last, nxt, nxt_off) == ("1\t" + "b" * 10 + "\n2\tend", 1, 2, None, None)
     assert note == "line 1 is shown from its character 991"
     # a line exactly as long as one row is whole, from its start
-    body, *_, nxt_off, note = rp.slice_text("c" * 198 + "\n", None, 50, 200)
+    body, *_, nxt_off, note = rp.actions.slice_text("c" * 198 + "\n", None, 50, 200)
     assert body == "1\t" + "c" * 198 and nxt_off is None and note == ""
 
 
 def _archive_store(tmp_path, files):
     path = tmp_path / "in.tar.gz"
     path.write_bytes(_tar([(f"top/{k}", "file", v) for k, v in files.items()]))
-    fields, notes = rp.build_from_archive(path, tmp_path / "files.zip.tmp")
+    fields, notes = rp.archive.build_from_archive(path, tmp_path / "files.zip.tmp")
     folder = tmp_path / "store"
     folder.mkdir()
-    return rp.publish(folder, fields, notes, tmp_path / "files.zip.tmp", {"label": "test", "kind": "archive", "notes": []})
+    return rp.store.publish(folder, fields, notes, tmp_path / "files.zip.tmp", {"label": "test", "kind": "archive", "notes": []})
 
 
 def test_grep_and_read(tmp_path):
@@ -442,75 +318,74 @@ def test_grep_and_read(tmp_path):
         "src/toll.py": toll,
         "src/many.txt": many.encode(), "img.png": b"\x89PNG\r\n\x1a\n\x00\x00anubis",
         "docs/notes.md": b"nothing to see\n"})
-    src = rp.parse_source("https://example.org/x.tar.gz")
-    rx, note = rp.compile_pattern("anubis", False, False)
+    src = rp.source.parse_source("https://example.org/x.tar.gz")
+    rx, note = rp.grep.compile_pattern("anubis", False, False)
     with store.open() as reader:
-        res = rp.grep_store(store, reader, rx, rp.matcher(None, None), 1, 50)
+        res = rp.grep.grep_store(store, reader, rx, rp.globs.matcher(None, None), 1, 50)
     assert res.binary == 1 and res.matched_files == 2 and res.searched == 3
     assert res.total == 2 + 20 and res.capped_files == 1
     first = res.matches[0]
     assert (first.path, first.line) == ("src/many.txt", 2) and first.before == ["nothing"] and first.after == ["nothing"]
     assert [m.line for m in res.matches if m.path == "src/toll.py"] == [3, 4]
-    rx, _ = rp.compile_pattern("Anubis", True, False)
+    rx, _ = rp.grep.compile_pattern("Anubis", True, False)
     with store.open() as reader:
-        assert rp.grep_store(store, reader, rx, rp.matcher("src", "*.py"), 0, 50).total == 1
-    rx, note = rp.compile_pattern("pay_anubis(", False, False)  # no valid regex: plain text
+        assert rp.grep.grep_store(store, reader, rx, rp.globs.matcher("src", "*.py"), 0, 50).total == 1
+    rx, note = rp.grep.compile_pattern("pay_anubis(", False, False)  # no valid regex: plain text
     assert note and rx.search("x = pay_anubis(page)")
     with store.open() as reader:
-        out, notes, err = rp.read_file(store, reader, src, "", "src/toll.py", 3, 0, 12000)
+        out, notes, err = rp.actions.read_file(store, reader, src, "", "src/toll.py", 3, 0, 12000)
         assert not err and out.start_line == 3 and out.text.startswith("3\tdef pay_anubis")
         assert out.lines_total == 5 and not out.truncated
-        out, notes, err = rp.read_file(store, reader, src, "", "img.png", None, 0, 12000)
+        out, notes, err = rp.actions.read_file(store, reader, src, "", "img.png", None, 0, 12000)
         assert out.kind == "binary" and "png image" in notes[0]
-        _, _, err = rp.read_file(store, reader, src, "", "src/tol.py", None, 0, 12000)
+        _, _, err = rp.actions.read_file(store, reader, src, "", "src/tol.py", None, 0, 12000)
         assert "did you mean" in err and "src/toll.py" in err
-        assert rp.read_file(store, reader, src, "", "src", None, 0, 12000)[2] == "dir"
-    entries, total, cut = rp.tree_listing(store, "", None, 3)
+        assert rp.actions.read_file(store, reader, src, "", "src", None, 0, 12000)[2] == "dir"
+    entries, total, cut = rp.actions.tree_listing(store, "", None, 3)
     assert total == 6 and [e.path for e in entries] == ["docs/", "src/", "img.png"] and not cut
     assert entries[1].files == 2 and entries[1].size == len(many) + len(toll)
-    entries, total, _ = rp.tree_listing(store, "", "**/*.md", 10)
+    entries, total, _ = rp.actions.tree_listing(store, "", "**/*.md", 10)
     assert [e.path for e in entries] == ["docs/notes.md"] and total == 1
-    assert rp.tree_listing(store, "nowhere", None, 10) == (None, 0, False)
+    assert rp.actions.tree_listing(store, "nowhere", None, 10) == (None, 0, False)
     # the reply budget cuts long lists, and says so
-    entries, total, cut = rp.tree_listing(store, "", None, 100, budget=150)
+    entries, total, cut = rp.actions.tree_listing(store, "", None, 100, budget=150)
     assert cut and len(entries) == 2 and total == 6
-    rx, _ = rp.compile_pattern("anubis", False, False)
+    rx, _ = rp.grep.compile_pattern("anubis", False, False)
     with store.open() as reader:
-        res = rp.grep_store(store, reader, rx, rp.matcher(None, None), 2, 50, budget=300)
+        res = rp.grep.grep_store(store, reader, rx, rp.globs.matcher(None, None), 2, 50, budget=300)
     assert res.over_budget and 0 < len(res.matches) < 5 and res.total == 22
 
 
 # -- the overview -----------------------------------------------------------------------------------
 
-
 def test_manifests_license_readme():
-    m = rp.parse_manifest("package.json", json.dumps({
+    m = rp.actions.parse_manifest("package.json", json.dumps({
         "name": "x", "version": "1.0.0", "description": "an x", "license": "MIT", "scripts": {"build": "tsc"},
         "dependencies": {"a": "^1"}, "devDependencies": {"b": "^2"}, "bin": {"x": "cli.js"}}).encode())
     assert (m.kind, m.name, m.version, m.license, m.dependencies, m.scripts) == ("npm", "x", "1.0.0", "MIT", ["a"], ["build"])
     assert m.extra["dev dependencies"] == "b" and m.extra["bin"] == "x"
-    m = rp.parse_manifest("pyproject.toml", b'[project]\nname = "weltsuche"\nversion = "0.3.0"\n'
+    m = rp.actions.parse_manifest("pyproject.toml", b'[project]\nname = "weltsuche"\nversion = "0.3.0"\n'
                                             b'requires-python = ">=3.11"\ndependencies = ["mcp>=1.20,<2", "curl_cffi>=0.11"]\n')
     assert (m.name, m.dependencies, m.extra["requires-python"]) == ("weltsuche", ["mcp", "curl_cffi"], ">=3.11")
-    m = rp.parse_manifest("crates/a/Cargo.toml", b'[package]\nname = "a"\nversion.workspace = true\nedition = "2021"\n'
+    m = rp.actions.parse_manifest("crates/a/Cargo.toml", b'[package]\nname = "a"\nversion.workspace = true\nedition = "2021"\n'
                                                  b'[dependencies]\nserde = "1"\n')
     assert (m.name, m.version, m.dependencies, m.extra["edition"]) == ("a", "workspace", ["serde"], "2021")
-    m = rp.parse_manifest("go.mod", b"module example.org/x\n\ngo 1.22\n\nrequire (\n\tgithub.com/a/b v1.2.3\n"
+    m = rp.actions.parse_manifest("go.mod", b"module example.org/x\n\ngo 1.22\n\nrequire (\n\tgithub.com/a/b v1.2.3\n"
                                     b"\tgolang.org/x/net v0.20.0 // indirect\n)\n")
     assert (m.name, m.dependencies, m.extra["go"]) == ("example.org/x", ["github.com/a/b", "golang.org/x/net"], "1.22")
-    assert rp.parse_manifest("README.md", b"x") is None
+    assert rp.actions.parse_manifest("README.md", b"x") is None
     with pytest.raises(ValueError):
-        rp.parse_manifest("package.json", b"{broken")
-    assert rp.identify_license("MIT License\n\nPermission is hereby granted, free of charge, to any person") == "MIT"
-    assert rp.identify_license("  GNU GENERAL PUBLIC LICENSE\n  Version 3, 29 June 2007") == "GPL-3.0"
-    assert rp.identify_license("GNU LESSER GENERAL PUBLIC LICENSE Version 2.1") == "LGPL-2.1"
-    assert rp.identify_license("SPDX-License-Identifier: GPL-2.0 WITH Linux-syscall-note\n") == "GPL-2.0 WITH Linux-syscall-note"
+        rp.actions.parse_manifest("package.json", b"{broken")
+    assert rp.actions.identify_license("MIT License\n\nPermission is hereby granted, free of charge, to any person") == "MIT"
+    assert rp.actions.identify_license("  GNU GENERAL PUBLIC LICENSE\n  Version 3, 29 June 2007") == "GPL-3.0"
+    assert rp.actions.identify_license("GNU LESSER GENERAL PUBLIC LICENSE Version 2.1") == "LGPL-2.1"
+    assert rp.actions.identify_license("SPDX-License-Identifier: GPL-2.0 WITH Linux-syscall-note\n") == "GPL-2.0 WITH Linux-syscall-note"
     readme = ('<p align="center"><img src="logo.png"></p>\n[![ci](https://x/b.svg)](https://x) ![v](https://y/v.svg)\n'
               "# Tool\n\nUse `Vec<T>` here.\n")
-    assert rp.readme_excerpt(readme) == "# Tool\n\nUse `Vec<T>` here."
+    assert rp.actions.readme_excerpt(readme) == "# Tool\n\nUse `Vec<T>` here."
     rst = (".. image:: https://img.shields.io/pypi/v/six.svg\n   :target: https://pypi.org/project/six/\n   :alt: six\n\n"
            "Six is a Python 2 and 3 compatibility library.\n")
-    assert rp.readme_excerpt(rst) == "Six is a Python 2 and 3 compatibility library."
+    assert rp.actions.readme_excerpt(rst) == "Six is a Python 2 and 3 compatibility library."
 
 
 def test_build_overview(tmp_path):
@@ -521,7 +396,7 @@ def test_build_overview(tmp_path):
         "src/index.ts": b"export const x = 1;\n" * 50, "src/util.js": b"module.exports = 1;\n",
         "Dockerfile": b"FROM scratch\n", "node_modules/dep/index.js": b"x" * 5000})
     with store.open() as reader:
-        ov = rp.build_overview(store, reader, {"facts": ["★3"]})
+        ov = rp.actions.build_overview(store, reader, {"facts": ["★3"]})
     assert ov.description.startswith("A demo project") and ov.license == "MIT (LICENSE)"
     assert ov.readme == "README.md" and ov.manifests[0].name == "demo" and ov.facts == ["★3"]
     # node_modules is not the project's code: its 5,000 bytes do not count
@@ -531,7 +406,6 @@ def test_build_overview(tmp_path):
 
 
 # -- the guarded request loop ---------------------------------------------------------------------
-
 
 class _FakeResp:
     def __init__(self, status, headers=None, chunks=(), ip="93.184.216.34"):
@@ -557,20 +431,6 @@ class _FakeSession:
         return self.script.pop(0)
 
 
-class _Breakers:
-    def __init__(self):
-        self.opened = []
-
-    async def reserve(self, bucket, gap):
-        return 0.0
-
-    async def status(self, bucket):
-        return False, "", 0
-
-    async def open(self, bucket, seconds, reason):
-        self.opened.append((bucket, seconds, reason))
-
-
 def _http(session):
     # net.Http's own hop (vetting, pins, the connected-address check) on a stand-in with its pin list
     http = SimpleNamespace(session=lambda name: session, headers=lambda lang, referer=None, document=True: {},
@@ -592,38 +452,26 @@ def test_send_vets_every_hop_and_keeps_secrets_on_their_host(monkeypatch):
 
     monkeypatch.setattr(net, "vet_url", vet)
     s = _FakeSession([_FakeResp(301, {"location": "https://other.example/next"}), _FakeResp(200, {}, [b"ok", b"!"])])
-    rt = SimpleNamespace(config=config(), http=_http(s), breakers=_Breakers())
-    r = asyncio.run(rp._send(rt, "GET", "https://api.github.com/x", headers={"Authorization": "Bearer t"}))
+    rt = SimpleNamespace(config=config(), http=_http(s), breakers=QuietBreakers())
+    r = asyncio.run(rp.transport._send(rt, "GET", "https://api.github.com/x", headers={"Authorization": "Bearer t"}))
     assert r.body == b"ok!" and r.url == "https://other.example/next"
     assert vetted == ["https://api.github.com/x", "https://other.example/next"]
     assert "Authorization" in s.calls[0][2] and "Authorization" not in s.calls[1][2]
     assert any("other.example:443:93.184.216.34" in e for e in s.curl_options[CurlOpt.RESOLVE])
     # a redirect into the local network is refused before it goes out
     s = _FakeSession([_FakeResp(302, {"location": "https://10.0.0.1/admin"})])
-    rt = SimpleNamespace(config=config(), http=_http(s), breakers=_Breakers())
+    rt = SimpleNamespace(config=config(), http=_http(s), breakers=QuietBreakers())
     with pytest.raises(net.UnsafeUrl):
-        asyncio.run(rp._send(rt, "GET", "https://example.org/a"))
+        asyncio.run(rp.transport._send(rt, "GET", "https://example.org/a"))
     assert len(s.calls) == 1
     # a body past its cap stops the transfer
     s = _FakeSession([_FakeResp(200, {}, [b"x" * 600, b"x" * 600])])
-    rt = SimpleNamespace(config=config(), http=_http(s), breakers=_Breakers())
-    with pytest.raises(rp._TooBig):
-        asyncio.run(rp._send(rt, "GET", "https://example.org/big", cap=1000))
+    rt = SimpleNamespace(config=config(), http=_http(s), breakers=QuietBreakers())
+    with pytest.raises(rp.models._TooBig):
+        asyncio.run(rp.transport._send(rt, "GET", "https://example.org/big", cap=1000))
 
 
 # -- the whole tool against a fake git server -------------------------------------------------------
-
-
-class _Cache:
-    def __init__(self):
-        self.d = {}
-
-    async def get(self, key, ttl):
-        return self.d.get(key)
-
-    async def put(self, key, value):
-        self.d[key] = json.loads(json.dumps(value))
-
 
 class FakeServer:
     """answers _send as a v2 git server (with filter and shallow) holding
@@ -636,39 +484,39 @@ class FakeServer:
                        gap=None, spaced=True, deadline_s=None):
         self.calls.append((method, url, data))
         if url.endswith("/info/refs?service=git-upload-pack"):
-            body = (rp.pkt("# service=git-upload-pack\n") + rp.FLUSH + rp.pkt("version 2\n") + rp.pkt("ls-refs=unborn\n")
-                    + rp.pkt("fetch=shallow wait-for-done filter\n") + rp.pkt("object-format=sha1\n") + rp.FLUSH)
-            return rp._Resp(200, {"content-type": "application/x-git-upload-pack-advertisement"}, body, url)
+            body = (rp.gitproto.pkt("# service=git-upload-pack\n") + rp.gitproto.FLUSH + rp.gitproto.pkt("version 2\n") + rp.gitproto.pkt("ls-refs=unborn\n")
+                    + rp.gitproto.pkt("fetch=shallow wait-for-done filter\n") + rp.gitproto.pkt("object-format=sha1\n") + rp.gitproto.FLUSH)
+            return rp.transport._Resp(200, {"content-type": "application/x-git-upload-pack-advertisement"}, body, url)
         if url.endswith("/git-upload-pack") and b"command=ls-refs" in data:
-            body = (rp.pkt(f"{self.fake.sha} HEAD symref-target:refs/heads/main\n") + rp.pkt(f"{self.fake.sha} refs/heads/main\n")
-                    + rp.FLUSH)
-            return rp._Resp(200, {"content-type": "application/x-git-upload-pack-result"}, body, url)
+            body = (rp.gitproto.pkt(f"{self.fake.sha} HEAD symref-target:refs/heads/main\n") + rp.gitproto.pkt(f"{self.fake.sha} refs/heads/main\n")
+                    + rp.gitproto.FLUSH)
+            return rp.transport._Resp(200, {"content-type": "application/x-git-upload-pack-result"}, body, url)
         if url.endswith("/git-upload-pack"):
-            lines = [p.decode().strip() for n, p in rp.pkt_lines(data) if n >= 4]
+            lines = [p.decode().strip() for n, p in rp.gitproto.pkt_lines(data) if n >= 4]
             wants = [x.split()[1] for x in lines if x.startswith("want ")]
             if "deepen 1" in lines:
                 pack = self.fake.pack(blobs="filter blob:none" not in lines)
             else:
                 pack = self.fake.pack(only=set(wants))
-            answer = rp.pkt("packfile\n") + _sideband(pack, size=97) + rp.FLUSH
+            answer = rp.gitproto.pkt("packfile\n") + _sideband(pack, size=97) + rp.gitproto.FLUSH
             for i in range(0, len(answer), 50):
                 await sink.write(answer[i:i + 50])
-            return rp._Resp(200, {}, b"", url)
+            return rp.transport._Resp(200, {}, b"", url)
         if "api.github.com" in url:
             body = json.dumps({"description": "a fake repository", "stargazers_count": 42, "forks_count": 1,
                                "license": {"spdx_id": "MIT"}, "topics": ["mcp"]}).encode()
-            return rp._Resp(200, {"content-type": "application/json"}, body, url)
+            return rp.transport._Resp(200, {"content-type": "application/json"}, body, url)
         if "grep.app" in url:
             snippet = ('<table><tr data-line="6"><td><pre>{</pre></td></tr><tr data-line="7"><td><pre>call '
                        '<mark>anubis</mark>()</pre></td></tr><tr data-line="8"><td><pre>}</pre></td></tr>'
                        '<tr data-line="40"><td><pre>far away</pre></td></tr></table>')
             body = json.dumps({"hits": {"total": 1, "hits": [{"path": "src/far.c", "content": {"snippet": snippet}}]}})
-            return rp._Resp(200, {"content-type": "application/json"}, body.encode(), url)
-        return rp._Resp(404, {}, b"not here", url)
+            return rp.transport._Resp(200, {"content-type": "application/json"}, body.encode(), url)
+        return rp.transport._Resp(404, {}, b"not here", url)
 
 
 def _rt(tmp_path):
-    return SimpleNamespace(config=config(), data_dir=tmp_path, cache=_Cache(), breakers=_Breakers(), http=None)
+    return SimpleNamespace(config=config(), data_dir=tmp_path, cache=MemCache(), breakers=QuietBreakers(), http=None)
 
 
 FILES = {"README.md": b"# fake\n\nA fake repository that the repo tool reads in its offline tests.\n",
@@ -678,7 +526,7 @@ FILES = {"README.md": b"# fake\n\nA fake repository that the repo tool reads in 
 
 def test_repo_downloads_once_then_reads_the_stored_copy(tmp_path, monkeypatch):
     server = FakeServer(FakeRepo(FILES))
-    monkeypatch.setattr(rp, "_send", server)
+    monkeypatch.setattr(rp.transport, "_send", server)
     rt = _rt(tmp_path)
     r = asyncio.run(rp.repo(rt, "https://github.com/o/r"))
     assert not r.error, r.error
@@ -712,7 +560,7 @@ def test_repo_downloads_once_then_reads_the_stored_copy(tmp_path, monkeypatch):
 
 def test_parallel_calls_download_once(tmp_path, monkeypatch):
     server = FakeServer(FakeRepo(FILES))
-    monkeypatch.setattr(rp, "_send", server)
+    monkeypatch.setattr(rp.transport, "_send", server)
     rt = _rt(tmp_path)
 
     async def both():
@@ -729,8 +577,8 @@ def test_parallel_calls_download_once(tmp_path, monkeypatch):
 
 def test_big_repository_is_listed_then_fetched_file_by_file(tmp_path, monkeypatch):
     server = FakeServer(FakeRepo(FILES))
-    monkeypatch.setattr(rp, "_send", server)
-    monkeypatch.setattr(rp, "BIG_OBJECTS", 3)
+    monkeypatch.setattr(rp.transport, "_send", server)
+    monkeypatch.setattr(rp.download, "BIG_OBJECTS", 3)
     rt = _rt(tmp_path)
     t = asyncio.run(rp.repo(rt, "https://codeberg.org/o/r", "tree"))
     assert not t.error, t.error
@@ -751,9 +599,9 @@ def test_big_repository_is_listed_then_fetched_file_by_file(tmp_path, monkeypatc
 
 
 def test_too_broad_grep_of_a_big_repository_says_what_narrows_it(tmp_path, monkeypatch):
-    monkeypatch.setattr(rp, "_send", FakeServer(FakeRepo(FILES)))
-    monkeypatch.setattr(rp, "BIG_OBJECTS", 3)
-    monkeypatch.setattr(rp, "ON_DEMAND_MAX_FILES", 1)
+    monkeypatch.setattr(rp.transport, "_send", FakeServer(FakeRepo(FILES)))
+    monkeypatch.setattr(rp.download, "BIG_OBJECTS", 3)
+    monkeypatch.setattr(rp.download, "ON_DEMAND_MAX_FILES", 1)
     rt = _rt(tmp_path)
     # the overview fetches its few files whatever the cap; the code it did
     # not fetch has no size yet, so languages are counted by files
@@ -761,14 +609,16 @@ def test_too_broad_grep_of_a_big_repository_says_what_narrows_it(tmp_path, monke
     assert not ov.error, ov.error
     assert ov.overview.readme == "README.md" and any("counted by files" in f for f in ov.overview.facts)
     g = asyncio.run(rp.repo(rt, "https://codeberg.org/o/r", "grep", pattern="anubis"))
-    assert "narrow with path" in g.error and "2 files in scope" in g.error
+    # the cap the fetch applied, in the message too
+    assert g.error == ("2 files in scope, more than the 1 one grep of a big repository fetches; narrow with path (a "
+                       "folder) or glob")
 
 
 def test_big_github_repository_greps_through_grepapp(tmp_path, monkeypatch):
     server = FakeServer(FakeRepo(FILES))
-    monkeypatch.setattr(rp, "_send", server)
-    monkeypatch.setattr(rp, "BIG_OBJECTS", 3)
-    monkeypatch.setattr(rp, "ON_DEMAND_MAX_FILES", 1)
+    monkeypatch.setattr(rp.transport, "_send", server)
+    monkeypatch.setattr(rp.download, "BIG_OBJECTS", 3)
+    monkeypatch.setattr(rp.download, "ON_DEMAND_MAX_FILES", 1)
     g = asyncio.run(rp.repo(_rt(tmp_path), "https://github.com/o/r", "grep", pattern="anubis"))
     assert not g.error, g.error
     assert [(m.path, m.line, m.text) for m in g.matches] == [("src/far.c", 7, "call anubis()")]
@@ -786,10 +636,10 @@ def test_failures_are_named(tmp_path, monkeypatch):
 
     async def down(rt_, method, url, **kw):
         if "codeload" in url:
-            return rp._Resp(503, {"content-type": "text/plain"}, b"busy", url)
-        return rp._Resp(404, {"content-type": "text/plain"}, b"", url)
+            return rp.transport._Resp(503, {"content-type": "text/plain"}, b"busy", url)
+        return rp.transport._Resp(404, {"content-type": "text/plain"}, b"", url)
 
-    monkeypatch.setattr(rp, "_send", down)
+    monkeypatch.setattr(rp.transport, "_send", down)
     r = asyncio.run(rp.repo(rt, "https://github.com/o/r"))
     # every route is named: both git spellings, then the archive
     assert "r.git: http 404" in r.error and "codeload.github.com" in r.error and "http 503" in r.error
@@ -797,7 +647,7 @@ def test_failures_are_named(tmp_path, monkeypatch):
     async def boom(rt_, method, url, **kw):
         raise ZeroDivisionError("a bug")
 
-    monkeypatch.setattr(rp, "_send", boom)
+    monkeypatch.setattr(rp.transport, "_send", boom)
     r = asyncio.run(rp.repo(rt, "https://codeberg.org/o/r", fresh=True))
     assert r.error.startswith("internal ZeroDivisionError") and "weltsuche.log" in r.error
 
@@ -809,13 +659,13 @@ def test_package_spec_reads_the_registry_tarball(tmp_path, monkeypatch):
     async def registry(rt_, method, url, *, sink=None, **kw):
         if url.startswith("https://registry.npmjs.org/left-pad/latest"):
             body = json.dumps({"version": "1.3.0", "description": "pad", "dist": {"tarball": "https://registry.npmjs.org/left-pad/-/left-pad-1.3.0.tgz"}})
-            return rp._Resp(200, {"content-type": "application/json"}, body.encode(), url)
+            return rp.transport._Resp(200, {"content-type": "application/json"}, body.encode(), url)
         if url.endswith(".tgz"):
             await sink.write(tgz)
-            return rp._Resp(200, {"content-type": "application/octet-stream"}, b"", url)
-        return rp._Resp(404, {}, b"", url)
+            return rp.transport._Resp(200, {"content-type": "application/octet-stream"}, b"", url)
+        return rp.transport._Resp(404, {}, b"", url)
 
-    monkeypatch.setattr(rp, "_send", registry)
+    monkeypatch.setattr(rp.transport, "_send", registry)
     r = asyncio.run(rp.repo(_rt(tmp_path), "npm:left-pad", "overview"))
     assert not r.error, r.error
     assert r.ref == "1.3.0" and r.overview.description == "pad" and r.overview.manifests[0].name == "left-pad"
@@ -823,22 +673,21 @@ def test_package_spec_reads_the_registry_tarball(tmp_path, monkeypatch):
 
 def test_prune_keeps_recent_and_fits_the_budget(tmp_path, monkeypatch):
     root = tmp_path / "repos"
-    names = {k: rp._slug(f"git|h/o/{k}|HEAD") for k in ("old", "mid", "new")}
+    names = {k: rp.store._slug(f"git|h/o/{k}|HEAD") for k in ("old", "mid", "new")}
     for key, age, size in (("old", 8 * 86400, 10), ("mid", 3600, 600), ("new", 60, 600)):
         d = root / names[key]
         d.mkdir(parents=True)
         (d / "index.json").write_bytes(b"x" * size)
         os.utime(d / "index.json", (time.time() - age, time.time() - age))
-        tmp = rp._tmp(d, ".pack")
+        tmp = rp.download._tmp(d, ".pack")
         tmp.write_bytes(b"partial")
         os.utime(tmp, (time.time() - 7200, time.time() - 7200))
-    monkeypatch.setattr(rp, "DISK_BUDGET_BYTES", 1000)
-    assert rp.prune(root) == 2
+    monkeypatch.setattr(rp.store, "DISK_BUDGET_BYTES", 1000)
+    assert rp.store.prune(root) == 2
     assert [p.name for p in root.iterdir()] == [names["new"]] and not list(root.rglob("*.tmp"))
 
 
 # -- the attacker's pass (2026-11-24): each test is a bug that was found and fixed ----------------
-
 
 def _store_of(tmp_path, files):
     d = tmp_path / f"s{time.time_ns()}"
@@ -860,23 +709,23 @@ def test_a_host_name_no_request_can_carry_is_named(tmp_path):
     # a dns label past 63 characters: the idna codec raised UnicodeError out
     # of vet_url, reported as a weltsuche bug. no request may go out
     s = _FakeSession([])
-    rt = SimpleNamespace(config=config(), http=_http(s), breakers=_Breakers(), data_dir=tmp_path, cache=_Cache())
+    rt = SimpleNamespace(config=config(), http=_http(s), breakers=QuietBreakers(), data_dir=tmp_path, cache=MemCache())
     r = asyncio.run(rp.repo(rt, "https://" + "a" * 70 + ".example/o/r"))
     assert "not a usable host name" in r.error and "internal" not in r.error and not s.calls
 
 
 def test_globs_cannot_backtrack_or_raise():
     for g in ("[!]", "[z-a].txt", "x[", "[]]"):  # [!] and [z-a] raised re.error
-        rp.matcher(None, g)("a/b.txt")
+        rp.globs.matcher(None, g)("a/b.txt")
     t = time.perf_counter()
-    ok = rp.matcher(None, "**/a/**/a/**/a/**/b")  # took 9 s on a 400-character path
+    ok = rp.globs.matcher(None, "**/a/**/a/**/a/**/b")  # took 9 s on a 400-character path
     assert not ok("a/" * 2000 + "x") and ok("a/x/a/a/y/b")
-    star = rp.matcher(None, "*a*a*a*a*a*b")
+    star = rp.globs.matcher(None, "*a*a*a*a*a*b")
     assert not star("a" * 5000) and star("xaxaxaxaxab")
     assert time.perf_counter() - t < 1.0
-    with pytest.raises(rp._Failed):
-        rp.split_globs("{a,b}" * 20)  # a million patterns
-    assert rp.split_globs("{a}" * 1200) == ["a" * 1200]  # RecursionError before
+    with pytest.raises(rp.models._Failed):
+        rp.globs.split_globs("{a,b}" * 20)  # a million patterns
+    assert rp.globs.split_globs("{a}" * 1200) == ["a" * 1200]  # RecursionError before
     r = asyncio.run(rp.repo(SimpleNamespace(), "o/r", "files", glob="{a,b}" * 20))
     assert "expands to more than" in r.error
 
@@ -903,14 +752,14 @@ def test_pack_bombs_stop_early_and_small():
     tracemalloc.start()
     try:
         for pack, words in ((bomb, "writes past"), (zeros, "inflates past"), (middle, "where no object starts")):
-            with pytest.raises(rp.PackError, match=words):
-                rp.PackReader(pack).scan(lambda *a: None)
-        with pytest.raises(rp.PackError, match="decompression bomb"):
-            rp.PackReader(many, budget=10_000_000).scan(lambda *a: None)
+            with pytest.raises(rp.models.PackError, match=words):
+                rp.pack.PackReader(pack).scan(lambda *a: None)
+        with pytest.raises(rp.models.PackError, match="decompression bomb"):
+            rp.pack.PackReader(many, budget=10_000_000).scan(lambda *a: None)
         stop = threading.Event()
         stop.set()
-        with pytest.raises(rp.PackError, match="stopped"):
-            rp.PackReader(many).scan(lambda *a: None, stop)
+        with pytest.raises(rp.models.PackError, match="stopped"):
+            rp.pack.PackReader(many).scan(lambda *a: None, stop)
         _, top = tracemalloc.get_traced_memory()
     finally:
         tracemalloc.stop()
@@ -921,98 +770,98 @@ def test_objects_too_big_to_keep_are_read_past(tmp_path, monkeypatch):
     big, small = b"b" * 5000, b"kept\n"
     d, _ = make_delta(big, [("copy", 0, 100), ("insert", b"!")])
     grow, _ = make_delta(small, [("insert", b"z" * 127)] * 10)  # a delta whose result is too big
-    pack = make_pack([("obj", 3, big), ("ofs", 0, d), ("obj", 3, small), ("ref", rp.git_id(3, big), d),
+    pack = make_pack([("obj", 3, big), ("ofs", 0, d), ("obj", 3, small), ("ref", rp.pack.git_id(3, big), d),
                       ("ofs", 2, grow)])
     seen = {}
-    reader = rp.PackReader(pack, max_object=1000)
+    reader = rp.pack.PackReader(pack, max_object=1000)
     reader.scan(lambda oid, kind, data: seen.__setitem__(oid, data))
     reader.verify()
     # the big blob, both deltas made from it (one names its base by an id
     # that was never computed: not a thin pack) and the delta that grows
     assert list(seen.values()) == [small] and len(reader.dropped) == 4
-    monkeypatch.setattr(rp, "MAX_OBJECT_BYTES", 1000)
+    monkeypatch.setattr(rp.pack, "MAX_OBJECT_BYTES", 1000)
     fake = FakeRepo({"README.md": b"# r\n", "src/big.bin": b"\1" * 5000})
     (tmp_path / "p.pack").write_bytes(fake.pack())
-    fields, notes = rp.build_from_pack(tmp_path / "p.pack", fake.sha, tmp_path / "s.zip", False)
+    fields, notes = rp.pack.build_from_pack(tmp_path / "p.pack", fake.sha, tmp_path / "s.zip", False)
     assert {e[0]: e[3] for e in fields["files"]}["src/big.bin"] == "o" and any("read past" in n for n in notes)
     # a file fetched on its own past MAX_FETCH_BLOB_BYTES is named, not held
-    (tmp_path / "b.pack").write_bytes(fake.pack(only={rp.git_id(3, b"\1" * 5000)}))
-    assert rp.build_blob_zip(tmp_path / "b.pack", tmp_path / "b.zip", max_object=1000) == ({}, 1)
+    (tmp_path / "b.pack").write_bytes(fake.pack(only={rp.pack.git_id(3, b"\1" * 5000)}))
+    assert rp.pack.build_blob_zip(tmp_path / "b.pack", tmp_path / "b.zip", max_object=1000) == ({}, 1)
 
 
 def test_tree_walk_names_every_limit(monkeypatch):
-    blob = rp.git_id(3, b"x\n")
+    blob = rp.pack.git_id(3, b"x\n")
 
     def chain(levels, leaf):
         trees, child = {}, leaf
         for i in range(levels):
-            cid = rp.git_id(2, child)
+            cid = rp.pack.git_id(2, child)
             trees[cid] = child
             child = tree((b"40000", f"d{i}", cid))
-        trees[rp.git_id(2, child)] = child
-        return trees, rp.git_id(2, child)
+        trees[rp.pack.git_id(2, child)] = child
+        return trees, rp.pack.git_id(2, child)
 
-    monkeypatch.setattr(rp, "MAX_TREE_DEPTH", 5)
+    monkeypatch.setattr(rp.pack, "MAX_TREE_DEPTH", 5)
     trees, root = chain(8, tree((b"100644", "leaf.txt", blob)))
     notes = []
-    assert rp.walk_tree(trees, root, notes) == [] and any("deeper than 5 levels" in n for n in notes)  # was silent
+    assert rp.pack.walk_tree(trees, root, notes) == [] and any("deeper than 5 levels" in n for n in notes)  # was silent
     # folders only, ten on each of four levels: the file cap never ended it
-    monkeypatch.setattr(rp, "MAX_TREE_VISITS", 300)
+    monkeypatch.setattr(rp.pack, "MAX_TREE_VISITS", 300)
     trees, child = {}, tree()
     for _ in range(4):
-        cid = rp.git_id(2, child)
+        cid = rp.pack.git_id(2, child)
         trees[cid] = child
         child = tree(*[(b"40000", f"d{i}", cid) for i in range(10)])
-    root = rp.git_id(2, child)
+    root = rp.pack.git_id(2, child)
     trees[root] = child
     notes = []
-    assert rp.walk_tree(trees, root, notes) == [] and any("the listing stops there" in n for n in notes)
+    assert rp.pack.walk_tree(trees, root, notes) == [] and any("the listing stops there" in n for n in notes)
     # a folder written as 040000; names that are not utf-8; a path too long
-    monkeypatch.setattr(rp, "MAX_PATH_CHARS", 30)
+    monkeypatch.setattr(rp.pack, "MAX_PATH_CHARS", 30)
     sub = tree((b"100644", "a.txt", blob))
     names = (b"100644 \xe9.txt\0" + bytes.fromhex(blob) + b"100644 \xe8.txt\0" + bytes.fromhex(blob)
-             + b"040000 old\0" + bytes.fromhex(rp.git_id(2, sub)) + b"100644 " + b"n" * 40 + b"\0" + bytes.fromhex(blob))
-    trees = {rp.git_id(2, sub): sub, rp.git_id(2, names): names}
+             + b"040000 old\0" + bytes.fromhex(rp.pack.git_id(2, sub)) + b"100644 " + b"n" * 40 + b"\0" + bytes.fromhex(blob))
+    trees = {rp.pack.git_id(2, sub): sub, rp.pack.git_id(2, names): names}
     notes = []
-    out = rp.walk_tree(trees, rp.git_id(2, names), notes)
+    out = rp.pack.walk_tree(trees, rp.pack.git_id(2, names), notes)
     assert [e[0] for e in out] == ["old/a.txt", "è.txt", "é.txt"]
     assert any("not utf-8" in n for n in notes) and any("longer than 30" in n for n in notes)
 
 
 def test_hostile_author_lines_neither_stall_nor_raise():
     t = time.perf_counter()
-    assert rp._who(b" <" * 200_000 + b" 1 +0000x")[1] == ""  # the old pattern was quadratic
+    assert rp.pack._who(b" <" * 200_000 + b" 1 +0000x")[1] == ""  # the old pattern was quadratic
     assert time.perf_counter() - t < 0.5
-    assert rp._who(b"A U Thor <a@b> 99999999999999999999 -0500")[1] == ""  # OverflowError out of the pack reading
-    assert rp._who(b"A U Thor <a@b> 1700000000 +9999")[1] == ""
-    assert rp._who(b"A U Thor <a@example.org> 1700000000 -0500") == ("A U Thor", "2023-11-14T17:13:20-05:00")
-    _, c = rp.parse_commit("c" * 40, b"tree " + b"a" * 40 + b"\nauthor X <x@y> 99999999999999999999 +0000\n\nsubj\n")
+    assert rp.pack._who(b"A U Thor <a@b> 99999999999999999999 -0500")[1] == ""  # OverflowError out of the pack reading
+    assert rp.pack._who(b"A U Thor <a@b> 1700000000 +9999")[1] == ""
+    assert rp.pack._who(b"A U Thor <a@example.org> 1700000000 -0500") == ("A U Thor", "2023-11-14T17:13:20-05:00")
+    _, c = rp.pack.parse_commit("c" * 40, b"tree " + b"a" * 40 + b"\nauthor X <x@y> 99999999999999999999 +0000\n\nsubj\n")
     assert c.subject == "subj" and c.date == ""
 
 
 def test_tar_bombs_are_stopped_by_name(tmp_path, monkeypatch):
     # a pax header of 300 kb with a 64 kb cap (a 1.9 mb .tar.gz held 400 mb)
-    monkeypatch.setattr(rp, "TAR_HEADER_MAX_BYTES", 64_000)
+    monkeypatch.setattr(rp.archive, "TAR_HEADER_MAX_BYTES", 64_000)
     raw = io.BytesIO()
     with gzip.GzipFile(fileobj=raw, mode="wb") as gz:
         info = tarfile.TarInfo("././@PaxHeader")
         info.type, info.size = tarfile.XHDTYPE, 300_000
         gz.write(info.tobuf(format=tarfile.USTAR_FORMAT) + b"9" * 300_000 + b"\0" * (512 - 300_000 % 512) + b"\0" * 1024)
     (tmp_path / "pax.tar.gz").write_bytes(raw.getvalue())
-    with pytest.raises(rp.PackError, match="tar header"):
-        rp.build_from_archive(tmp_path / "pax.tar.gz", tmp_path / "pax.zip")
+    with pytest.raises(rp.models.PackError, match="tar header"):
+        rp.archive.build_from_archive(tmp_path / "pax.tar.gz", tmp_path / "pax.zip")
     # a member whose skipping would unpack past the cap is not inflated at
     # all (a 2 gb member of zeros took 20 s to skip)
-    monkeypatch.setattr(rp, "MAX_UNPACKED_BYTES", 1_000_000)
+    monkeypatch.setattr(rp.archive, "MAX_UNPACKED_BYTES", 1_000_000)
     (tmp_path / "big.tar.gz").write_bytes(_tar([("top/a.txt", "file", b"first\n"), ("top/big.bin", "file", b"\0" * 2_000_000),
                                                 ("top/z.txt", "file", b"last\n")]))
-    fields, notes = rp.build_from_archive(tmp_path / "big.tar.gz", tmp_path / "big.zip")
+    fields, notes = rp.archive.build_from_archive(tmp_path / "big.tar.gz", tmp_path / "big.zip")
     assert [e[0] for e in fields["files"]] == ["a.txt"]
     assert any("members from top/big.bin on were not read" in n for n in notes)
     stop = threading.Event()
     stop.set()
-    with pytest.raises(rp.PackError, match="stopped"):
-        rp.build_from_archive(tmp_path / "big.tar.gz", tmp_path / "big2.zip", stop)
+    with pytest.raises(rp.models.PackError, match="stopped"):
+        rp.archive.build_from_archive(tmp_path / "big.tar.gz", tmp_path / "big2.zip", stop)
     # a plain .tar that holds a zip near its end is the tar, not that zip
     zipped = io.BytesIO()
     with zipfile.ZipFile(zipped, "w") as z:
@@ -1024,23 +873,23 @@ def test_tar_bombs_are_stopped_by_name(tmp_path, monkeypatch):
             info.size = len(payload)
             tar.addfile(info, io.BytesIO(payload))
     (tmp_path / "fixture.tar").write_bytes(plain.getvalue())
-    fields, _ = rp.build_from_archive(tmp_path / "fixture.tar", tmp_path / "fixture.zip")
+    fields, _ = rp.archive.build_from_archive(tmp_path / "fixture.tar", tmp_path / "fixture.zip")
     assert sorted(e[0] for e in fields["files"]) == ["README", "tests/fixture.zip"]
     # a zip whose directory is past the cap is refused before zipfile reads it
-    monkeypatch.setattr(rp, "MAX_ZIP_DIRECTORY_BYTES", 100)
+    monkeypatch.setattr(rp.archive, "MAX_ZIP_DIRECTORY_BYTES", 100)
     with zipfile.ZipFile(tmp_path / "many.zip", "w") as z:
         for i in range(20):
             z.writestr(f"f{i}.txt", b"x")
-    with pytest.raises(rp.PackError, match="directory"):
-        rp.build_from_archive(tmp_path / "many.zip", tmp_path / "many.out.zip")
+    with pytest.raises(rp.models.PackError, match="directory"):
+        rp.archive.build_from_archive(tmp_path / "many.zip", tmp_path / "many.out.zip")
 
 
 def test_what_a_server_sends_besides_a_pack_is_bounded():
-    sink = rp._PackSink(_Out(), True)
-    _feed(sink, rp.pkt("x\n") * 50_000, 4096)  # every line was kept
+    sink = rp.gitproto._PackSink(_Out(), True)
+    _feed(sink, rp.gitproto.pkt("x\n") * 50_000, 4096)  # every line was kept
     assert len(sink.lines) <= 16
-    body = asyncio.run(rp._body(_FakeResp(500, {}, [b"e" * 1_000_000] * 30), rp.MAX_DOWNLOAD_BYTES, _Out(), 30))
-    assert len(body) == rp.ERROR_BODY_BYTES  # a 30 mb error page was held whole
+    body = asyncio.run(rp.transport._body(_FakeResp(500, {}, [b"e" * 1_000_000] * 30), rp.limits.MAX_DOWNLOAD_BYTES, _Out(), 30))
+    assert len(body) == rp.limits.ERROR_BODY_BYTES  # a 30 mb error page was held whole
 
     class Slow(_FakeResp):
         async def aiter_content(self):
@@ -1048,8 +897,8 @@ def test_what_a_server_sends_besides_a_pack_is_bounded():
                 await asyncio.sleep(0.05)
                 yield b"x"
 
-    with pytest.raises(rp._Slow, match="did not finish within 1 s"):
-        asyncio.run(rp._body(Slow(200), 10_000_000, None, 0.6))
+    with pytest.raises(rp.models._Slow, match="did not finish within 1 s"):
+        asyncio.run(rp.transport._body(Slow(200), 10_000_000, None, 0.6))
 
 
 def test_answers_of_another_shape_cost_only_their_part(tmp_path, monkeypatch):
@@ -1058,14 +907,14 @@ def test_answers_of_another_shape_cost_only_their_part(tmp_path, monkeypatch):
 
     async def send(rt_, method, url, **kw):
         if "api.github.com" in url:
-            return rp._Resp(200, {"content-type": "application/json"}, api["body"], url)
+            return rp.transport._Resp(200, {"content-type": "application/json"}, api["body"], url)
         if "grep.app" in url:
-            return rp._Resp(200, {"content-type": "application/json"}, b'{"hits": [1, 2]}', url)
+            return rp.transport._Resp(200, {"content-type": "application/json"}, b'{"hits": [1, 2]}', url)
         if "registry.npmjs.org" in url:
-            return rp._Resp(200, {"content-type": "application/json"}, b'{"dist": "not an object"}', url)
+            return rp.transport._Resp(200, {"content-type": "application/json"}, b'{"dist": "not an object"}', url)
         return await server(rt_, method, url, **kw)
 
-    monkeypatch.setattr(rp, "_send", send)
+    monkeypatch.setattr(rp.transport, "_send", send)
     # each was an internal error, and the overview was lost with the facts
     for body in (b"[1, 2]", b'{"description": ["a", "list"], "pushed_at": 5}', b"<html>200</html>"):
         api["body"] = body
@@ -1073,8 +922,8 @@ def test_answers_of_another_shape_cost_only_their_part(tmp_path, monkeypatch):
         assert not r.error and r.overview and any("facts" in n for n in r.notes), r.error
     r = asyncio.run(rp.repo(_rt(tmp_path / "npm"), "npm:left-pad"))
     assert "shape this reader does not know" in r.error and "internal" not in r.error
-    monkeypatch.setattr(rp, "BIG_OBJECTS", 3)
-    monkeypatch.setattr(rp, "ON_DEMAND_MAX_FILES", 1)
+    monkeypatch.setattr(rp.download, "BIG_OBJECTS", 3)
+    monkeypatch.setattr(rp.download, "ON_DEMAND_MAX_FILES", 1)
     r = asyncio.run(rp.repo(_rt(tmp_path / "big"), "https://github.com/o/r", "grep", pattern="anubis"))
     assert not r.error and any("grep.app page 1 answered in a shape" in n for n in r.notes)
 
@@ -1090,32 +939,32 @@ def test_overview_parsers_stay_linear_on_hostile_files(tmp_path):
              ".gitmodules": b"\n" * 300_000 + b'[submodule "lib"]\n\tpath = lib\n\turl = https://example.org/lib.git\n'}
     fake = FakeRepo(files, sub="f" * 40)
     (tmp_path / "p.pack").write_bytes(fake.pack())
-    fields, notes = rp.build_from_pack(tmp_path / "p.pack", fake.sha, tmp_path / "s.zip", False)
+    fields, notes = rp.pack.build_from_pack(tmp_path / "p.pack", fake.sha, tmp_path / "s.zip", False)
     (tmp_path / "store").mkdir()
-    store = rp.publish(tmp_path / "store", fields, notes, tmp_path / "s.zip", {"label": "t", "kind": "git", "notes": []})
+    store = rp.store.publish(tmp_path / "store", fields, notes, tmp_path / "s.zip", {"label": "t", "kind": "git", "notes": []})
     t = time.perf_counter()
     with store.open() as reader:
-        ov = rp.build_overview(store, reader, {}, [])
+        ov = rp.actions.build_overview(store, reader, {}, [])
     assert time.perf_counter() - t < 3
     assert ov.license == "MIT (LICENSE)" and ov.submodules == [f"lib -> https://example.org/lib.git @ {'f' * 12}"]
     assert any(a.startswith("package.json (unreadable: RecursionError") for a in ov.also)  # lost the overview
     go = next(m for m in ov.manifests if m.kind == "go")
     assert go.dependencies == ["github.com/a/b"]
-    assert rp.parse_manifest("pom.xml", b"<project><parent><artifactId>p</artifactId></parent><artifactId> me </artifactId>"
+    assert rp.actions.parse_manifest("pom.xml", b"<project><parent><artifactId>p</artifactId></parent><artifactId> me </artifactId>"
                              b"<dependencies><artifactId>dep</artifactId></dependencies></project>").name == "me"
 
 
 def test_grep_counts_crlf_lines_and_names_cross_line_matches(tmp_path, monkeypatch):
     store = _store_of(tmp_path, {"crlf.txt": b"foo\r\nbar\r\n", "multi.txt": b"foo\nbar\n"})
-    rx, _ = rp.compile_pattern("foo$", False, False)
+    rx, _ = rp.grep.compile_pattern("foo$", False, False)
     with store.open() as reader:
-        res = rp.grep_store(store, reader, rx, rp.matcher(None, None), 0, 50)
+        res = rp.grep.grep_store(store, reader, rx, rp.globs.matcher(None, None), 0, 50)
     assert sorted(m.path for m in res.matches) == ["crlf.txt", "multi.txt"]  # $ missed every crlf line
-    rx, _ = rp.compile_pattern("foo\\nbar", False, False)
+    rx, _ = rp.grep.compile_pattern("foo\\nbar", False, False)
     with store.open() as reader:
-        res = rp.grep_store(store, reader, rx, rp.matcher(None, None), 0, 50)
+        res = rp.grep.grep_store(store, reader, rx, rp.globs.matcher(None, None), 0, 50)
     assert (res.total, res.matched_files, res.cross_line) == (0, 0, 2)  # matched_files said 2, with nothing shown
-    monkeypatch.setattr(rp, "_send", FakeServer(FakeRepo({"a.txt": b"foo\nbar\n"})))
+    monkeypatch.setattr(rp.transport, "_send", FakeServer(FakeRepo({"a.txt": b"foo\nbar\n"})))
     r = asyncio.run(rp.repo(_rt(tmp_path), "o/r", "grep", pattern="foo\\nbar"))
     assert r.matched_files == 0 and any("across a line break" in n for n in r.notes)
 
@@ -1123,8 +972,12 @@ def test_grep_counts_crlf_lines_and_names_cross_line_matches(tmp_path, monkeypat
 def test_a_regex_that_backtracks_is_stopped_and_the_server_goes_on(tmp_path, monkeypatch):
     # (a+)+$ over 26 characters stopped the event loop for 7 s; over 40 it
     # would never end. the grep runs in a child process now
-    monkeypatch.setattr(rp, "_send", FakeServer(FakeRepo({"a_first.txt": b"needle aaa\n", "b_evil.txt": b"a" * 40 + b"!\n"})))
-    monkeypatch.setattr(rp, "GREP_DEADLINE_S", 1)
+    monkeypatch.setattr(rp.transport, "_send", FakeServer(FakeRepo({"a_first.txt": b"needle aaa\n", "b_evil.txt": b"a" * 40 + b"!\n"})))
+    monkeypatch.setattr(rp.grep, "GREP_DEADLINE_S", 1)
+    # the kill's clock runs from before the child's interpreter starts, which
+    # took over a second on a loaded machine: with the 2 s grace the kill came
+    # before the child reached b_evil.txt (review 2026-11-27)
+    monkeypatch.setattr(rp.grep, "GREP_KILL_GRACE_S", 5)
 
     async def go():
         stamps = []
@@ -1142,13 +995,13 @@ def test_a_regex_that_backtracks_is_stopped_and_the_server_goes_on(tmp_path, mon
         return r, took, max(b - a for a, b in zip(stamps, stamps[1:]))
 
     r, took, gap = asyncio.run(go())
-    assert gap < 1.0 and took < 15, (gap, took)
+    assert gap < 1.0 and took < 30, (gap, took)
     assert any("ran past" in n and "b_evil.txt" in n for n in r.notes), r.notes
     assert [(m.path, m.line) for m in r.matches] == [("a_first.txt", 1)]  # what came before the stop is kept
 
 
 def test_a_cancelled_grep_takes_its_child_along(tmp_path, monkeypatch):
-    monkeypatch.setattr(rp, "_send", FakeServer(FakeRepo({"evil.txt": b"a" * 40 + b"!\n"})))
+    monkeypatch.setattr(rp.transport, "_send", FakeServer(FakeRepo({"evil.txt": b"a" * 40 + b"!\n"})))
     started, real = [], asyncio.create_subprocess_exec
 
     async def spy(*a, **kw):
@@ -1156,7 +1009,7 @@ def test_a_cancelled_grep_takes_its_child_along(tmp_path, monkeypatch):
         started.append(proc)
         return proc
 
-    monkeypatch.setattr(rp.asyncio, "create_subprocess_exec", spy)
+    monkeypatch.setattr(rp.grep.asyncio, "create_subprocess_exec", spy)
 
     async def go():
         task = asyncio.create_task(rp.repo(_rt(tmp_path), "o/r", "grep", pattern="(a+)+$"))
@@ -1175,7 +1028,7 @@ def test_the_call_ends_at_its_deadline(tmp_path, monkeypatch):
     async def stuck(rt_, method, url, **kw):
         await asyncio.sleep(3600)
 
-    monkeypatch.setattr(rp, "_send", stuck)
+    monkeypatch.setattr(rp.transport, "_send", stuck)
     monkeypatch.setattr(rp, "REPO_DEADLINE_S", 1.5)
     t = time.monotonic()
     r = asyncio.run(rp.repo(_rt(tmp_path), "o/r"))
@@ -1183,8 +1036,8 @@ def test_the_call_ends_at_its_deadline(tmp_path, monkeypatch):
 
 
 def test_deadlines_fit_two_minutes():
-    assert rp.REPO_DEADLINE_S <= 115 and rp.DOWNLOAD_DEADLINE_S + rp.LISTING_RESERVE_S <= rp.REPO_DEADLINE_S
-    assert rp.GREP_DEADLINE_S + rp.GREP_KILL_GRACE_S < rp.REPO_DEADLINE_S and rp.PDF_DEADLINE_S < rp.REPO_DEADLINE_S
+    assert rp.limits.REPO_DEADLINE_S <= 115 and rp.limits.DOWNLOAD_DEADLINE_S + rp.limits.LISTING_RESERVE_S <= rp.limits.REPO_DEADLINE_S
+    assert rp.limits.GREP_DEADLINE_S + rp.limits.GREP_KILL_GRACE_S < rp.limits.REPO_DEADLINE_S and rp.limits.PDF_DEADLINE_S < rp.limits.REPO_DEADLINE_S
 
 
 def test_a_full_fetch_that_is_too_slow_becomes_a_listing(tmp_path, monkeypatch):
@@ -1192,10 +1045,10 @@ def test_a_full_fetch_that_is_too_slow_becomes_a_listing(tmp_path, monkeypatch):
 
     async def send(rt_, method, url, *, data=None, **kw):
         if data and b"command=fetch" in data and b"blob:limit" in data:
-            raise rp._Slow(42, 5_000_000)
+            raise rp.models._Slow(42, 5_000_000)
         return await server(rt_, method, url, data=data, **kw)
 
-    monkeypatch.setattr(rp, "_send", send)
+    monkeypatch.setattr(rp.transport, "_send", send)
     r = asyncio.run(rp.repo(_rt(tmp_path), "https://codeberg.org/o/r", "read", path="src/main.py"))
     assert not r.error, r.error
     assert "tree-only fetch" in r.via and "anubis_toll" in r.file.text
@@ -1203,11 +1056,11 @@ def test_a_full_fetch_that_is_too_slow_becomes_a_listing(tmp_path, monkeypatch):
 
 
 def test_a_stored_copy_is_reused_without_parsing_its_index_again(tmp_path, monkeypatch):
-    monkeypatch.setattr(rp, "_send", FakeServer(FakeRepo(FILES)))
+    monkeypatch.setattr(rp.transport, "_send", FakeServer(FakeRepo(FILES)))
     rt = _rt(tmp_path)
     asyncio.run(rp.repo(rt, "o/r", "tree"))
-    calls, real = [], rp.state.read_json
-    monkeypatch.setattr(rp.state, "read_json", lambda p, v: calls.append(str(p)) or real(p, v))
+    calls, real = [], rp.store.state.read_json
+    monkeypatch.setattr(rp.store.state, "read_json", lambda p, v: calls.append(str(p)) or real(p, v))
     for _ in range(3):
         assert asyncio.run(rp.repo(rt, "o/r", "tree")).cached
     assert not [c for c in calls if c.endswith("index.json")]  # every reuse touched it, and it was parsed again
@@ -1227,7 +1080,7 @@ def test_a_stored_copy_is_reused_without_parsing_its_index_again(tmp_path, monke
 def test_urls_keep_where_the_repository_is(url, domain, path):
     # the port was dropped (the requests went to 443), ssh's port read as the
     # owner, www. dropped from hosts that are no known forge
-    s = rp.parse_source(url)
+    s = rp.source.parse_source(url)
     assert (s.domain, s.path) == (domain, path)
     assert all(b.startswith(f"https://{domain}/{path}") for b in s.git_bases())
 
@@ -1240,7 +1093,7 @@ def test_the_overview_names_what_it_leaves_out(tmp_path):
     store = _store_of(tmp_path, files)
     notes = []
     with store.open() as reader:
-        ov = rp.build_overview(store, reader, {}, notes)
+        ov = rp.actions.build_overview(store, reader, {}, notes)
     assert any("entries at the top level, the first 120" in n for n in notes)  # cut without a word
     assert any("14 manifests" in n for n in notes) and len(ov.manifests) == 12
     assert "other" in ov.languages and abs(sum(ov.languages.values()) - 100) < 1
@@ -1250,25 +1103,25 @@ def test_reading_a_file_of_millions_of_lines_stays_small():
     text = "x\n" * 2_000_000
     tracemalloc.start()
     try:
-        body, total, first, last, nxt, nxt_off, _ = rp.slice_text(text, 1_500_000, 0, 100)
+        body, total, first, last, nxt, nxt_off, _ = rp.actions.slice_text(text, 1_500_000, 0, 100)
         _, top = tracemalloc.get_traced_memory()
     finally:
         tracemalloc.stop()
     assert top < 5e6 and total == 2_000_000 and first == 1_500_000 and body.startswith("1500000\tx")
     assert text[nxt_off:].startswith("x\n") and nxt == last + 1
-    body, total, first, *_ = rp.slice_text("a\r\nbb\r\nccc\r\n", None, 5, 100)
+    body, total, first, *_ = rp.actions.slice_text("a\r\nbb\r\nccc\r\n", None, 5, 100)
     assert (first, total, body) == (2, 3, "2\tbb\n3\tccc")
 
 
 def test_a_utf8_file_reads_as_utf8_whatever_it_mentions(tmp_path):
     store = _store_of(tmp_path, {"doc.md": '<meta charset="utf-16">\n# Überschrift\n'.encode()})
     with store.open() as reader:
-        out, _, err = rp.read_file(store, reader, rp.parse_source("https://example.org/x.tar.gz"), "", "doc.md", None, 0, 1000)
+        out, _, err = rp.actions.read_file(store, reader, rp.source.parse_source("https://example.org/x.tar.gz"), "", "doc.md", None, 0, 1000)
     assert not err and out.lines_total == 2 and "Überschrift" in out.text  # it was one line of utf-16 nonsense
 
 
 def test_a_busy_file_is_waited_for_and_named_if_it_stays_busy(tmp_path, monkeypatch):
-    monkeypatch.setattr(rp, "_send", FakeServer(FakeRepo(FILES)))
+    monkeypatch.setattr(rp.transport, "_send", FakeServer(FakeRepo(FILES)))
     real, hits = os.replace, []
 
     def flaky(a, b):
@@ -1277,25 +1130,25 @@ def test_a_busy_file_is_waited_for_and_named_if_it_stays_busy(tmp_path, monkeypa
             raise PermissionError(32, "The process cannot access the file because it is being used by another process")
         return real(a, b)
 
-    monkeypatch.setattr(rp.os, "replace", flaky)
+    monkeypatch.setattr(rp.store.os, "replace", flaky)
     assert not asyncio.run(rp.repo(_rt(tmp_path / "a"), "o/r", "tree")).error  # an internal error before
-    monkeypatch.setattr(rp, "REPLACE_RETRY_S", 0.1)
+    monkeypatch.setattr(rp.store, "REPLACE_RETRY_S", 0.1)
 
     def busy(a, b):
         raise PermissionError(32, "busy")
 
-    monkeypatch.setattr(rp.os, "replace", busy)
+    monkeypatch.setattr(rp.store.os, "replace", busy)
     r = asyncio.run(rp.repo(_rt(tmp_path / "b"), "o/r", "tree"))
     assert "could not be written" in r.error and "internal" not in r.error
 
 
 def test_rate_limit_rests_at_most_an_hour(tmp_path, monkeypatch):
     async def limited(rt_, method, url, **kw):
-        return rp._Resp(403, {"x-ratelimit-remaining": "0", "x-ratelimit-reset": str(int(time.time()) + 10 ** 9)}, b"{}", url)
+        return rp.transport._Resp(403, {"x-ratelimit-remaining": "0", "x-ratelimit-reset": str(int(time.time()) + 10 ** 9)}, b"{}", url)
 
-    monkeypatch.setattr(rp, "_send", limited)
+    monkeypatch.setattr(rp.transport, "_send", limited)
     rt = _rt(tmp_path)
-    assert "spent" in asyncio.run(rp.host_facts(rt, rp.parse_source("o/r")))["error"]
+    assert "spent" in asyncio.run(rp.facts.host_facts(rt, rp.source.parse_source("o/r")))["error"]
     assert rt.breakers.opened[0][1] <= 3600  # 32 years before
 
 
@@ -1307,15 +1160,15 @@ def test_a_login_never_follows_to_http_or_another_port(monkeypatch):
     monkeypatch.setattr(net, "vet_url", vet)
     for target in ("http://api.github.com/y", "https://api.github.com:8443/y"):
         s = _FakeSession([_FakeResp(302, {"location": target}), _FakeResp(200, {}, [b"ok"])])
-        rt = SimpleNamespace(config=config(), http=_http(s), breakers=_Breakers())
-        asyncio.run(rp._send(rt, "GET", "https://api.github.com/x", headers={"Authorization": "Bearer t"}))
+        rt = SimpleNamespace(config=config(), http=_http(s), breakers=QuietBreakers())
+        asyncio.run(rp.transport._send(rt, "GET", "https://api.github.com/x", headers={"Authorization": "Bearer t"}))
         assert "Authorization" in s.calls[0][2] and "Authorization" not in s.calls[1][2], target
 
 
 def test_refs_with_ids_that_are_no_ids_are_left_out():
-    body = (rp.pkt("a" * 40 + " refs/heads/main\n") + rp.pkt("x\nfilter blob:none refs/heads/evil\n")
-            + rp.pkt("zz refs/tags/v1 peeled:yy\n") + rp.FLUSH)
-    refs = rp.parse_ls_refs(rp.Refs(base="b", v2=True), rp.pkt_lines(body))
+    body = (rp.gitproto.pkt("a" * 40 + " refs/heads/main\n") + rp.gitproto.pkt("x\nfilter blob:none refs/heads/evil\n")
+            + rp.gitproto.pkt("zz refs/tags/v1 peeled:yy\n") + rp.gitproto.FLUSH)
+    refs = rp.gitproto.parse_ls_refs(rp.gitproto.Refs(base="b", v2=True), rp.gitproto.pkt_lines(body))
     assert refs.branches == {"main": "a" * 40} and not refs.tags and refs.skipped == 2
 
 
@@ -1324,9 +1177,9 @@ def test_a_host_that_does_not_answer_is_asked_once(tmp_path, monkeypatch):
 
     async def down(rt_, method, url, **kw):
         calls.append(url)
-        raise rp.RequestException("Failed to connect to git.example.org port 443 after 25000 ms: Timeout was reached")
+        raise rp.transport.RequestException("Failed to connect to git.example.org port 443 after 25000 ms: Timeout was reached")
 
-    monkeypatch.setattr(rp, "_send", down)
+    monkeypatch.setattr(rp.transport, "_send", down)
     r = asyncio.run(rp.repo(_rt(tmp_path), "https://git.example.org/team/tool"))
     assert len(calls) == 1 and "network error" in r.error  # the .git spelling and the plain one each waited
 
@@ -1338,20 +1191,20 @@ def test_pdf_pages_stop_at_their_deadline(monkeypatch):
         w.add_blank_page(100, 100)
     buf = io.BytesIO()
     w.write(buf)
-    text, note, whole = rp._pdf_text(buf.getvalue(), deadline_s=-1)
+    text, note, whole = rp.actions._pdf_text(buf.getvalue(), deadline_s=-1)
     assert not whole and "the first 0 of 3 pages" in note
     # read through pdftext: the clock checked before each page, the second past the deadline
     clock = iter([0.0, 0.0, *[100.0] * 10])
     monkeypatch.setattr(pdftext, "time", SimpleNamespace(monotonic=lambda: next(clock)))
-    text, note, whole = rp._pdf_text(buf.getvalue())
+    text, note, whole = rp.actions._pdf_text(buf.getvalue())
     assert not whole and note == "read the first 1 of 3 pages within 40 s; the rest took too long"
-    rp._pdf_text_cached("p" * 40, buf.getvalue(), -1)
-    assert "p" * 40 not in rp._PDF_TEXTS  # a text cut short by the clock is not kept
+    rp.actions._pdf_text_cached("p" * 40, buf.getvalue(), -1)
+    assert "p" * 40 not in rp.actions._PDF_TEXTS  # a text cut short by the clock is not kept
 
 
 def test_locks_belong_to_their_event_loop(tmp_path):
     async def take():
-        return rp._lock(tmp_path)
+        return rp.download._lock(tmp_path)
 
     assert asyncio.run(take()) is not asyncio.run(take())
 
@@ -1365,23 +1218,23 @@ def test_locks_belong_to_their_event_loop(tmp_path):
 ])
 def test_a_release_asset_is_that_file_not_the_repository(url):
     # github's was read as the default branch of facebook/zstd
-    s = rp.parse_source(url)
+    s = rp.source.parse_source(url)
     assert (s.kind, s.archive_url) == ("archive", url)
 
 
 def test_forge_source_archives_still_name_a_ref():
-    assert rp.parse_source("https://github.com/o/r/archive/refs/tags/v2.0.tar.gz").ref == "v2.0"
-    assert rp.parse_source("https://bitbucket.org/o/r/get/main.tar.gz").ref == "main"
-    assert rp.parse_source("https://github.com/o/r/blob/main/dist/x.tar.gz").points_at == "file"
+    assert rp.source.parse_source("https://github.com/o/r/archive/refs/tags/v2.0.tar.gz").ref == "v2.0"
+    assert rp.source.parse_source("https://bitbucket.org/o/r/get/main.tar.gz").ref == "main"
+    assert rp.source.parse_source("https://github.com/o/r/blob/main/dist/x.tar.gz").points_at == "file"
 
 
 def test_a_grep_stopped_in_its_first_file_does_not_claim_there_was_nothing_to_search():
     # live on purr/weltsuche, (\w+\s?)+$ was stopped in the first file and the
     # reply also said "no text file in scope"
-    stopped = rp.GrepResult(matches=[], stopped="the pattern ran past 10 s in or after a.json and was stopped")
+    stopped = rp.grep.GrepResult(matches=[], stopped="the pattern ran past 10 s in or after a.json and was stopped")
     notes = rp.grep_notes(stopped, "", None, r"(\w+\s?)+$", False)
     assert notes == [stopped.stopped]
-    assert rp.grep_notes(rp.GrepResult(matches=[]), "src", "*.c", "x", False) == ["no text file in scope (path 'src', glob '*.c')"]
+    assert rp.grep_notes(rp.grep.GrepResult(matches=[]), "src", "*.c", "x", False) == ["no text file in scope (path 'src', glob '*.c')"]
 
 
 def test_a_tarball_with_latin1_names_is_read(tmp_path, monkeypatch):
@@ -1399,9 +1252,9 @@ def test_a_tarball_with_latin1_names_is_read(tmp_path, monkeypatch):
 
     async def send(rt_, method, url, *, sink=None, **kw):
         await sink.write(buf.getvalue())
-        return rp._Resp(200, {"content-type": "application/gzip"}, b"", url)
+        return rp.transport._Resp(200, {"content-type": "application/gzip"}, b"", url)
 
-    monkeypatch.setattr(rp, "_send", send)
+    monkeypatch.setattr(rp.transport, "_send", send)
     r = asyncio.run(rp.repo(_rt(tmp_path), "https://example.org/old-1.0.tar.gz", "tree"))
     assert not r.error, r.error
     assert [(e.path, e.target) for e in r.tree] == [("café.txt", ""), ("link", "café.txt"), ("ok.txt", "")]
@@ -1428,7 +1281,7 @@ def test_a_redirect_loop_is_a_named_failure(tmp_path, monkeypatch):
 
     monkeypatch.setattr(net, "vet_url", vet)
     s = Loop([])
-    rt = SimpleNamespace(config=config(), http=_http(s), breakers=_Breakers(), data_dir=tmp_path, cache=_Cache())
+    rt = SimpleNamespace(config=config(), http=_http(s), breakers=QuietBreakers(), data_dir=tmp_path, cache=MemCache())
     r = asyncio.run(rp.repo(rt, "https://example.org/x-1.0.tar.gz"))
     assert "more than 8 redirects" in r.error and "internal" not in r.error and len(s.calls) == 9
 
@@ -1436,19 +1289,20 @@ def test_a_redirect_loop_is_a_named_failure(tmp_path, monkeypatch):
 def test_a_pack_of_too_many_objects_is_refused_at_its_header(tmp_path, monkeypatch):
     # about 520 bytes each in the reader: 23 million tiny objects in 300 mb
     # would have taken 12 gb, and only filter-capable hosts had an object cap
-    monkeypatch.setattr(rp, "MAX_PACK_OBJECTS", 3)
+    monkeypatch.setattr(rp.pack, "MAX_PACK_OBJECTS", 3)
+    monkeypatch.setattr(rp.gitproto, "MAX_PACK_OBJECTS", 3)
     pack = FakeRepo({"a.txt": b"a\n", "b.txt": b"b\n"}).pack()  # a commit, two trees, two blobs
-    with pytest.raises(rp.PackError, match="more than the 3 read here"):
-        rp.PackReader(pack)
-    answer = rp.pkt("packfile\n") + _sideband(pack) + rp.FLUSH
+    with pytest.raises(rp.models.PackError, match="more than the 3 read here"):
+        rp.pack.PackReader(pack)
+    answer = rp.gitproto.pkt("packfile\n") + _sideband(pack) + rp.gitproto.FLUSH
 
     async def send(rt_, method, url, *, sink=None, **kw):
         await sink.write(answer)
-        return rp._Resp(200, {}, b"", url)
+        return rp.transport._Resp(200, {}, b"", url)
 
-    monkeypatch.setattr(rp, "_send", send)
-    with pytest.raises(rp._TooBig, match="5 objects in the pack, more than 3"):
-        asyncio.run(rp.fetch_pack(SimpleNamespace(), rp.Refs(base="https://h/r.git", v2=True), ["a" * 40],
+    monkeypatch.setattr(rp.transport, "_send", send)
+    with pytest.raises(rp.models._TooBig, match="5 objects in the pack, more than 3"):
+        asyncio.run(rp.gitproto.fetch_pack(SimpleNamespace(), rp.gitproto.Refs(base="https://h/r.git", v2=True), ["a" * 40],
                                   tmp_path / "p.pack", deepen=True))
 
 
@@ -1460,7 +1314,7 @@ def test_prune_deletes_only_what_this_module_made(tmp_path):
     (victim / "precious.txt").write_text("keep me")
     root = tmp_path / "repos"
     root.mkdir()
-    planted = root / rp._slug("git|h/o/r|HEAD")
+    planted = root / rp.store._slug("git|h/o/r|HEAD")
     if os.name == "nt":
         import _winapi
         _winapi.CreateJunction(str(victim), str(planted))
@@ -1469,13 +1323,13 @@ def test_prune_deletes_only_what_this_module_made(tmp_path):
     old = time.time() - 30 * 86400
     os.utime(victim / "precious.txt", (old, old))
     # and a real stored copy that holds a file this module never writes
-    mine = root / rp._slug("git|h/o/s|HEAD")
+    mine = root / rp.store._slug("git|h/o/s|HEAD")
     mine.mkdir()
     for name in ("index.json", "notes-of-the-user.txt"):
         (mine / name).write_text("x")
         os.utime(mine / name, (old, old))
     (root / "not-a-store").mkdir()
-    rp.prune(root)
+    rp.store.prune(root)
     assert (victim / "precious.txt").read_text() == "keep me"
     assert [p.name for p in mine.iterdir()] == ["notes-of-the-user.txt"] and (root / "not-a-store").exists()
 
@@ -1488,24 +1342,26 @@ def test_a_host_without_an_address_is_not_asked_unpinned(monkeypatch):
 
     monkeypatch.setattr(net, "vet_url", no_dns)
     s = _FakeSession([])
-    rt = SimpleNamespace(config=config(), http=_http(s), breakers=_Breakers())
+    rt = SimpleNamespace(config=config(), http=_http(s), breakers=QuietBreakers())
     with pytest.raises(net.DNSError, match="could not resolve host rebind.example"):
-        asyncio.run(rp._send(rt, "GET", "https://rebind.example/x"))
+        asyncio.run(rp.transport._send(rt, "GET", "https://rebind.example/x"))
     assert not s.calls
+
 
 def test_patterns_re_cannot_compile_are_searched_as_text():
     # re raises RecursionError and OverflowError for these, not re.error
     for pattern in ("(" * 3000 + ")" * 3000, "a{4294967296}"):
-        rx, note = rp.compile_pattern(pattern, False, False)
+        rx, note = rp.grep.compile_pattern(pattern, False, False)
         assert "searched as plain text" in note and rx.search("x" + pattern)
+
 
 # -- review fixes, 2026-11-25 ------------------------------------------------------
 
 def test_grep_reads_a_latin1_file_as_read_does(tmp_path):
     store = _store_of(tmp_path, {"de.txt": "Straße\nGrüße aus Köln\n".encode("cp1252")})
-    rx, _ = rp.compile_pattern("Grüße", False, False)
+    rx, _ = rp.grep.compile_pattern("Grüße", False, False)
     with store.open() as reader:
-        res = rp.grep_store(store, reader, rx, rp.matcher(None, None), 0, 10)
+        res = rp.grep.grep_store(store, reader, rx, rp.globs.matcher(None, None), 0, 10)
     # decoded as utf-8 with replacement, the umlaut never matched
     assert [(m.path, m.line, m.text) for m in res.matches] == [("de.txt", 2, "Grüße aus Köln")]
 
@@ -1516,7 +1372,7 @@ def test_members_of_one_path_are_listed_once(tmp_path):
         z.writestr("pkg/a.txt", b"first\n")
         z.writestr("pkg/./a.txt", b"second\n")
         z.writestr("pkg/b.txt", b"b\n")
-    fields, notes = rp.build_from_archive(path, tmp_path / "s.zip")
+    fields, notes = rp.archive.build_from_archive(path, tmp_path / "s.zip")
     assert [e[0] for e in fields["files"]] == ["a.txt", "b.txt"]
     with zipfile.ZipFile(tmp_path / "s.zip") as z:
         assert z.read(fields["files"][0][2]) == b"second\n"
@@ -1530,21 +1386,21 @@ class _BranchServer(FakeServer):
     async def __call__(self, rt, method, url, *, data=None, sink=None, **kw):
         if url.endswith("/git-upload-pack") and b"command=ls-refs" in (data or b""):
             self.calls.append((method, url, data))
-            body = (rp.pkt(f"{self.fake.sha} HEAD symref-target:refs/heads/main\n")
-                    + rp.pkt(f"{self.fake.sha} refs/heads/main\n") + rp.pkt(f"{self.fake.sha} refs/heads/dev\n") + rp.FLUSH)
-            return rp._Resp(200, {"content-type": "application/x-git-upload-pack-result"}, body, url)
+            body = (rp.gitproto.pkt(f"{self.fake.sha} HEAD symref-target:refs/heads/main\n")
+                    + rp.gitproto.pkt(f"{self.fake.sha} refs/heads/main\n") + rp.gitproto.pkt(f"{self.fake.sha} refs/heads/dev\n") + rp.gitproto.FLUSH)
+            return rp.transport._Resp(200, {"content-type": "application/x-git-upload-pack-result"}, body, url)
         if "grep.app" in url:
             self.calls.append((method, url, data))
             snippet = ('<table><tr data-line="3"><td><pre><mark>anubis</mark> a</pre></td></tr>'
                        '<tr data-line="4"><td><pre><mark>anubis</mark> b</pre></td></tr></table>')
             body = json.dumps({"hits": {"total": 5, "hits": [{"path": "src/far.c", "content": {"snippet": snippet}}]}})
-            return rp._Resp(200, {"content-type": "application/json"}, body.encode(), url)
+            return rp.transport._Resp(200, {"content-type": "application/json"}, body.encode(), url)
         return await super().__call__(rt, method, url, data=data, sink=sink, **kw)
 
 
 def test_a_ref_spelled_refs_heads_reuses_the_stored_copy(tmp_path, monkeypatch):
     server = _BranchServer(FakeRepo(FILES))
-    monkeypatch.setattr(rp, "_send", server)
+    monkeypatch.setattr(rp.transport, "_send", server)
     rt = _rt(tmp_path)
     first = asyncio.run(rp.repo(rt, "o/r", "tree", ref="dev"))
     assert not first.error and first.ref == "dev" and not first.cached
@@ -1556,17 +1412,109 @@ def test_a_ref_spelled_refs_heads_reuses_the_stored_copy(tmp_path, monkeypatch):
 
 
 def test_a_file_link_to_a_missing_path_names_the_file(tmp_path, monkeypatch):
-    monkeypatch.setattr(rp, "_send", FakeServer(FakeRepo(FILES)))
+    monkeypatch.setattr(rp.transport, "_send", FakeServer(FakeRepo(FILES)))
     r = asyncio.run(rp.repo(_rt(tmp_path), "https://github.com/o/r/blob/main/src/mian.py"))
     assert r.action == "read" and r.error == "no file 'src/mian.py' at this ref; did you mean: src/main.py"
 
 
 def test_grepapp_total_counts_lines_not_files(tmp_path, monkeypatch):
     server = _BranchServer(FakeRepo(FILES))
-    monkeypatch.setattr(rp, "_send", server)
-    monkeypatch.setattr(rp, "BIG_OBJECTS", 3)
-    monkeypatch.setattr(rp, "ON_DEMAND_MAX_FILES", 1)
+    monkeypatch.setattr(rp.transport, "_send", server)
+    monkeypatch.setattr(rp.download, "BIG_OBJECTS", 3)
+    monkeypatch.setattr(rp.download, "ON_DEMAND_MAX_FILES", 1)
     g = asyncio.run(rp.repo(_rt(tmp_path), "https://github.com/o/r", "grep", pattern="anubis"))
     assert not g.error, g.error
     assert (g.total, g.matched_files, len(g.matches)) == (2, 5, 2)
     assert "grep.app: 5 files match, 1 of them read (ten per page), with 2 matching lines" in g.notes
+
+
+def test_the_transport_is_patched_where_it_is_called():
+    # the package re-exported _send: a test that patched rp._send replaced a
+    # name no module calls, and the real transport went on to run
+    assert not hasattr(rp, "_send") and callable(rp.transport._send)
+
+
+def test_a_patch_of_a_name_the_package_does_not_read_fails_at_once(monkeypatch):
+    # re-exported, the patch went to a copy grep never read, and the test waited GREP_DEADLINE_S
+    with pytest.raises(AttributeError):
+        monkeypatch.setattr(rp, "GREP_DEADLINE_S", 1)
+    with pytest.raises(AttributeError):
+        monkeypatch.setattr(rp, "MAX_DOWNLOAD_BYTES", 1)
+
+
+def test_a_long_line_is_cut_around_its_match_by_both_greps():
+    text = "a" * 30 + "needle" + "b" * 30
+    assert rp.grepworker.cut(text, 12, re.search("needle", text)) == "… aaaaneedlebb …"
+    assert (rp.grepworker.cut("x" * 20, 5), rp.grepworker.cut("short", 12)) == ("xxxxx …", "short")
+    # grep.app's lines go through the same cut, a trailing \r dropped first
+    rows = "".join(f'<tr data-line="{n}"><td><pre>{t}</pre></td></tr>'
+                   for n, t in ((1, "x" * 300 + "\r"), (2, "<mark>needle</mark> " + "y" * 300)))
+    page = {"hits": {"total": 1, "hits": [{"path": "a.txt", "content": {"snippet": f"<table>{rows}</table>"}}]}}
+    matches = []
+    rp.grep._grepapp_page(page, lambda path: True, matches, 5, 1)
+    assert (matches[0].text, matches[0].before) == ("needle " + "y" * 293 + " …", ["x" * 200 + " …"])
+
+
+# -- repo --------------------------------------------------------------------------------
+
+def test_a_plain_http_forge_keeps_its_scheme():
+    src = rp.source.parse_source("http://git.example.org:3000/alice/proj")
+    assert (src.kind, src.domain, src.path, src.scheme) == ("git", "git.example.org:3000", "alice/proj", "http")
+    assert src.git_bases() == ["http://git.example.org:3000/alice/proj.git", "http://git.example.org:3000/alice/proj"]
+    assert src.web == "http://git.example.org:3000/alice/proj"
+    assert src.label == "http://git.example.org:3000/alice/proj"
+    gitea = rp.source.parse_source("http://git.example.org/alice/proj/src/branch/main/a.go")
+    assert rp.source.archive_urls(gitea, "main", "") == ["http://git.example.org/alice/proj/archive/main.tar.gz"]
+    assert rp.source.raw_file(gitea, "abc", "a.go") == "http://git.example.org/alice/proj/raw/commit/abc/a.go"
+    lab = rp.source.parse_source("http://gitlab.example.org/g/p")
+    assert lab.git_bases()[0] == "http://gitlab.example.org/g/p.git"
+    # known forges stay on https
+    hub = rp.source.parse_source("http://github.com/o/r")
+    assert (hub.web, hub.label, hub.git_bases()[0]) == ("https://github.com/o/r", "github.com/o/r",
+                                                        "https://github.com/o/r.git")
+    assert rp.source.parse_source("https://git.example.org/alice/proj").label == "git.example.org/alice/proj"
+
+
+def test_a_cancel_waits_for_the_reader_thread():
+    stop, let_go = threading.Event(), threading.Event()
+
+    def reader():
+        while not stop.wait(0.01):
+            pass
+        time.sleep(0.2)  # closing its files
+        let_go.set()
+
+    async def main():
+        task = asyncio.ensure_future(rp.download._in_thread(stop, reader))
+        await asyncio.sleep(0.1)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        # the caller's finally deletes the temp files only now
+        return let_go.is_set()
+
+    assert asyncio.run(main()) is True
+
+
+def test_grep_worker_is_tied_to_the_server(tmp_path, monkeypatch):
+    seen = {}
+
+    async def spawn(*args, **kw):
+        seen.update(kw)
+        raise OSError("no child here")
+    monkeypatch.setattr(rp.grep.proc_mod, "child_options", lambda: {"start_new_session": "tie"})
+    monkeypatch.setattr(rp.grep.asyncio, "create_subprocess_exec", spawn)
+    path = tmp_path / "in.tar.gz"
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        info = tarfile.TarInfo("top/a.txt")
+        info.size = 6
+        tar.addfile(info, io.BytesIO(b"anubis"))
+    path.write_bytes(buf.getvalue())
+    fields, notes = rp.archive.build_from_archive(path, tmp_path / "f.zip.tmp")
+    folder = tmp_path / "store"
+    folder.mkdir()
+    store = rp.store.publish(folder, fields, notes, tmp_path / "f.zip.tmp", {"label": "t", "kind": "archive", "notes": []})
+    rx, _ = rp.grep.compile_pattern("anubis", False, False)
+    res = asyncio.run(rp.grep.grep_isolated(store, rx, rp.globs.matcher(None, None), 0, 10, deadline_s=5))
+    assert seen.get("start_new_session") == "tie" and res.total == 1

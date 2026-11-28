@@ -12,16 +12,22 @@ needs a fix, not that the web is empty. an api engine (github, velog, ...)
 reads json through `api_json`.
 """
 
+import logging
 import math
 import re
 import unicodedata
+from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
-from urllib.parse import quote
+from email.utils import parsedate_to_datetime
+from types import SimpleNamespace
+from urllib.parse import quote, urlsplit
 
 from selectolax.parser import HTMLParser
 
-from .. import net
+from .. import browser, jsonshape, net
 from ..models import SNIPPET_MAX_CHARS, Hit
+
+log = logging.getLogger("weltsuche.engines")
 
 
 class ParseError(Exception):
@@ -93,6 +99,19 @@ def since_date(value, today=None):
     return today - timedelta(days=SINCE_DAYS[value])
 
 
+def rss_date(value):
+    """an rss pubDate as yyyy-mm-dd hh:mm utc; the text as it is when it does
+    not parse."""
+    try:
+        when = parsedate_to_datetime(value)
+    except (TypeError, ValueError):
+        return (value or "").strip()
+    # a feed's own offset turned to utc: "10:00 +0900" was shown as 10:00 UTC
+    # (review 2026-11-27). a naive time ("-0000") is utc already, and
+    # astimezone would take it for this machine's local time
+    return f"{when.astimezone(timezone.utc) if when.tzinfo else when:%Y-%m-%d %H:%M} UTC"
+
+
 def safe_value(table, params):
     """the engine's own value (its SAFE table) for the safe-search level
     'off', 'moderate' or 'strict' in params['safe']; None without one, and
@@ -112,14 +131,16 @@ class NeedsLogin(Exception):
 
 
 async def api_json(http, name, url, query, *, lang="en", params=None, json_body=None, method="GET", headers=None,
-                   spaced=True, expect=dict):
+                   spaced=True, expect=dict, bucket=None):
     """one json api request through the engine's session: refusals by status
     (429, 403, 5xx) raise as for a results page; an answer that is not json,
     or not of the `expect` type at its top, is drift. `spaced=False` for the
     second request of one search (the details after the ids), which a
-    person's browser sends without a pause."""
+    person's browser sends without a pause. `bucket` is the queue the request
+    is spaced in (default `name`): an engine's BREAKER when it shares an
+    api's limit with another (ncbi_gene with pubmed)."""
     resp = await http.request(name, method, url, lang=lang, document=False, check=False, params=params,
-                              json_body=json_body, extra_headers=headers, spaced=spaced)
+                              json_body=json_body, extra_headers=headers, spaced=spaced, bucket=bucket)
     net.classify(resp, query, markers=False)
     return decode_json(resp, query, expect)
 
@@ -129,8 +150,12 @@ def decode_json(resp, query="", expect=dict):
     that is not json is a challenge page when it reads like one (grep.app
     answers clients it distrusts that way), else drift (ParseError)."""
     try:
-        data = resp.json()
-    except ValueError as e:
+        # scrubbed: json keeps "\ud83d" (half of an emoji an api cut) as a
+        # lone surrogate, and a hit holding one failed the whole search reply
+        # to serialize. RecursionError: 100,000 nested brackets (found by
+        # tests/test_fuzz.py, 2026-11-25)
+        data = jsonshape.scrub(resp.json())
+    except (ValueError, RecursionError) as e:
         net.classify(resp, query)
         raise ParseError(f"answered http {resp.status_code} without json ({resp.headers.get('content-type', 'no content type')})") from e
     if not isinstance(data, expect):
@@ -139,6 +164,53 @@ def decode_json(resp, query="", expect=dict):
         raise ParseError(f"answered http {resp.status_code} with a json {type(data).__name__}, "
                          f"not the {expect.__name__} its api gives")
     return data
+
+
+# what reading a json answer the way its api documents it raises when a value
+# has another type: a string where an object belongs (.get), an object where
+# a list belongs (a slice is a KeyError), a list where a string belongs
+SHAPE_ERRORS = (AttributeError, TypeError, KeyError, IndexError, ValueError)
+
+
+@contextmanager
+def answer_shape(error=ParseError):
+    """around the code that reads a decoded json answer: a value of another
+    type than the api documents is drift (`error`, ParseError for an
+    engine), like a results page whose markup changed, not a weltsuche bug.
+    the fuzz tests found such answers raising AttributeError and TypeError
+    in nearly every api engine (tests/test_fuzz.py, 2026-11-25)."""
+    try:
+        yield
+    except SHAPE_ERRORS as e:
+        raise _shape_drift(e, error) from e
+
+
+def _shape_drift(e, error=ParseError):
+    return error(f"the answer has another shape than its api documents ({type(e).__name__}: {e})")
+
+
+def hits_of(name, entries, to_hit):
+    """to_hit(entry) of each entry of an api's result list; an entry it gives
+    None for is left out. an entry of another shape than the api documents
+    is left out too, with a log line: one such entry made the whole answer
+    drift and lost the others (review 2026-11-27). drift (ParseError) only
+    when such entries left no hit at all."""
+    hits, wrong, seen = [], [], 0
+    for entry in entries:
+        seen += 1
+        try:
+            hit = to_hit(entry)
+        except SHAPE_ERRORS as e:
+            wrong.append(e)
+            continue
+        if hit is not None:
+            hits.append(hit)
+    if wrong and not hits:
+        raise _shape_drift(wrong[0]) from wrong[0]
+    if wrong:
+        log.info("engine %s: %d of %d entries left out, of another shape than its api documents (%s: %s)",
+                 name, len(wrong), seen, type(wrong[0]).__name__, wrong[0])
+    return hits
 
 
 _HIGHLIGHT = re.compile(r"</?(?:em|mark|b|strong)\b[^>]*>", re.I)
@@ -166,8 +238,10 @@ def settle(resp, parse, query):
     net.classify(resp, query, markers=False)
     try:
         hits = parse(resp.text)
-    except ParseError:
+    except ParseError as e:
         net.classify(resp, query)
+        # engines.run shows the start of its visible text (EngineStatus.raw)
+        e.page = resp.text
         raise
     if not hits:
         net.classify(resp, query)
@@ -185,10 +259,21 @@ def clean_hits(raw, n):
     """raw hits to models.Hit: absolute http urls only, with blank space and
     control characters in them escaped (a line break in an address made a
     line of its own in the reply; found in review 2026-10-30), strings
-    trimmed, capped at n. a parser that found hits of which none survive has drifted
+    trimmed, capped at n; a hit whose title, url or snippet is no string is
+    left out. a parser that found hits of which none survive has drifted
     (relative links, say), which must not read as "no results"."""
-    out = []
+    out, mistyped = [], ""
     for h in raw:
+        wrong = [k for k in ("title", "url", "snippet") if not isinstance(h.get(k) or "", str)]
+        if wrong:
+            # an api's object where its string belongs went on to .strip() and
+            # failed as a weltsuche bug (tests/test_fuzz.py, 2026-11-25). that
+            # hit is left out: raised, it cost the other hits of the answer
+            # (review 2026-11-27), and with none left the raise below says drift
+            why = f"a hit's {wrong[0]} is a json {type(h[wrong[0]]).__name__}, not a string"
+            log.info("engines: a hit left out, %s", why)
+            mistyped = mistyped or why
+            continue
         url = _URL_NOISE.sub(lambda m: quote(m.group()), (h.get("url") or "").strip())
         if not url.startswith("http"):
             continue
@@ -200,7 +285,8 @@ def clean_hits(raw, n):
         if len(out) >= n:
             break
     if raw and not out:
-        raise ParseError(f"{len(raw)} hits parsed, none with an absolute http url (first: {raw[0].get('url')!r})")
+        why = f"none usable ({mistyped})" if mistyped else f"none with an absolute http url (first: {raw[0].get('url')!r})"
+        raise ParseError(f"{len(raw)} hits parsed, {why}")
     return out
 
 
@@ -283,3 +369,64 @@ def looks_relevant(query, hits):
         return True
     need = 2 if len(tokens) >= 3 else 1
     return any(sum(t in f"{h.title} {h.snippet} {h.url}".lower() for t in tokens) >= need for h in hits)
+
+
+# the fingerprint of a session that sends the real browser's cookies:
+# camoufox is a firefox, and its cookies under another fingerprint look taken
+BROWSER_PROFILE = "firefox"
+# what one harvest may take of SEARCH_ENGINE_DEADLINE_S, the browser's start
+# included: a cold camoufox took 27 s to start, and with 30 s in all the
+# render of amazon.de had 3 s left for aws waf's challenge (2026-11-25)
+HARVEST_BUDGET_S = 45
+
+
+def _browser_session(http, name):
+    return http.session_name(f"{name}-browser", BROWSER_PROFILE)
+
+
+async def browser_cookies_held(http, name, home, cookie):
+    """whether the engine's browser session (browser_session_get) holds the
+    `cookie` a harvest on `home` left, and the browser's user agent to send
+    it with."""
+    domain = (urlsplit(home).hostname or "").removeprefix("www.")
+    rt = SimpleNamespace(config=http.config, http=http)
+    return bool(await browser.user_agent(rt)) and await http.has_cookie(_browser_session(http, name), cookie,
+                                                                         domain=domain)
+
+
+async def browser_session_get(http, name, home, url, *, lang, wall, cookie, bucket=None, jar=(), **kw):
+    """`url` through a session that carries the cookies the real browser
+    earned on `home` (browser.harvest), sent with the browser's user agent
+    and firefox's fingerprint: for a site that walls the plain client off
+    and lets the browser in. amazon.de answered curl with aws waf's
+    challenge, and curl with the browser's cookies with its results, 6 of 6
+    times over 7 minutes (2026-11-25).
+
+    the cookies are harvested when the session holds no `cookie` for the
+    site, and once more when its answer is a wall (`wall(resp)` names it,
+    None for a page). raises net.Blocked when the browser is walled itself
+    or its fresh cookies do not pass either. `bucket` spaces and rests the
+    requests (default `name`); `jar` (cookies as import_cookies takes them)
+    goes into the session before each request, over what a harvest left."""
+    session = _browser_session(http, name)
+    rt = SimpleNamespace(config=http.config, http=http)
+    why = ""
+    for fresh in ((False, True) if await browser_cookies_held(http, name, home, cookie) else (True,)):
+        if fresh:
+            try:
+                await browser.harvest(rt, home, session, lang, budget_s=HARVEST_BUDGET_S)
+            except (browser.BrowserError, net.UnsafeUrl) as e:
+                raise net.Blocked(f"{why + '; ' if why else ''}the browser earned no cookies on {home}: {e}") from None
+        if jar:
+            await http.import_cookies(session, jar)
+        try:
+            resp = await http.get(session, url, lang=lang, impersonate=BROWSER_PROFILE, bucket=bucket or name, check=False,
+                                  extra_headers={"User-Agent": await browser.user_agent(rt)}, **kw)
+        except net.Blocked as e:
+            # net raises for a clear wall even with check=False
+            why = str(e)
+            continue
+        why = wall(resp)
+        if not why:
+            return resp
+    raise net.Blocked(f"{why}, with fresh cookies of the real browser on {home} too")

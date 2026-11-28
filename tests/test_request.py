@@ -19,7 +19,7 @@ from curl_cffi import CurlECode
 from curl_cffi.requests import Headers
 from curl_cffi.requests.exceptions import ImpersonateError, RequestException
 
-from weltsuche import jsonshape, models, net, settings
+from weltsuche import inspect_tool, jsonshape, models, net, settings
 from weltsuche import request as rq
 
 DNS = {"a.example": "93.184.216.34", "b.example": "93.184.216.35", "localhost": "127.0.0.1"}
@@ -1034,3 +1034,186 @@ def test_a_host_that_resolves_nowhere_in_the_host_header_is_sent(make):
     rt, calls = make(lambda c: html("<p>vhost</p>"))
     r = run(rt, "https://a.example/", headers={"Host": "internal.invalid"})
     assert not r.error and r.text == "vhost" and calls[0].extra_headers["Host"] == "internal.invalid"
+
+
+# -- values inspect withheld ---------------------------------------------------
+
+ALGOLIA_KEY = "0f1e2d3c4b5a69788796a5b4c3d2e1f0"
+
+
+def _captured_call():
+    """the replay inspect writes for a search call that carries algolia's
+    public key in a header, the query and the json body."""
+    request = SimpleNamespace(resource_type="xhr", method="POST",
+                              url=f"https://a.example/1/indexes/items/query?x-algolia-api-key={ALGOLIA_KEY}&q=x")
+    entry = inspect_tool._Entry(request)
+    entry.headers = {"x-algolia-api-key": ALGOLIA_KEY, "content-type": "application/json"}
+    entry.body = json.dumps({"query": "x", "apiKey": ALGOLIA_KEY})
+    vault = inspect_tool._Vault()
+    return inspect_tool._call(1, entry, [], "inspect-a.example", "", vault), vault
+
+
+def test_a_replay_sends_the_withheld_values_to_their_host_and_no_reply_shows_them(make):
+    # the server echoes the key, as algolia's error answers do
+    rt, calls = make(lambda c: as_json({"hits": [], "params": f"apiKey={ALGOLIA_KEY}"}))
+    call, vault = _captured_call()
+    rq.keep_withheld(rt, "inspect-a.example", "https://a.example", vault.values)
+    assert ALGOLIA_KEY not in call.model_dump_json()
+    # the replay is an http_request tool call, whose json_body is the function's json
+    replay = dict(call.replay)
+    replay["json"] = replay.pop("json_body")
+    r = run(rt, **replay)
+    sent = calls[0]
+    assert sent.url == f"https://a.example/1/indexes/items/query?x-algolia-api-key={ALGOLIA_KEY}&q=x"
+    assert sent.extra_headers["x-algolia-api-key"] == ALGOLIA_KEY
+    assert json.loads(sent.data) == {"query": "x", "apiKey": ALGOLIA_KEY}
+    # one name for the one value, wherever the call carried it
+    assert call.replay["headers"]["x-algolia-api-key"] == "{withheld:query.x-algolia-api-key}"
+    assert not r.error and r.json == {"hits": [], "params": "apiKey={withheld:query.x-algolia-api-key}"}
+    assert ALGOLIA_KEY not in models.reply_json(r)
+    assert r.url == "https://a.example/1/indexes/items/query?x-algolia-api-key={withheld:query.x-algolia-api-key}&q=x"
+
+
+def test_a_withheld_value_never_goes_to_another_host(make):
+    rt, calls = make({"https://a.example/api": [Resp(302, b"", ["Location: https://b.example/x"]),
+                                                Resp(307, b"", ["Location: https://b.example/y"])],
+                      "https://b.example/x": as_json({"ok": 1})})
+    rq.keep_withheld(rt, "s", "https://a.example", {"header.k": "K-0123456789", "json.k": "J-0123456789"})
+    # asked of b.example, the values kept for a.example are not there
+    r = run(rt, "https://b.example/x", session="s", headers={"k": "{withheld:header.k}"})
+    assert r.error.startswith("not sent: a header names the withheld value 'header.k', which inspect kept for no "
+                              "call of session 's' to https://b.example") and calls == []
+    # a redirect to another host leaves the header behind
+    r = run(rt, "https://a.example/api", session="s", headers={"k": "{withheld:header.k}"})
+    assert calls[0].extra_headers["k"] == "K-0123456789" and "k" not in calls[1].extra_headers
+    assert "K-0123456789" not in models.reply_json(r)
+    # and a 307 that would carry a body holding one is not followed
+    calls.clear()
+    r = run(rt, "https://a.example/api", session="s", method="POST", json={"k": "{withheld:json.k}"})
+    assert len(calls) == 1 and json.loads(calls[0].data) == {"k": "J-0123456789"}
+    assert r.error == ("refused: the http 307 redirect to https://b.example would carry the body, which holds a value "
+                       "withheld for https://a.example; not followed")
+    assert "J-0123456789" not in models.reply_json(r)
+
+
+def test_a_withheld_value_stays_with_the_scheme_and_port_it_was_captured_on(make):
+    rt, calls = make(lambda c: as_json({"ok": 1}))
+    rq.keep_withheld(rt, "s", "https://a.example", {"header.authorization": "Bearer captured-over-https-0123"})
+    for url, origin in (("http://a.example/api", "http://a.example"),
+                        ("https://a.example:8443/api", "https://a.example:8443")):
+        r = run(rt, url, session="s", headers={"Authorization": "{withheld:header.authorization}"})
+        assert r.error == (f"not sent: a header names the withheld value 'header.authorization', which inspect kept "
+                           f"for no call of session 's' to {origin} in this process; inspect the page again")
+    assert calls == []
+    r = run(rt, "https://a.example/api", session="s", headers={"Authorization": "{withheld:header.authorization}"})
+    assert calls[0].extra_headers["Authorization"] == "Bearer captured-over-https-0123" and not r.error
+
+
+def test_a_secure_cookie_never_goes_into_a_plain_http_request(make):
+    rt, calls = make(lambda c: as_json({"ok": 1}))
+    asyncio.run(rt.http.import_cookies("request", [{"name": "sid", "value": "SecureOnly123456", "domain": "a.example",
+                                                    "secure": True}]))
+    r = run(rt, "http://a.example/api", headers={"X-Sid": "{cookie:sid}"})
+    assert calls == []
+    assert r.error == "not sent: header X-Sid names the cookie 'sid', a secure cookie, which goes out over https only"
+    r = run(rt, "https://a.example/api", headers={"X-Sid": "{cookie:sid}"})
+    assert calls[0].extra_headers["X-Sid"] == "SecureOnly123456" and not r.error
+
+
+def test_an_echo_in_another_spelling_is_masked_in_every_view(make):
+    # php's json_encode writes "/" as "\/", a logged url writes the value percent-encoded
+    secret = "AbC/dEf+GhI/jKlMnOp=="
+    echo = (b'{"echo":"AbC\\/dEf+GhI\\/jKlMnOp==","url":"https://a.example/api?t=AbC%2FdEf%2BGhI%2FjKlMnOp%3D%3D",'
+            b'"odd":"\\u0041bC/dEf+GhI/jKlMnOp=="}')
+    rt, calls = make(lambda c: Resp(200, echo, ["Content-Type: application/json"]))
+    rq.keep_withheld(rt, "s", "https://a.example", {"header.t": secret})
+    r = run(rt, "https://a.example/api", session="s", headers={"X-Amz-Security-Token": "{withheld:header.t}"},
+            as_="text", find="echo")
+    assert calls[0].extra_headers["X-Amz-Security-Token"] == secret
+    assert "dEf" not in r.text.replace("\\u0041bC/dEf", "")
+    # a view that decodes the kept answer (json unescapes "\u0041") is masked as well
+    again = run(rt, "https://a.example/api", session="s", response_id=r.response_id, as_="json")
+    assert again.json == {"echo": "{withheld:header.t}", "url": "https://a.example/api?t={withheld:header.t}",
+                          "odd": "{withheld:header.t}"}
+
+
+def test_an_echo_of_a_cookie_sent_by_reference_shows_the_reference(make):
+    rt, calls = make(lambda c: as_json({"got": c.extra_headers["X-CSRFToken"]}))
+    asyncio.run(rt.http.import_cookies("request", [{"name": "csrftoken", "value": "Tok3nValue12345678",
+                                                    "domain": "a.example"}]))
+    r = run(rt, "https://a.example/api", headers={"X-CSRFToken": "{cookie:csrftoken}"})
+    assert calls[0].extra_headers["X-CSRFToken"] == "Tok3nValue12345678"
+    assert r.json == {"got": "{cookie:csrftoken}"} and "Tok3nValue12345678" not in models.reply_json(r)
+
+
+def test_a_withheld_value_stays_out_of_the_log(make, caplog, monkeypatch):
+    rt, calls = make(lambda c: WALL if c.impersonate == "chrome" else as_json({"ok": 1}))
+    rq.keep_withheld(rt, "s", "https://a.example", {"query.uid": "c00k1eValue7781"})
+    with caplog.at_level("INFO", logger="weltsuche.request"):
+        r = run(rt, "https://a.example/api?uid={withheld:query.uid}", session="s")
+        assert [c.url for c in calls] == ["https://a.example/api?uid=c00k1eValue7781"] * 2 and not r.error
+
+        async def broken(*a, **kw):
+            raise RuntimeError("a fault in reading the answer")
+
+        monkeypatch.setattr(rq, "_render", broken)
+        r = run(rt, "https://a.example/api?uid={withheld:query.uid}", session="s")
+    assert r.error.startswith("internal RuntimeError: a fault in reading the answer")
+    assert "c00k1eValue7781" not in caplog.text
+    assert ("request: GET https://a.example/api?uid={withheld:query.uid} met just a moment as chrome, trying safari"
+            in caplog.messages)
+    assert "request: GET https://a.example/api?uid={withheld:query.uid}" in caplog.messages
+
+
+def test_a_toll_page_that_leads_to_another_origin_never_gets_a_withheld_body(make):
+    refresh = html('<html><head><meta http-equiv="refresh" content="0;url=https://b.example/next"></head>'
+                   '<body>one moment</body></html>')
+    rt, calls = make({"https://a.example/api": refresh, "https://b.example/next": as_json({"ok": 1})})
+    rq.keep_withheld(rt, "s", "https://a.example", {"json.k": "J-0123456789-secret"})
+    r = run(rt, "https://a.example/api", session="s", json={"k": "{withheld:json.k}"})
+    assert [(c.method, c.url) for c in calls] == [("GET", "https://a.example/api")]
+    assert r.error == ("refused: the meta refresh page leads to https://b.example, and asking again there would carry "
+                       "the body, which holds a value withheld for https://a.example; not followed")
+    assert "J-0123456789-secret" not in models.reply_json(r)
+
+
+# -- http_request's headers, its find child, the Host header -----------------------------
+
+def test_only_safe_headers_go_on_to_another_origin():
+    caller = {"X-Api-Key": "k", "Private-Token": "p", "Authorization": "Bearer t", "Accept": "a/b",
+              "User-Agent": "ua", "Referer": "https://a.example/", "Upgrade-Insecure-Requests": None}
+    kept, gone = rq._carry(caller, "https://a.example/x", "https://b.example/y", net.CROSS_ORIGIN_DROPS)
+    assert kept == {"Accept": "a/b", "User-Agent": "ua", "Referer": "https://a.example/",
+                    "Upgrade-Insecure-Requests": None}
+    assert gone == ["X-Api-Key", "Private-Token", "Authorization"]
+    assert rq._carry(caller, "https://a.example/x", "https://a.example/z", net.CROSS_ORIGIN_DROPS) == (caller, [])
+
+
+def test_set_cookie_values_stay_out_of_the_reply_headers():
+    resp = SimpleNamespace(headers=Headers([("Set-Cookie", "sid=SECRET; Path=/"), ("Content-Type", "text/html")]))
+    assert rq._response_headers(resp) == ({"content-type": "text/html"}, [])
+
+
+def test_the_find_child_is_tied_to_the_server(monkeypatch):
+    seen = {}
+
+    async def exec_(*argv, **kw):
+        seen.update(kw)
+        raise OSError("stop here")
+
+    monkeypatch.setattr(rq.proc_mod, "child_options", lambda: {"tied": True})
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", exec_)
+    find = SimpleNamespace(regex="x", text="x", spans=[], more=False, why="")
+    asyncio.run(rq._search("abc", find))
+    assert seen.get("tied") is True and find.why == "find could not start its search (OSError: stop here)"
+
+
+def test_a_host_header_with_a_local_name_is_refused_even_unresolved(monkeypatch):
+    async def unresolved(url):
+        raise net.DNSError("could not resolve host")
+
+    monkeypatch.setattr(net, "vet_url", unresolved)
+    with pytest.raises(rq._Refused) as e:
+        asyncio.run(rq._vet_host("db.internal:8080"))
+    assert str(e.value) == "refused: the Host header names 'db.internal', a name only a local network knows"
+    assert asyncio.run(rq._vet_host("gone.example.com")) is None

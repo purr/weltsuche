@@ -2,12 +2,13 @@
 
 maintainer notes. the readme says how to install and use weltsuche; this file
 says why it works the way it does: what every engine and site does to a plain
-client, what was tried and dropped, which decisions were made and why, the
-gotchas that cost time, and what is still open.
+client, what was tried and dropped, which decisions were made and why, and
+the gotchas that cost time. what is still open is in [TODO.md](../TODO.md).
 
 everything here was measured from one connection between 2026-09-27 and
 2026-10-03, except where a line names a later date (section 10 holds the
-facts of 2026-10 and 2026-11). sites change; the dates matter.
+facts of 2026-10 and 2026-11, section 11 those of the round of 2026-11-25
+and 2026-11-26). sites change; the dates matter.
 when a number here and the code disagree, the code is newer.
 
 ## 1. goals
@@ -46,7 +47,7 @@ when a number here and the code disagree, the code is newer.
 | the mcp server is declared inline in `plugin.json` (`mcpServers`), not in a root `.mcp.json` | a root `.mcp.json` is also the project-scope mcp config of anyone working in this checkout: claude code asked to approve a second `weltsuche` server whose `${CLAUDE_PLUGIN_ROOT}` and `${CLAUDE_PLUGIN_DATA}` were unset, and it failed to connect | 2026-10-03 |
 | every reply and state shape is a pydantic model (`models.py`), sent without default-valued fields | one definition per shape; shorter replies | 2026-09-29 |
 | walled sites are read through routes raced in parallel: next route on failure or after 6 s, at most 2 at once, first good answer wins, failures listed in `tried` | redundancy without hammering; a degraded answer never looks clean | 2026-09-29 |
-| reddit's javascript bot check is not answered; reddit is read through redlib and archives | the project does not bypass bot checks; public frontends and archives are what people use instead | 2026-09-29 |
+| reddit is read from reddit itself first, its javascript check answered as its own script answers it (a token doubled into its form, `sites/reddit.reddit_answer`), then through redlib and the archives | until 2026-11-24 the check was not answered and reddit was read through redlib and archives only; with the policy change of that day (a block is no longer final, section 9) the check, which asks for neither a person nor compute, is answered | 2026-09-29, changed 2026-11-24 |
 | `redlib.catsarch.com` is the first redlib instance (`FRONTENDS_PREFERRED`) | it answered when most redlib instances did not; libredirect's list follows it | 2026-09-29 |
 | frontend instances come from libredirect's daily `data.json`, never hard-coded | instances die weekly (anonymousoverflow: 1 of 34 alive) | 2026-09-29 |
 | `fetch` reads only public http(s) pages | a fetched page can inject "fetch file:///..." or a lan address; the first version read local files | 2026-09-29 |
@@ -76,6 +77,8 @@ when a number here and the code disagree, the code is newer.
 | shop and stay engines take `params`: one vocabulary (price_min, price_max, sort, condition, sold, location, radius_km, checkin, checkout, adults, children, room_type), each engine declaring what it takes in `PARAMS`, checked in `common.check_params`, listed in the search tool's description from the modules | claude should not work out each site's url format, cookies and data layout again; a filter an engine does not take is named, a wrong value refused with the right ones | 2026-10-03 |
 | the skill is split: SKILL.md stays loaded once used (and only its first 5,000 tokens survive a compaction), so the operator reference and the sites by topic are files claude reads only when needed | claude code docs, skills: "keep SKILL.md under 500 lines; move detailed reference material to separate files" | 2026-10-03 |
 | search operators were checked per engine against each engine's own help page and live through weltsuche: `filetype:pdf` on startpage, duckduckgo and baidu, `site:` on startpage and naver, `intitle:`, github qualifiers, `filename:` in github code search, stack overflow `[tag]`, pubmed field tags, npm `keywords:`, arxiv fields; baidu captchas `site:` | the skill tells claude to dork, so it has to say what works where | 2026-10-03 |
+| `paper` and fetch's open copy read only legally open copies: shadow libraries are never asked or read (`papers.SHADOW_HOSTS`), and unpaywall is not asked | an open copy found through openalex, pmc, preprint servers, core or an author's page is citable as it is; unpaywall's api wants an email address in every request, and weltsuche sends nothing that names a person | 2026-11-25 |
+| public searxng instances are the last step of `SEARCH_ESCALATION`, not an engine | most limiters refuse this client and format=json is off on nearly all (0 of 40 served json, 2026-11-24), but their html results pages still carry a search when every engine rests | 2026-11-26 |
 | the skill presents weltsuche as one aid among WebSearch, WebFetch, the github cli and the session's other tools, and tells claude to find where an answer lives, sites with no engine here included (`site:`, or the site's own search page through `fetch`), and to name such a site when it carried the answer | claude should not be glued to one tool, and a site that keeps answering is a candidate engine; the skill went from about 1,900 to 1,060 words | 2026-10-03 |
 | the skill and the instructions tell claude to search on its own when a task depends on outside facts, sized to the need | claude should search on its own but stay fast: no search for what memory answers reliably, one search for a fact, the full method for comparisons | 2026-09-29 |
 
@@ -104,7 +107,7 @@ code and developer engines, all measured 2026-09-29:
 | gitlab | `gitlab.com/api/v4/projects?search=`, sort by stars | no login |
 | gitee, gitcode | startpage with `site:` (`SITE_ENGINES`) | gitee's own search api answers anonymous clients with nothing; its repository and contents apis work without a login (see 4) |
 | hackernews | `hn.algolia.com/api/v1/search?tags=story` | the hit is the discussion, the story's link goes in the snippet |
-| qiita | the search page `qiita.com/search?q=&sort=rel`, json in `script[data-component-name=ArticleSearchSearchPage]` | the public api `/api/v2/items?query=` sorts by date and matches bodies: "Python 非同期" gave this week's unrelated articles, even with `stocks:>20` |
+| qiita | the search page `qiita.com/search?q=&sort=rel`, json in `script[data-component-name=ArticleSearchSearchPage]` | the public api `/api/v2/items?query=` sorts by date and matches bodies: "Python 非同期" gave this week's unrelated articles, even with `stocks:>20`. a redesign of the search page reads as markup drift (`ParseError`); the api is the fallback to consider then |
 | zenn | `zenn.dev/api/search?source=articles` | |
 | juejin | POST `api.juejin.cn/search_api/v1/search` | the result list mixes tags, users and courses with articles: only `article_info` entries count |
 | csdn | `so.csdn.net/api/v3/search?t=blog` | titles and descriptions carry `<em>` highlights, urls carry tracking parameters |
@@ -113,7 +116,7 @@ code and developer engines, all measured 2026-09-29:
 | velog | POST `v2.velog.io/graphql`, `searchPosts` | the url slug is korean and needs percent-encoding |
 | stackexchange | `api.stackexchange.com/2.3/search/excerpts`, site by `lang` | excerpts mark matches with `<span class="highlight">`: removed before the text is taken. answers link to their question, which `fetch` reads with its answers |
 | npm | `registry.npmjs.org/-/v1/search` | |
-| crates | `crates.io/api/v1/crates?q=` | crates.io asks api clients for a user-agent that names them; weltsuche sends one instead of chrome's |
+| crates | `crates.io/api/v1/crates?q=` | asked with the session's browser fingerprint, which the api answers; a plain client's user agent got http 403 (measured 2026-11-24) |
 | pubmed | `esearch.fcgi` for ids, then `esummary.fcgi` | two requests, the second without the gap |
 | arxiv | `export.arxiv.org/api/query`, atom xml | plain words are joined as `all:a AND all:b`, since arxiv ors them otherwise; a malformed query comes back as one entry whose id is `/api/errors` |
 
@@ -124,11 +127,22 @@ shop and stay engines, measured 2026-10-03:
 | amazon | the store's front page once (cookies), then `/s?k=&low-price=&high-price=&s=` | a cold session gets http 503 "automated access" (amazon.de) or a "continue shopping" interstitial: both are walls (markers). sponsored hits are `AdHolder` and link through a click tracker: every hit is cited as `/dp/ASIN`. a brand can sit in an h2 of its own above the title: the longest h2 is the title. a search without matches leaves the result bar empty and fills the page with unrelated products: no results, not a decoy. `s=price-asc-rank` lists cheap accessories first |
 | ebay | `/sch/i.html?_nkw=&_sop=&_udlo=&_udhi=&LH_ItemCondition=&LH_Sold=1&LH_Complete=1` | akamai bot manager (`bm_s` cookies): the first cold search answered, then 403 for every request, the front page included. a blocked engine rests an hour. the first two cards of a page are "shop on ebay" placeholders (`/itm/123456`) |
 | kleinanzeigen | `/s-{place}/sortierung:preis/preis:{min}:{max}/{query}/k0l{place id}r{km}` | the place id comes from `s-ort-empfehlungen.json?query=`; class names are generated (tailwind), so an ad is read through `data-adid`, `data-href`, its json-ld and its visible lines; `sortierung:preis` is ascending, `preis-absteigend` does not exist; paid top ads come first |
-| airbnb | `/s/{place}/homes?checkin=&checkout=&adults=&price_min=&price_max=&room_types[]=` | the results are json in `script#data-deferred-state-0`; a listing id is base64 `DemandStayListing:<id>`; price_min and price_max are per night, the shown price a total for the dates |
+| airbnb | `/s/{place}/homes?checkin=&checkout=&adults=&price_min=&price_max=&room_types[]=` | the results are json in `script#data-deferred-state-0`; a listing id is base64 `DemandStayListing:<id>`; price_min and price_max are per night. the shown price is a total for the stay, also without dates (a stay airbnb picks, 2026-11-24). under the total-price display an EU exit IP gets (displayPriceStyle REGULATED_TOTAL, 2026-11-27) the price line holds the total alone (`€847 total`), and the nights are only in structuredDisplayPrice.explanationData.priceDetails[0].items[0].description (`7 nights x €127.29`), which each snippet carries. www.airbnb.com hands an accept-language with a host of its own over to that host with a self-submitting form: to de.airbnb.com from another exit IP (2026-11-24), and from an EU exit IP to the country domain, which is another site (2026-11-27). tolls refuses a form to another site, and the engine rested an hour as blocked, so engines/airbnb.load asks the same path and params on the named host itself when HOSTS matches it; the room route (sites/shops.py) goes through it too (2026-11-28) |
+
+airbnb's hosts, as engines/airbnb.HOSTS allows them: country domains
+airbnb.<cc>, airbnb.co.<cc>, airbnb.com.<cc> and airbnb.cat (asked with
+www.); language hosts of airbnb.com (de., zh., zh-t., es-l. and others);
+language hosts of country domains (fr.airbnb.ca, fr.airbnb.be, fr.airbnb.ch,
+it.airbnb.ch, de.airbnb.lu, ga.airbnb.ie, hi.airbnb.co.in, mt.airbnb.com.mt,
+xh.airbnb.co.za). from https://www.searchapi.io/docs/parameters/airbnb/domain,
+https://serpapi.com/airbnb-domains and
+https://www.scrapingdog.com/documentation/airbnb-domains/ (read 2026-11-27).
 
 checked 2026-10-03 and not added: pypi's search (a javascript challenge),
 mojeek (a javascript challenge), dev.to's search endpoint (empty answers),
-bilibili's search api (answered once, then 412), reddit search through arctic
+bilibili's search api (answered once, then 412; added on 2026-11-26 as the
+`bilibili` engine, asked from a session that opened www.bilibili.com first
+for its buvid3 cookie), reddit search through arctic
 shift (needs a subreddit or an author) and pullpush (a thin index that does
 not rank by relevance), lobste.rs (anubis, and small).
 
@@ -149,15 +163,19 @@ urls are normalized first: `www.`, `m.`, `mobile.` dropped anywhere left of the
 registrable name (`post.m.smzdm.com` = `post.smzdm.com`), tracking parameters
 (`utm_*`, `fbclid`, `srsltid`, ...) dropped. a page where no hit mentions a
 query token (latin words of 3+ letters, numbers of 3+ digits, cjk bigrams) is
-a decoy and is neither shown nor cached.
+a decoy and is neither shown nor cached. two kinds of engine are not judged
+so (2026-11-27): a shop that answers with its nearest products
+(`LOOSE_MATCHES`, idealo) has found nothing, and a json api that matches
+through fields its hits leave out (`HIDDEN_MATCHES`: pubchem answered
+"paracetamol" with the record titled Acetaminophen) keeps its hits.
 
 ## 4. walled sites and their routes
 
 | site | a plain client gets | routes that work (2026-09-29) | tried and dropped |
 |---|---|---|---|
-| reddit | www: "prove your humanity" page, or a form its own script submits (solution = a token doubled); `.json`: 403; `old.reddit.com`: redirect to `/login?reason=lor2`; rss: 403 "blocked by network security" | redlib (2 of 7: redlib.catsarch.com, safereddit.com), whole thread with comments; arctic shift api (`/api/posts/ids`, `/api/comments/tree`), may lag new posts; pullpush api (100 comments) | answering the javascript check (not done on principle). claude code's WebSearch and WebFetch are refused by reddit entirely |
+| reddit | www: "prove your humanity" page, or a form its own script submits (solution = a token doubled); `.json`: 403; `old.reddit.com`: redirect to `/login?reason=lor2`; rss: 403 "blocked by network security" | reddit itself (answers its javascript check; the post page and 2 further comment pages, 2026-11-28: a comment fragment ends with a "View more comments" button, a form that posts a cursor, where the post page has a lazy loader, and a reader of the loader alone stopped after one page); redlib (2 of 7: redlib.catsarch.com, safereddit.com), whole thread with comments; arctic shift api (`/api/posts/ids`, `/api/comments/tree`), may lag new posts; pullpush api (100 comments) | claude code's WebSearch and WebFetch are refused by reddit entirely |
 | x | a javascript app | fxtwitter api (`api.fxtwitter.com/{user}/status/{id}`, `/status/{id}` for `x.com/i/status/...`, `/{user}` for a profile): text, counts, community note, quote, no replies; nitter (1 of 7, nitter.tiekoetter.com, later behind anubis) for timelines | `api.fixupx.com` (no such host: fixupx.com only serves embeds), vxtwitter api (cloudflare 403), xcancel (http 451), nitter instances behind anubis `preact` |
-| youtube | the only text is the footer | youtube's player api `youtubei/v1/player` with the android client (`20.10.38`): title, channel, views, length, description, caption tracks; a track's `baseUrl` minus `&fmt=srv3` returns timed text (escaped twice); invidious html (2 of 7) | web client caption urls (empty: they need a proof-of-origin token), `WEB_EMBEDDED_PLAYER` and `TVHTML5_SIMPLY_EMBEDDED_PLAYER` clients (playability error), invidious captions api (empty) and comments api (500), piped (needs javascript). summaries: there is no public api; claude summarizes the transcript |
+| youtube | the only text is the footer | youtube's player api `youtubei/v1/player` with the android client (`20.10.38`): title, channel, views, length, description, caption tracks; a track's `baseUrl` minus `&fmt=srv3` returns timed text (escaped twice); invidious html (2 of 7). once youtube retires that client version, the player api answers with a playability error and invidious carries: `YOUTUBE_CLIENT` (sites/youtube.py) then needs a current version | web client caption urls (empty: they need a proof-of-origin token), `WEB_EMBEDDED_PLAYER` and `TVHTML5_SIMPLY_EMBEDDED_PLAYER` clients (playability error), invidious captions api (empty) and comments api (500), piped (needs javascript). summaries: there is no public api; claude summarizes the transcript |
 | instagram | a javascript app | kittygram (3 of 8; profile text, post captions), instagram's own `/p/{code}/embed/captioned/` | proxigram (0 of 5) |
 | tiktok | a captcha wall | tiktok's oembed (`tiktok.com/oembed?url=`): a video's caption and author | `embed/v2` (500), proxitok (0 of 14); profiles have no route |
 | threads | a javascript app (`og:description` holds the post) | `{post url}/embed`: the post and its counts | |
@@ -168,14 +186,20 @@ a decoy and is neither shown nor cached.
 | naver blog | the post sits in a frame the page builds by javascript (no readable text) | the mobile page `m.blog.naver.com/{id}/{post}` carries the post; `PostView.naver?blogId=&logNo=` maps to it too | |
 | crates.io | a javascript app (73 characters of text) | `crates.io/api/v1/crates/{name}?include=default_version` for the facts; `/{version}/readme`, asked for json, names where the rendered readme lives | the full crate answer lists every version: 440 kb for serde |
 | pubmed | a cookie check, http 203 "cookies must be enabled", whose script sets a cookie and reloads | ncbi's `efetch.fcgi?db=pubmed&rettype=abstract&retmode=text`: citation, title, authors, abstract | |
-| quora | captcha | none | quetre (0 of 22) |
-| imdb | aws waf "verify that you're not a robot" | none | libremdb (0 of 23) |
-| bilibili | page metadata is a javascript template | none | api (412, "risk control") |
+| quora | captcha | the data the page pushes into its relay store (ported 2026-11-25) | quetre (0 of 22) |
+| imdb | aws waf "verify that you're not a robot" | imdb's public graphql api, the one its pages load from (ported 2026-11-25) | libremdb (0 of 23) |
+| bilibili | page metadata is a javascript template | the view and comment apis from a session that opened the home page first for buvid3 (ported 2026-11-25) | the api asked cold (412, "risk control") |
 | zhihu, tieba | 403 | none | zhihu api (403, needs a signed header) |
+| chinese government sites (nhc.gov.cn) | http 412 with ruishu's javascript challenge: a 3,987-byte page whose script (`$_ts`) builds the cookie the reload must carry. 412 was not rescuable, so the page came back as `http 412` with nothing tried (eval run 2026-11-27) | the jina reader read the page; the browser runs the script (2026-11-28) | the warm-up and the five other profiles: 412 again, about 6 s; tolls.RUISHU names the challenge, and fetch skips them |
 | reuters, fandom, genius, goodreads, tumblr | read directly | (no route needed) | neuters, breezewiki, dumb, biblioreads: not needed |
-| github repository front pages | the readme amid navigation, no license or push date; a headless session paged through raw api json in eight slices instead | github's api: facts and readme in one reply (`sites.github_repo`); a reserved path of the same shape (`/topics/x`) gets a 404 there and is read as a page | |
+| github repository front pages | the readme amid navigation, no license or push date; a headless session paged through raw api json in eight slices instead | github's api: facts and readme in one reply (`github_repo` in sites/codehosts.py); a reserved path of the same shape (`/topics/x`) gets a 404 there and is read as a page | |
 | github file pages (`/blob/`) | the page chrome and the line numbers, no code | the raw file at `raw.githubusercontent.com/{owner}/{repo}/{ref}/{path}`; codeberg `/src/` -> `/raw/`, gitlab `/-/blob/` -> `/-/raw/` | |
 | gitee | http 405 behind its "nox" bot wall on every page; `raw.giteeusercontent.com` timed out | `gitee.com/api/v5/repos/{o}/{r}` (facts), `/readme` and `/contents/{path}?ref=` (base64), no login | |
+
+the amazon product and airbnb room routes read through their engine's
+session (sites/shops.py): while the engine rests after a block, those pages
+are not read either, so `fetch` respects the block instead of walking
+around it.
 
 frontend rules learnt the hard way:
 
@@ -214,7 +238,17 @@ frontend rules learnt the hard way:
   source; the word "showcaptcha" does not occur in it (a saved page, checked
   2026-10-05). "showcaptcha" must not come back as a text marker: every
   mediawiki page's config names `wgConfirmEditForceShowCaptcha`, and a short
-  one (a stub, a redirect page) read as a wall for it.
+  one (a stub, a redirect page) read as a wall for it. the price of skipping
+  script and style contents: a small results page with no hits whose only
+  "captcha" sits in a script is no block, so its engine answers "parser
+  found nothing" and does not rest (no such page seen by 2026-10-05). a
+  captcha's words for a person (browser.CAPTCHA_MARKERS: 人机验证, 请完成安全验证,
+  подтвердите, что запросы отправляли вы) count like the weak markers: the
+  jina reader's text of dxy.cn's captcha, 134 characters ending in
+  "进行人机验证", came back as the page (2026-11-28). 验证码, введите символы and
+  я не робот are left out: a zhihu article's login box (1,814 characters
+  through jina, 2026-11-25), a form's captcha field and the russian title of
+  a korean drama show them.
 - **anubis.** two protocol generations: v1.15 (bugs.winehq.org) loads a
   script that POSTs `api/make-challenge` for `{challenge, rules}` and passes
   without an id; v1.26 (startpage) embeds `{challenge: {id, randomData, ...},
@@ -237,7 +271,16 @@ frontend rules learnt the hard way:
   more than 1,000 characters the full visible text is returned instead, with a
   note. `<pre>` blocks keep their layout (private-use placeholders survive the
   whitespace folding). selectolax: `strip_tags(recursive=True)`, not
-  `decompose()` on nested matches.
+  `decompose()` on nested matches. trafilatura judges a paragraph under 30
+  characters (60 when it ends its block) by its links and drops one with two
+  links or more, nearly all short, as a link farm: anond.hatelabo.jp's
+  keyword links cost a post 6 of its 19 lines. a short paragraph of running
+  text (more letters outside its links than in them) has its links unwrapped
+  first (`fetch.LINK_TEST_MAX_CHARS`); a longer one keeps them, since
+  readability and justext weigh links: with long paragraphs unwrapped too,
+  wordpress.org/news came back as its footer widgets (nine pages measured,
+  2026-11-28). the metadata is read before the unwrap, which drops a byline's
+  `<a rel="author">` and the author with it (review 2026-11-28).
 - **thin pages.** under 500 characters from more than 20 kb of html is a
   javascript page: a note, and the meta description (smzdm's carried the whole
   argument). embeds are short by design and exempt.
@@ -250,6 +293,45 @@ frontend rules learnt the hard way:
   "encrypted" pdfs mostly open with an empty password; a scan without a text
   layer is an error, not an empty success; unreadable pages are counted in a
   note.
+- **wayback's newest captures can all be one soft error.** five captures of
+  yahoo's "will be right back" page (2019-07 to 2021-01, 1,925 to 2,887
+  bytes in the cdx index; the copy 106 characters, built by javascript)
+  stood in front of the eight of netscape's newsrelease558 (1998 to 2001,
+  4,626 to 4,683 bytes), so the newest three captures were all that page
+  and the walk stopped at the first, which had no error (cdx, 2026-11-28).
+  fetch._wayback asks the index for 200 captures, passes over a thin html
+  copy and every capture within 1.5 times its size (WAYBACK_SAME_SIZE: the
+  template's own spread is 1.4997), and reads at most 3. only a thin copy's
+  size counts: a wall's hid an older copy of about its size that was the
+  page (review 2026-11-28).
+- **focus and bibliographies.** a reference list's entries carry the
+  authors, universities and title words a query names: a rostock
+  dissertation's 27 reference passages held up to 5 of the query's 8 words,
+  the abstract's continuation with the answer 2, and it ranked 15th of 88;
+  a primer table ranked below the correspondence line and self-citations
+  ("7. Corman, Müller, ..."). fetch._focus ranks a passage with two
+  reference entries (fetch._REFERENCE) after every other match. query_tokens
+  cut `E_Sarbeco_F` into "sarbeco", one word for the three primers, so a
+  word joined by underscores counts whole too (fetch.focus_tokens). the
+  pattern first proposed (a number, a capitalized word, a comma) also took
+  numbered steps ("1. First, collect") and table rows ("1. Verstappen, Red
+  Bull") for entries (2026-11-28).
+- **research's refocus.** a long page read without focus comes as its
+  passages for the words of its query that its titles lack only when those
+  name more passages than fit, else as its passages for the whole query. on
+  github's steam-for-linux issue 3671 (30,362 characters) "folder" was all
+  the titles left: its 5 passages filled 2,468 of 6,000 characters without
+  the rm -rf line, the whole query's passages (5,976) held it, and a merge
+  of the two came to 3,683 without it (measured 2026-11-28).
+- **research's opening.** a page whose titles carry its whole query is read
+  at the whole share first and keeps that read when _focus picks the opening
+  itself; room kept for the opening up front cost hacker news item 8863 two
+  passages (5,656 against 5,998 characters, measured 2026-11-28).
+- **per_site caps every search.** a search limited to sites was briefly
+  read past per_site; in a replay of the eval run's searches (2026-11-28)
+  that changed 4 of 49 research calls, and general-de-geg-2023-bgbl read
+  the 2026 amendment's pdf, its trap, in place of de.wikipedia. a caller
+  who wants more of one site sets per_site.
 
 ## 6. environment and platform gotchas
 
@@ -285,6 +367,22 @@ frontend rules learnt the hard way:
   cookie turned startpage's host-only `sp_return` into a domain cookie that
   startpage's host-only deletion could no longer remove: every startpage
   request then redirected in a loop until it expired (2026-10-03).
+- **google's consent page (an EU exit ip).** seen live 2026-11-27/28: an
+  exit ip in the EU gets consent.google.com in front of google flights and
+  other google pages, under every profile. it comes as /m (about 650 kb, its
+  forms at the end) or /c/o (877 kb, a javascript app whose `<noscript>` meta
+  refresh points to /ml, 34 kb, with forms); which one a session gets
+  follows its cookies. "reject all" is the POST of its hidden fields with
+  `set_eom=true` to https://consent.google.com/save, which answers 303 back
+  to the continue url and sets an 87-character SOCS on .google.com. the
+  truncated SOCS weltsuche sent as a stand-in (maps.CONSENT_COOKIES) passes
+  /search, /search?tbm=map and /maps/preview/directions, but /travel/flights
+  answered it with a 302 to the consent page; and a SOCS sent as a request
+  cookie becomes a host-only www.google.com cookie that curl sends ahead of
+  the jar's .google.com SOCS, so google read the truncated one and showed
+  the page again after its answer. code: tolls.GOOGLE_CONSENT and
+  maps._past_consent; maps sends the stand-in only while the session holds
+  no SOCS of its own, flights never.
 - **several sessions, several servers.** every claude code session runs its
   own weltsuche process (several at once are common; the old launcher ran
   three python processes each). they share one ip, one state file, one cookie jar
@@ -359,110 +457,38 @@ frontend rules learnt the hard way:
 - what is going on: `uv run python -m weltsuche status` (engines resting,
   cache, data folder), `... check`, `... fetch URL` (notes, `tried`, error),
   and `weltsuche.log` in the data folder (every request, every traceback).
-- refreshing a fixture: capture the page with the engine's own request, save
-  `resp.text` to `tests/fixtures/{engine}.html`, then scrub it before
-  committing: cookie values (`BAIDUID`, `yandexuid`), token and session
-  values (`token":"..."` in any case, naver's `g_suid`/`g_puid`), startpage's
-  form `sc` code, the client ip (`X-Real-Ip` in anubis challenges, baidu's
-  `connIp` and `oriConnIp`, also as a plain integer), and the visitor's
+- refreshing a saved page: capture it with the engine's own request and save
+  `resp.text` under `tests/pages/{engine}/` (`PAGES` in tests/helpers.py),
+  which is committed, so scrub it first: cookie values (`BAIDUID`,
+  `yandexuid`), token and session values (`token":"..."` in any case,
+  naver's `g_suid`/`g_puid`), startpage's form `sc` code, the client ip
+  (`X-Real-Ip` in anubis challenges, baidu's `connIp` and `oriConnIp`, also
+  as a plain integer), and the visitor's
   location, which result pages carry from geo-ip: coordinates (startpage
   `req_loc`, brave `geoLocation`, yandex weather links), city and region
   (startpage `gcs`/`gr`, brave `city`/`postal_code`/`user_location_label`,
   yandex `lr=` and `regionData`), timezone. replace values with neutral
   placeholders or zeros so the markup stays intact, then search the file
-  for the place names again.
+  for the place names again. `tests/fixtures/` and `tests/live/` are
+  gitignored and stay on the machine that captured them: a test that reads
+  them (`_capture` in test_engines_web.py) skips on every other clone.
 - adding an engine: a module with `NAME`, `HOME`, optional `WEIGHT`,
   `BREAKER` and `PARAMS`, and `search()` that requests with `check=False` and returns
   `settle(resp, parse, query)`, or reads a json api through `api_json`; a
-  fixture and a parser test; a place in `ENGINES_BY_LANG` or `ENGINE_SETS`,
-  and the module in `engines.MODULES`. `check` rejects names that exist
-  nowhere.
+  saved page under `tests/pages/{engine}/` and a parser test; a place in
+  `ENGINES_BY_LANG` or `ENGINE_SETS`, and the module in `engines.MODULES`.
+  `check` rejects names that exist nowhere.
 - the checkout and the plugin keep separate data folders (`data/` and
   `${CLAUDE_PLUGIN_DATA}`), so a breaker or cache in one is not seen by the
   other; the ip reputation behind them is shared all the same.
-- adding a site route: a reader in `sites.py` that returns a `Page` and
-  raises `ApiError` for a wrong answer, an entry in `SITES` in order of
-  preference, a test for its url matching.
+- adding a site route: a reader in its own module under `sites/` that
+  returns a `Page` and raises `ApiError` for a wrong answer, an entry in
+  `SITES` (`sites/table.py`) in order of preference, a test for its url
+  matching.
 
-## 8. open issues and ideas
+## 8. open issues
 
-- found in the review of 2026-10-03 and left open: a frontend instance is
-  parked six hours for any failure, a local timeout included; the decoy check
-  takes an engine that corrected a typo ("pytohn") for a decoy; a
-  meta-refresh or javascript redirect page is read as the page; the
-  extraction thread (`_document`) has no time bound; `engines_status` lists
-  engines only, not the rests of fetch hosts and frontend instances.
-- found in the review of 2026-10-05 and left open, `fetch_many`: the reply
-  waits for its slowest page (three run at a time) and has no time bound of
-  its own; the same url twice in one call (two slices of one long page) is
-  read twice, both miss the cache before either has stored the page;
-  nothing limits the length of the list, and more than about 40 pages, or
-  `max_chars` values that add up past 64,000 characters, make a reply that
-  claude code saves to a file again; every page gets at least 200
-  characters, so past 240 urls the text alone exceeds the budget; the budget
-  counts characters, not tokens, and what a full reply of chinese, japanese
-  or korean text costs in tokens was not measured; `fetch`'s docstring says
-  it never raises, but its cache read and write and the focus search run
-  outside its try, and only the tool boundary (`_answer`) and `fetch_many`
-  catch what it lets through.
-- found in the same review and left open, reading pages: the weak markers
-  skip script and style contents, so a small results page with no hits
-  whose only "captcha" sits in a script is no longer a block; the engine
-  would answer "parser found nothing" and not rest (no such page has been
-  seen). `<noframes>` counts as visible text: market.yandex.ru keeps its
-  page state as json in `<noframes data-apiary="patch">`, the visible text
-  was 221,778 characters of it, the article of 2,713 fell under the 20
-  percent rule, and the json came back as "the page's full visible text";
-  dropping the tag everywhere is no fix, in a frameset document it holds the
-  only readable text. `author` and `date` are the extractor's guesses on a
-  page without a byline: wikipedia's world war ii article came back with the
-  author "Authority control databases" and the date 2001-11-10, a docs page
-  with a navigation heading as its author. kinopoisk.ru film pages redirect
-  to `sso.passport.yandex.ru/push`, a javascript page, and read as "no
-  readable text"; no route exists.
-
-- rate limits: brave, duckduckgo and yandex parked themselves quickly while
-  five sessions searched. most of that traffic came from the old code, which
-  did not reserve slots across processes, so no gap was tuned blind (decided
-  2026-09-29). count the 429s per engine in `weltsuche.log` once only plugin
-  processes run; if brave still rests often, a per-engine gap is the fix.
-- a difficulty-6 anubis toll holds the gil for about 50 s in a worker thread.
-- youtube may retire the android client version in `YOUTUBE_CLIENT`; the
-  player api then answers with a playability error, and invidious carries.
-- nitter hangs on one instance; fxtwitter is the primary for posts.
-- qiita reads its search page's react payload; a redesign of that page is
-  markup drift (`ParseError`), and the date-sorted api is the fallback to
-  consider then.
-- the gitee and gitcode site engines depend on startpage being awake; when it
-  rests they rest too. baidu would carry them but captchas `site:`.
-- yandex answered with its captcha and rested an hour during the check of
-  2026-10-03; bing answered with no results (it is no default). duckduckgo
-  once answered a page its parser could not read, then worked again; the
-  page was not kept, so the cause is open.
-- the readme of a crate reads "ser ializing": `visible_text` puts a space at
-  every tag boundary, also inside a word split by inline markup.
-- ideas from other projects (2026-10-03): engine-neutral freshness and
-  include/exclude-domain filters mapped to each engine's operators
-  (free-search-mcp); openalex, crossref and semantic scholar in `science`
-  (paper-search-mcp); an opt-in headless browser for "no readable text"
-  pages whose error names the install command (free-search-mcp,
-  open-webSearch).
-- ebay: akamai answers 403 once it distrusts a client; a route around it
-  would need its sensor script, which a plain client cannot run.
-- ebay's "no results" words are known in english and german only: an empty
-  search on ebay.fr, .it, .es, .nl or .pl reads as markup drift. its "fewer
-  words" cards after a search without exact matches may count as hits. both
-  unverified, no such page saved yet.
-- a streamed page load (`fetch`) saves its cookies once the body is in: a
-  read of the cookie file by another request of the session in between can
-  bring back a cookie the response just deleted. plain requests save right
-  away, under the session's cookie lock.
-- the amazon product and airbnb room routes go through their engine's
-  session, so while the engine rests after a block, those pages are not
-  read either: the block is respected, not walked around through `fetch`.
-- ideas: a reddit search engine through redlib's search; transcripts in
-  another language through youtube's `tlang`; gitflic.ru (a russian code
-  host), not verified yet.
+open work, with why and how to build it, is in [TODO.md](../TODO.md).
 
 ## 9. timeline
 
@@ -517,7 +543,8 @@ frontend rules learnt the hard way:
   characters each, more than `fetch` gives, and a reply of 8 long pages
   (51,179 characters) was saved to a file by claude code, so no page
   arrived. the share is capped at `FETCH_MAX_CHARS` and the tool declares
-  its own reply limit. what the review left open is in section 8.
+  its own reply limit. what the review left open and is still open is in
+  TODO.md.
 - 2026-11-24: rebuilt from the last committed state (the earlier test
   suite and uncommitted patches were never in the repository; tests are
   committed now). policy
@@ -549,6 +576,18 @@ frontend rules learnt the hard way:
   vetting, the onion guard, the memory cap, the cache size cap, argument
   checks, the `call` command, safe search as a setting. where the copy did
   worse, 0.3's code stayed; the facts it carried are in section 10.
+
+- 2026-11-25 and 2026-11-26: the feature round. tools `paper` and
+  `inspect` (23 tools); fetch reads a paywalled publisher page or a doi
+  link as the paper's open copy and a google news link as the publisher's
+  page; sets `medical`, `legal`, `news`, `video`, `images`, `books`;
+  geizhals and idealo in `shopping`; `SEARCH_ESCALATION` with public
+  searxng instances as its last step; the `next` field on failed and empty
+  replies; `EngineStatus.raw` and `Page.raw_excerpt`; engines rotate browser
+  profiles on a wall; repo, sitesearch and sites split into packages; eight
+  topic skills. dropped after live checks: google books (keyless quota 0,
+  2026-11-26), openjur (a slider captcha). what each engine and site did is
+  in section 11 and in reference.md.
 
 ## 10. facts carried over from the 2026-10-31 copy
 
@@ -767,11 +806,77 @@ each line carries the date it was measured or read.
   - playwright 1.62.0: `page.content()` serializes doctype plus outerHTML in
     the utility world, out of the page scripts' reach; `route.abort()` takes
     `namenotresolved` and `blockedbyclient` (2026-10-31).
-  - test doubles: `tests/test_core.py`'s `_Breakers` and
-    `tests/test_fixes.py`'s `Breakers` have `status` and `open` only;
-    spacing through `breakers.reserve` needs a `reserve` method on both
-    (2026-11-24).
-  - code that embeds weltsuche calls only `settings.load(dir)`,
-    `Runtime(cfg, dir)` and `server.build(rt)`: keep those three stable.
-    opencode names an mcp tool `<server>_<tool>`, so the server
+  - test doubles: `tests/helpers.py` holds the shared ones (`config`,
+    `MemCache`, `NullCache`, `QuietBreakers`); a breaker double the code
+    spaces through needs a `reserve` method, as `QuietBreakers` has
+    (2026-11-27).
+  - code that embeds weltsuche imports more than its entry points, and a
+    rename breaks it at import or at the first call: `settings.load(dir)`
+    and `runtime.Runtime(cfg, dir)` with its `start`, `close`, `config`,
+    `http.request`, `http.navigate`, `cache.get`, `cache.put`,
+    `breakers.status` and `breakers.open`; `net.Blocked`, `RateLimited`,
+    `Rejected`, `Resting`, `UnsafeUrl`, `describe` and `vet_url`;
+    `state.Cache`, `frontends.park`, `models.reply_json`; and the sites
+    helpers of the re-export block in `sites/__init__.py`, which in this
+    repository only fetch.py and the tests read through the package. keep
+    these names and their signatures (checked 2026-11-27).
+  - opencode names an mcp tool `<server>_<tool>`, so the server
     instructions name no client's own tools (2026-10-31).
+
+## 11. facts of the round of 2026-11-25 and 2026-11-26
+
+- searx.space's checker fails the test search of most instances, so its
+  success figure ranks instances weakly; and an instance whose page offers
+  the json download (`input name="format" value="json"`) may still refuse
+  its api: searxng.website did (2026-11-26). searxng.py asks the html page
+  first and drops back to it when the api refuses.
+- google news links no longer hold the publisher's url: the ids of 2026-11
+  carry an `AU_yqL` token instead of a base64 address. decoding takes
+  google's own call: the article page under `/rss/articles/` gives a
+  signature and a timestamp, and batchexecute's `Fbv4je` answers with the
+  url (2026-11-26).
+- google news answered chrome with its 503 "sorry" page twice in a row on
+  the rss feed while firefox and safari got the feed (2026-11-26), so the
+  engine starts with firefox; two of four feed requests 7 s apart got its
+  429 "sorry" page, hence `ENGINE_GAPS` 15 s.
+- bing images decoys chrome: a fresh session got an empty http 200, the
+  full results page dog photos for a cathedral's name; safari got the query's
+  own images three times in a row (2026-11-26).
+- europe pmc's `fullTextXML` took up to 25 s for one article, ncbi's
+  efetch of the same jats about 1.3 s, so paper asks efetch first
+  (2026-11-25).
+- rechtsinformationen.bund.de (neuris, test phase) carries the federal
+  courts' decisions of rechtsprechung-im-internet.de under the same
+  document numbers, through an api that answers a plain get; the portal's
+  own search needs a form tied to its session (sughashcode, 2026-11-25).
+- courtlistener's rest api wants a token for search (v4 401, v3 403 for
+  anonymous users, 2026-11-25); its results page is open and ranked by
+  relevance, its atom feed sorted by date only.
+- ema's site search answers plain clients with a security gate (http 401,
+  "I'm human", 2026-11-25); the agency's daily json report of all medicines
+  is open (about 5 mb, 2,765 records that day).
+- openjur.de put a slider captcha in front of its search (2026-11-25): no
+  engine. google books' keyless quota was 0 (2026-11-26): no engine.
+- youtube answered every search with `gl=CN` with its "出了点问题" card and
+  no video, and without a `gl` with videos (2026-11-26).
+- amazon.nl answered this client in english until the store's own
+  language cookie was set (2026-11-26); amazon.de and .fr answered curl
+  with aws waf's challenge and the real browser with their pages
+  (2026-11-25).
+- ebay.com and ebay.de walled every route on 2026-11-25: curl under every
+  profile got 403, curl with the browser's cookies passed twice and then met
+  403 six times in seven minutes.
+- geizhals.eu answered curl with cloudflare's managed challenge under every
+  profile while .de and .at let safari through (2026-11-25). a query with no
+  product gets uncategorised merchant offers ("qxzqwvlkjh zzyq" gave 30
+  pillows, paints and tickets), which link to a bare number and are left
+  out.
+- core's keyless api answers 10 requests per window per address
+  (x-ratelimit-limit 10, 2026-11-25).
+- a pdf found by searching a paper's title was taken for the paper when
+  most title words appeared in its first pages: a paper citing it in its
+  opening lines matched. the copy must open with the title word for word
+  (2026-11-25).
+- an elsevier article url names only its pii; crossref keeps the doi under
+  the work's alternative-id (S0140673620301835 gave
+  10.1016/s0140-6736(20)30183-5, 2026-11-26).

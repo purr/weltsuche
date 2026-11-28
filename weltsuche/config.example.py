@@ -49,8 +49,9 @@ are.
 # checked and left out (2026-11-24): mojeek, ecosia, qwant, presearch
 # (javascript challenges or captchas for every plain client), sogou (captcha),
 # mullvad leta (gone), metager (key needed), yep (api moved), coc coc (only
-# obfuscated redirect links), searxng public instances (their limiter
-# refuses clients like this one; format=json is off on nearly all)
+# obfuscated redirect links). public searxng instances are no engine (most
+# limiters refuse this client, format=json is off on nearly all) but the
+# last step of SEARCH_ESCALATION below
 # code and developer engines (json apis, none is a default; reach them by
 # name or through ENGINE_SETS below):
 #   github       repositories; takes github qualifiers (topic:, language:,
@@ -78,11 +79,40 @@ are.
 #                reports; text match only
 #   semanticscholar  ai2's paper index; the keyless api shares one rate pool
 #                and often answers 429, so it is in no set: ask by name
+#   europepmc    europe pmc: pubmed, pmc full texts, preprints, guidelines
+# medical engines (the medical set; none a default):
+#   clinicaltrials  clinicaltrials.gov studies: phase, status, results posted
+#   openfda      us drug labels (the spl dailymed shows): boxed warning,
+#                indication; 1,000 keyless requests a day per address
+#   ema          eu medicines with their epar: status, substance, pathways
+#                (ema's daily json report, downloaded twice a day)
+#   uniprot      proteins: function, organism, genes
+#   ncbi_gene    gene records: symbol, location, aliases, summary
+#   chembl       molecules and targets, with the best measured ic50/ki
+#   pubchem      compounds by name: formula, weight, inchikey, smiles
+# legal engines (the legal set; none a default):
+#   courtlistener  us court opinions, federal and state
+#   eurlex       eu law and the eu courts' case law, in the 24 eu languages
+#   bailii       uk, irish and echr case law
+#   rechtsinformationen  german federal court decisions (the neuris api)
+# news, video, image and book engines (the news, video, images and books
+# sets; none a default):
+#   google_news  google news of the language and country; links are google
+#                redirects (fetch reads one as the publisher's page), the
+#                snippet names the publisher
+#   bing_news    bing news, with the publishers' own links
+#   youtube      youtube videos: channel, duration, views, upload age
+#   bilibili     chinese videos on bilibili
+#   bing_images  images: the page, the image's address and its size
+#   openlibrary  books: authors, first year, editions, archive.org scans
 # shop and stay engines (none a default; they take `params`: prices, sort,
 # condition, sold, place, dates, guests; the search tool lists them):
 #   amazon       the store of the region (de: amazon.de, gb: amazon.co.uk)
 #   ebay         the site of the region; `sold` for what things sold for
 #   kleinanzeigen  germany's classifieds; `location` and `radius_km`
+#   geizhals     price comparison, germany and austria (at: geizhals.at):
+#                lowest price, offers, rating
+#   idealo       price comparison of the region (de, at, fr, it, es, gb)
 #   airbnb       stays; the query is the place
 # plus the site engines of SITE_ENGINES.
 ENGINES_BY_LANG = {
@@ -136,6 +166,14 @@ ENGINE_SETS = {
     # papers: medicine and biology, physics, mathematics, computer science,
     # and every other field through openalex and crossref
     "science": {"*": ["pubmed", "arxiv", "openalex", "crossref"]},
+    # medicine: papers, trials, drug labels (us, eu), genes, proteins and
+    # compounds. keywords: a drug, a gene, a condition ("erdafitinib FGFR3")
+    "medical": {"*": ["pubmed", "europepmc", "clinicaltrials", "openfda", "ema", "uniprot", "ncbi_gene", "chembl",
+                      "pubchem"]},
+    # case law and legislation: us opinions, eu law and its courts, uk and
+    # irish judgments, german federal courts
+    "legal": {"*": ["courtlistener", "eurlex", "bailii", "rechtsinformationen"],
+              "de": ["rechtsinformationen", "eurlex"]},
     # every web engine that serves the language, for questions where the
     # defaults found too little: obscure, poorly indexed or niche topics.
     # slower, and the ones that rest often (marginalia, bing) are in it
@@ -153,8 +191,15 @@ ENGINE_SETS = {
     # search engines. their results pass ahmia's abuse list and a filter for
     # child sexual abuse material; nothing else is filtered
     "onion": {"*": ["ahmia", "darksearch", "notevil"]},
+    # news of the language and country; `time` works on both
+    "news": {"*": ["google_news", "bing_news"]},
+    # videos; bilibili for chinese
+    "video": {"*": ["youtube"], "zh": ["youtube", "bilibili"]},
+    "images": {"*": ["bing_images"]},
+    "books": {"*": ["openlibrary"]},
     # products and second-hand offers; the region picks the store
-    "shopping": {"*": ["amazon", "ebay"], "de": ["amazon", "ebay", "kleinanzeigen"]},
+    "shopping": {"*": ["amazon", "ebay"], "de": ["amazon", "ebay", "kleinanzeigen", "geizhals", "idealo"],
+                 "fr": ["amazon", "ebay", "idealo"], "it": ["amazon", "ebay", "idealo"], "es": ["amazon", "ebay", "idealo"]},
 }
 
 # site engines: one site, or a group of sites, searched through a web
@@ -183,10 +228,10 @@ SITE_ENGINES = {
 # 15 s is four a minute.
 SITE_GAP_S = 15.0
 
-# safe search on the engines that have it (brave, bing, yahoo, startpage,
-# yandex): "off", "moderate" or "strict". "off" asks them for unfiltered
-# results and has redlib show nsfw posts, "strict" asks for the strict
-# filter. "moderate" is each engine's own default.
+# safe search on the engines that have it (brave, bing, bing_images, yahoo,
+# startpage, yandex): "off", "moderate" or "strict". "off" asks them for
+# unfiltered results and has redlib show nsfw posts, "strict" asks for the
+# strict filter. "moderate" is each engine's own default.
 SAFE_SEARCH = "moderate"
 
 # the github login the github engines use. "gh" borrows the github cli's
@@ -210,6 +255,34 @@ SEARCH_ENGINE_DEADLINE_S = 60
 # (about 24 mb) and bootstraps (about 20 s)
 ONION_SEARCH_DEADLINE_S = 120
 
+# what a web search of the search, search_many and research tools does when
+# every web engine it asked failed (rested, refused, timed out), in this order
+# until one step finds something, each step stopped at the end of
+# SEARCH_ENGINE_DEADLINE_S; each step is listed in the reply's engines and
+# summary. the searches other tools plan (dork_search, find_files) and a
+# search of an onion engine go on to none of them. each step once; remove a
+# step to leave it out, [] for none:
+#   "deep"     the engines of the "deep" set that were not asked yet
+#   "browser"  the results page of one web engine in the real browser (the
+#              first of the language's defaults, then of its deep set, whose
+#              own run did not try the browser already and whose page neither
+#              rests nor is rendered for another search at the time)
+#   "searxng"  public searxng instances from searx.space's list (cached a
+#              day); an instance that refuses or rate-limits rests like a
+#              public frontend, one the search ran out of time for does not
+SEARCH_ESCALATION = ["deep", "browser", "searxng"]
+# the same steps when the engines of the global index a search asked (the
+# deep set's engines for every language, "*", wikipedia aside) all failed
+# while other web engines answered, or found nothing while other web
+# engines found something (baidu and so360 for zh, or wikipedia): "deep" and
+# "browser" then ask the global index only, and what they find is merged
+# with the hits the search had. it adds requests to google and the other
+# engines of the global index on searches that have results already.
+# False: only a search on which every web engine failed goes on
+SEARCH_ESCALATION_GLOBAL_INDEX = True
+# the most searxng instances one search asks, one after the other
+SEARXNG_MAX_INSTANCES = 3
+
 
 # ===========================================================================
 # politeness / anti-block
@@ -225,8 +298,9 @@ ENGINE_GAP_S = 5.0
 # nothing). brave answered http 429 after four to eight searches in a row at
 # ENGINE_GAP_S (2026-10-12), 5 times in 70 answers (2026-10-30), and after
 # two or three searches 45 to 90 s apart, each opening six redirects
-# (2026-11-24): 15 s is a floor, not a fix.
-ENGINE_GAPS = {"brave": 15.0}
+# (2026-11-24): 15 s is a floor, not a fix. google news answered two of
+# four feed requests 7 s apart with its 429 "sorry" page (2026-11-26).
+ENGINE_GAPS = {"brave": 15.0, "google_news": 15.0}
 # api engines with a published limit space themselves by it instead, without
 # jitter: github 2 s signed in (30 searches a minute), 6 s anonymous and for
 # code search (10 a minute). see weltsuche/engines/github.py.

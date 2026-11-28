@@ -1,0 +1,99 @@
+"""offline tests of settings.py: the example config and what load()
+refuses.
+run: uv run --frozen pytest -q tests/test_settings.py"""
+
+import pytest
+
+from tests.helpers import config
+from weltsuche import engines as engines_mod
+from weltsuche import fetch as fetch_mod
+from weltsuche import settings
+from weltsuche.runtime import Runtime
+
+# -- deadline and budget keys ------------------------------------------------------------
+
+def test_the_deadline_and_budget_keys_the_code_reads_are_known(tmp_path):
+    (tmp_path / "config.py").write_text('CRAWL_DEADLINE_S = 60\nFILES_DEADLINE_S = 70\nMAPS_DEADLINE_S = 80\n'
+                                        'FILES_ENGINE_BUDGET = {"bing": 3}\n', encoding="utf-8")
+    cfg, _, unknown = settings.load(tmp_path)
+    assert unknown == []
+    assert (cfg.CRAWL_DEADLINE_S, cfg.FILES_DEADLINE_S, cfg.MAPS_DEADLINE_S, cfg.FILES_ENGINE_BUDGET) == \
+        (60, 70, 80, {"bing": 3})
+
+
+@pytest.mark.parametrize("over, fault", [
+    ({"CRAWL_DEADLINE_S": 0}, "CRAWL_DEADLINE_S must be > 0"),
+    ({"FILES_DEADLINE_S": -1}, "FILES_DEADLINE_S must be > 0"),
+    ({"MAPS_DEADLINE_S": 0}, "MAPS_DEADLINE_S must be > 0"),
+    ({"FILES_ENGINE_BUDGET": {"bingo": 1}}, "FILES_ENGINE_BUDGET: 'bingo' is not a web engine"),
+    ({"FILES_ENGINE_BUDGET": {"bing": -1}}, "FILES_ENGINE_BUDGET['bing'] must be >= 0"),
+])
+def test_a_deadline_or_budget_out_of_range_is_refused(over, fault):
+    assert settings.config_faults(config(**over)) == [fault]
+
+
+def test_a_budget_of_the_wrong_shape_is_refused(tmp_path):
+    (tmp_path / "config.py").write_text('FILES_ENGINE_BUDGET = {"bing": "two"}\n', encoding="utf-8")
+    with pytest.raises(settings.ConfigError, match="FILES_ENGINE_BUDGET has the wrong shape"):
+        settings.load(tmp_path)
+
+
+# -- what load() refuses -----------------------------------------------------------------
+
+@pytest.mark.parametrize("line, key", [("TIMEOUT_S = 0", "TIMEOUT_S"), ("SAFE_SEARCH = 'none'", "SAFE_SEARCH"),
+                                       ("CACHE_MAX_MB = -1", "CACHE_MAX_MB"),
+                                       ("ENGINE_GAPS = {'nosuch': 1.0}", "ENGINE_GAPS"),
+                                       ("IMPERSONATE = 'netscape4'", "IMPERSONATE"),
+                                       ("FETCH_RESCUE = ['wayback', 'carrier pigeon']", "FETCH_RESCUE"),
+                                       ("SEARCH_ESCALATION_GLOBAL_INDEX = 'no'",
+                                        "SEARCH_ESCALATION_GLOBAL_INDEX has the wrong shape"),
+                                       ("MEMORY_CAP_MB = 4096.0", "MEMORY_CAP_MB must be a whole number")])
+def test_load_refuses_values_the_tools_cannot_run_with(tmp_path, line, key):
+    (tmp_path / "config.py").write_text(line + "\n", encoding="utf-8")
+    with pytest.raises(settings.ConfigError, match=key):
+        settings.load(tmp_path)
+
+
+def test_runtime_refuses_a_config_from_elsewhere(tmp_path):
+    with pytest.raises(settings.ConfigError, match="SITE_GAP_S must be >= 0"):
+        Runtime(config(SITE_GAP_S=-1), tmp_path)
+
+
+def test_known_profile_names_and_aliases_load(tmp_path):
+    (tmp_path / "config.py").write_text("IMPERSONATE = 'chrome124'\nIMPERSONATE_FALLBACKS = ['safari_ios', 'firefox']\n",
+                                        encoding="utf-8")
+    cfg, _, _ = settings.load(tmp_path)
+    assert cfg.IMPERSONATE == "chrome124"
+
+
+# -- the example config ------------------------------------------------------------------
+
+def test_example_config_is_sound(tmp_path):
+    cfg, _, unknown = settings.load(tmp_path)
+    assert not unknown
+    assert cfg.IMPERSONATE_FALLBACKS and cfg.IMPERSONATE not in cfg.IMPERSONATE_FALLBACKS
+    assert set(cfg.FETCH_RESCUE) <= set(fetch_mod.RESCUES)
+    for name, by_lang in cfg.ENGINE_SETS.items():
+        assert "*" in by_lang, name
+        for members in by_lang.values():
+            for m in members:
+                assert m in engines_mod.names(cfg), (name, m)
+
+
+# -- config checks -----------------------------------------------------------------------
+
+def test_config_faults_name_a_log_level_and_a_default_language_that_cannot_work():
+    assert settings.config_faults(config()) == []
+    assert settings.config_faults(config(LOG_LEVEL="verbose")) == [
+        "LOG_LEVEL is 'verbose'; it takes DEBUG, INFO, WARNING, ERROR, CRITICAL"]
+    assert settings.config_faults(config(LOG_LEVEL="warning")) == []
+    for lang in ("", "english", "EN", "zh-TW"):
+        assert settings.config_faults(config(DEFAULT_LANG=lang)) == [
+            f"DEFAULT_LANG is {lang!r}; it takes a lowercase language code like \"en\" or \"de\""]
+    assert settings.config_faults(config(DEFAULT_LANG="fil")) == []
+
+
+def test_config_faults_name_an_escalation_step_named_twice():
+    assert settings.config_faults(config(SEARCH_ESCALATION=["deep", "browser", "deep"])) == [
+        "SEARCH_ESCALATION: 'deep' named more than once; each step runs once"]
+    assert settings.config_faults(config(SEARCH_ESCALATION=["searxng", "deep"])) == []

@@ -61,7 +61,7 @@ from curl_cffi.requests.exceptions import DNSError, RequestException
 from pydantic import BaseModel, Field
 
 from . import jsonshape, net
-from .engines.common import ParseError
+from .engines.common import SHAPE_ERRORS, ParseError
 from .engines.duckduckgo import region_code
 from .search import parse_lang
 
@@ -1135,7 +1135,7 @@ def read_answer(resp, ask, query):
         if moved:
             raise Moved(f"redirected to {_short(resp.url)}, which is no suggestion list ({e})") from None
         raise
-    except (TypeError, AttributeError, KeyError, IndexError, ValueError) as e:
+    except SHAPE_ERRORS as e:
         # json of another shape than the parser knows ({"result": 5}, a dict
         # where a list was) is drift, not a weltsuche bug; the traceback is
         # logged in case it is one (found 2026-11-24: five parsers raised

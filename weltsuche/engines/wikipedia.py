@@ -10,7 +10,7 @@ from urllib.parse import quote
 from curl_cffi.requests.exceptions import DNSError
 
 from .. import net
-from .common import QueryError, decode_json
+from .common import QueryError, answer_shape, decode_json, hits_of
 
 NAME = "wikipedia"
 HOME = None
@@ -58,6 +58,15 @@ def _api_error(error):
     return QueryError(what)
 
 
+def to_hit(item, lang):
+    title = item.get("title", "")
+    return {
+        "title": title,
+        "url": f"https://{lang}.wikipedia.org/wiki/" + quote(title.replace(" ", "_")),
+        "snippet": html.unescape(_TAGS.sub("", item.get("snippet", ""))),
+    }
+
+
 async def search(http, query, lang, region, n):
     url = f"https://{lang}.wikipedia.org/w/api.php"
     params = {
@@ -81,12 +90,5 @@ async def search(http, query, lang, region, n):
     data = decode_json(resp, query)
     if "error" in data:
         raise _api_error(data["error"])
-    hits = []
-    for item in data.get("query", {}).get("search", []):
-        title = item.get("title", "")
-        hits.append({
-            "title": title,
-            "url": f"https://{lang}.wikipedia.org/wiki/" + quote(title.replace(" ", "_")),
-            "snippet": html.unescape(_TAGS.sub("", item.get("snippet", ""))),
-        })
-    return hits
+    with answer_shape():
+        return hits_of(NAME, data.get("query", {}).get("search", []), lambda item: to_hit(item, lang))

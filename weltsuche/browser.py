@@ -26,8 +26,9 @@ is the last main-frame document response's, the url the page's own. until
 2026-11-24 the first response's status was reported, so a challenge the
 browser had passed (zhihu's 403, which reloads) still came back as http 403.
 
-the browser binary is downloaded by camoufox itself on first use (about 100
-mb, once); `uv run python -m camoufox fetch` does it by hand.
+the browser binary is downloaded by camoufox itself on first use, once:
+about 1.3 gb to download and 2.4 gb on disk (docs/landscape.md, measured
+again 2026-11-27); `uv run python -m camoufox fetch` does it by hand.
 """
 
 import asyncio
@@ -58,9 +59,9 @@ log = logging.getLogger("weltsuche.browser")
 # renders at once; a browser tab costs memory, and a toll page costs cpu
 SLOTS = 2
 
-# the first read that needs the browser downloads it (about 100 mb) and waits
-# this long for it; a slower download goes on in the background and the
-# reply says to try again
+# the first read that needs the browser downloads it (about 1.3 gb) and waits
+# this long for it, less than a first download takes: it goes on in the
+# background and the reply says to try again
 DOWNLOAD_WAIT_S = 90
 
 # sites whose context (cookies, storage, cache) is kept at once
@@ -89,6 +90,10 @@ START_TIMEOUT_S = 90
 # yields keeps the browser from answering, and the read had no bound of its
 # own before 2026-11-24 (as in the 2026-10-31 copy)
 READ_S = 10
+# a read the deadline found mid-navigation: how long the navigation may take
+# to settle, and the pause before the one read after it
+NAVIGATION_SETTLE_S = 3
+NAVIGATION_PAUSE_S = 0.5
 
 # the most characters of html a page hands back, rendered or served
 MAX_HTML_CHARS = 4_000_000
@@ -481,13 +486,13 @@ async def ensure_installed(wait_s=DOWNLOAD_WAIT_S):
         return ""
     s = _shared()
     if s["download"] is None or (s["download"].done() and s["download"].exception()):
-        log.info("browser: camoufox not downloaded yet; downloading it now (once, about 100 mb)")
+        log.info("browser: camoufox not downloaded yet; downloading it now (once, about 1.3 gb)")
         s["download"] = asyncio.ensure_future(asyncio.to_thread(_download))
     try:
         await asyncio.wait_for(asyncio.shield(s["download"]), max(0.1, wait_s))
     except TimeoutError:
-        return (f"the browser (camoufox, about 100 mb) is still downloading after {wait_s:.0f}s; it goes on in "
-                f"the background, retry in a minute")
+        return (f"the browser (camoufox, a download of about 1.3 gb, once) is still downloading after "
+                f"{wait_s:.0f}s; it goes on in the background, retry in a few minutes")
     except Exception as e:  # noqa: BLE001 - the reply names the fault
         return f"downloading the browser failed: {type(e).__name__}: {e}; run `uv run python -m camoufox fetch` in the weltsuche folder"
     return "" if _installed() else "the browser download finished but camoufox does not find it; run `uv run python -m camoufox fetch`"
@@ -1036,6 +1041,7 @@ async def _content(tab, until):
     serializes the dom in its utility world, out of the page scripts' reach,
     so content() is kept over an evaluate in the page's own world."""
     error, _ = _errors()
+    last = False
     while True:
         try:
             async with asyncio.timeout(READ_S):
@@ -1043,13 +1049,25 @@ async def _content(tab, until):
         except TimeoutError:
             raise BrowserError(f"the page's scripts kept the browser from answering for {READ_S} s") from None
         except error as e:
-            if time.monotonic() >= until or tab.page.is_closed() or _crashed(e):
+            if last or tab.page.is_closed() or _crashed(e):
                 raise
+            if time.monotonic() >= until:
+                # a navigation that began as the time ran out ended a harvest
+                # with "Page.content: Unable to retrieve content because the
+                # page is navigating" (2026-11-25): one more read once it settled
+                if "navigating" not in str(e).lower():
+                    raise
+                last = True
             log.debug("browser: content not readable yet (%s)", _first_line(e))
+            wait_s = NAVIGATION_SETTLE_S if last else max(0.5, until - time.monotonic())
             try:
-                await tab.page.wait_for_load_state("domcontentloaded", timeout=max(500, (until - time.monotonic()) * 1000))
+                await tab.page.wait_for_load_state("domcontentloaded", timeout=wait_s * 1000)
             except error:
                 await asyncio.sleep(0.3)
+            if last:
+                # the old document's state answers at once while the new one
+                # is not committed yet
+                await asyncio.sleep(NAVIGATION_PAUSE_S)
 
 
 async def _settle(page, seconds):
@@ -1328,7 +1346,7 @@ async def user_agent(rt):
     return (obj or {}).get("user_agent", "")
 
 
-async def _render_on(rt, site, url, lang, warmup, challenge_s, end):
+async def _render_on(rt, site, url, lang, warmup, challenge_s, end, tap=None):
     config = rt.config
     settle_s = float(config.BROWSER_WAIT_S)
     nav_s = float(config.TIMEOUT_S) + 15
@@ -1341,6 +1359,8 @@ async def _render_on(rt, site, url, lang, warmup, challenge_s, end):
     page = await site.context.new_page()
     tab = _Tab(page)
     site.guard.tabs[page] = tab
+    if tap is not None:
+        tap.attach(page)
     ua = ""
     try:
         ua = await _user_agent(rt, page)
@@ -1376,6 +1396,8 @@ async def _render_on(rt, site, url, lang, warmup, challenge_s, end):
                     view = again
                     notes.extend(view.notes)
                     signin = not view.body and login_redirect(url, view.final_url)
+        if tap is not None:
+            await tap.linger(page, end)
         if tab.refused:
             notes.append(f"{len(tab.refused)} of its requests were refused: they led off the public web")
         cookies = await site.context.cookies()
@@ -1392,11 +1414,13 @@ async def _render_on(rt, site, url, lang, warmup, challenge_s, end):
                     content_type=view.content_type, body=view.body, cut=view.cut, wall=wall, source=view.source)
 
 
-async def render(rt, url, lang=None, *, warmup=True, wait_s=None, budget_s=None):
+async def render(rt, url, lang=None, *, warmup=True, wait_s=None, budget_s=None, tap=None):
     """`url` rendered in the browser, as a Rendered. `wait_s` is how long a
     challenge on the page may take to clear (BROWSER_CHALLENGE_S), `budget_s`
     the bound of the whole render, warm-up included (RENDER_BUDGET_S).
-    `warmup=False` takes the first render as it is.
+    `warmup=False` takes the first render as it is. `tap` watches the page:
+    tap.attach(page) before the first load, `await tap.linger(page, end)`
+    after the last, while the page is still open (inspect_tool's capture).
 
     raises net.UnsafeUrl for a url off the public web (the page's own
     redirects included) and BrowserError when nothing could be rendered: not
@@ -1423,7 +1447,7 @@ async def render(rt, url, lang=None, *, warmup=True, wait_s=None, budget_s=None)
                 raise BrowserError(f"the browser could not open a page: {_first_line(e)}") from None
             site.busy += 1
             try:
-                return await _render_on(rt, site, url, lang, warmup, challenge_s, end)
+                return await _render_on(rt, site, url, lang, warmup, challenge_s, end, tap)
             except error as e:
                 if _crashed(e) or not browser.is_connected():
                     if attempt == 1 and end - time.monotonic() > 2 * MIN_STEP_S:

@@ -2,10 +2,10 @@
 ebay.de, gb ebay.co.uk, anything unknown ebay.com). `sold` lists what sold
 and for how much, the real market price.
 
-ebay sits behind akamai's bot manager, which answered 403 to every request,
-the front page included, after a few searches (2026-10-03): ebay then rests
-an hour like any blocked engine. meanwhile `site:ebay.de` on startpage finds
-listings, without the filters."""
+ebay sits behind akamai's bot manager, which answers curl with 403 or its
+/splashui/challenge page. ebay then rests an hour like any blocked engine,
+and its results page in the real browser (browser_url) or `site:ebay.de` on
+a web engine carry the search."""
 
 import re
 from urllib.parse import urlencode
@@ -37,6 +37,20 @@ _NO_RESULTS = ("no exact matches found", "keine exakten treffer")
 # search on ebay.fr, .it, .es, .nl or .pl read as markup drift (review
 # 2026-10-31; the class other ebay parsers on github read)
 _NO_RESULTS_BOX = ".srp-save-null-search"
+
+
+def _title(card):
+    """a card's title without the screen-reader text ebay puts after it in
+    its title box, a span.clipped: every title ended "Opens in a new window or
+    tab". the element is dropped, whatever its language: cut by its english
+    and german words, the tail stayed on the titles of ebay.fr, .it, .es, .nl
+    and .pl (review 2026-11-27)."""
+    box = card.css_first(".s-card__title, .s-item__title")
+    if box is None:
+        return ""
+    for clipped in box.css("span.clipped"):
+        clipped.decompose()
+    return text(box)
 
 
 def site(region):
@@ -75,7 +89,7 @@ def parse(html, base=HOME):
             continue
         rows = [text(card.css_first(".s-card__subtitle, .s-item__subtitle"))]
         rows += [text(row) for row in card.css(".s-card__attribute-row, .s-item__details > *, .s-card__caption")]
-        hits.append({"title": text(card.css_first(".s-card__title, .s-item__title")),
+        hits.append({"title": _title(card),
                      "url": f"{base}itm/{item.group(1)}",
                      "snippet": " · ".join(dict.fromkeys(r for r in rows if r))})
     if not hits:
@@ -86,17 +100,28 @@ def parse(html, base=HOME):
     return hits
 
 
+def wall(resp):
+    """which of akamai's walls this answer is, or None for a page: the
+    session with harvested cookies landed on /splashui/challenge (2026-11-24)."""
+    if "/splashui/" in resp.url:
+        return "splashui challenge (an interstitial that wants a browser)"
+    if resp.status_code == 403 and "akamai" in (resp.headers.get("server") or "").lower():
+        return "akamai http 403"
+    return None
+
+
 async def search(http, query, lang, region, n, params=None):
     base = site(region)
     resp = await http.get(NAME, base + "sch/i.html", lang=lang, referer=base, params=query_params(query, params or {}),
                           check=False)
-    if resp.status_code == 403 and "akamai" in (resp.headers.get("server") or "").lower():
-        # 2026-11-24: akamai answered 403 to every ebay host (de, com, co.uk,
-        # at, ch, com.au, m.ebay.de), the front page and rss output included,
-        # and to every client, curl and powershell as well: the ip is refused,
-        # not the fingerprint, and no other profile helps
-        raise net.Blocked(f"ebay: akamai refuses this ip (http 403 from {net.brief_url(resp.url)}); "
-                          f"no ebay host or profile answers it, use site:{base[12:-1]} on a web engine for listings")
+    why = wall(resp)
+    if why:
+        # not the ip: the real browser passed from the same address on
+        # 2026-11-25, where curl met 403 under every profile. curl with the
+        # browser's cookies passed twice, then met 403 six times in seven
+        # minutes after a fresh harvest, so the browser's own render of the
+        # page (browser_url) is the route, not a cookie harvest
+        raise net.Blocked(f"ebay: {why} from {net.brief_url(resp.url)}; its page in the real browser comes next")
     return settle(resp, lambda html: parse(html, base), query)[:n]
 
 

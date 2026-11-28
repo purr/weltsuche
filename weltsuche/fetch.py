@@ -20,6 +20,10 @@ what goes wrong when reading arbitrary pages, and what this does about it
   declaration, as a browser does, instead of as utf-8 mojibake.
 - an extractor that keeps a fragment of a long document (rfc 9110: 5,220 of
   about 450,000 characters): the full visible text, with a note saying so.
+- an extractor that takes a short line of running text with two links or
+  more for a link farm (anond.hatelabo.jp links the words of its posts to
+  keyword pages): the line's links are unwrapped to their text before the
+  extractor reads the page (2026-11-28).
 - a page built by javascript (smzdm): its meta description and a note; one
   of a few lines, or one that says it needs javascript (hn.algolia.com: 48
   characters, gitlab.gnome.org: 11), is rescued by the reader and the
@@ -27,10 +31,15 @@ what goes wrong when reading arbitrary pages, and what this does about it
 - a link that ends on a front page (geocities' pages on yahoo.com's): gone,
   and looked for in the archives, the wayback machine's newest copy that
   its site served with http 200 first (2026-11-24).
+- an archive whose newest copies are a soft error page (netscape's press
+  release of 1998 under five captures of yahoo's "will be right back" of
+  2019 to 2021, 106 characters): a thin copy is passed over, and with it the
+  captures of about its size in the index, for the newest that is the page
+  (2026-11-28).
 - a site that walls off plain clients (reddit, x, youtube, instagram, tiktok,
-  threads, bluesky, stack exchange): its routes in sites.py, raced here; a
-  thin answer from them (instagram through kittygram: 106 characters) is
-  rescued like a failure before it is settled for.
+  threads, bluesky, stack exchange): its routes in sites/table.py, raced
+  here; a thin answer from them (instagram through kittygram: 106
+  characters) is rescued like a failure before it is settled for.
 
 every answer is a models.Page. a page that could not be read carries
 `error`, a degraded one says so in `notes`, and routes that failed before
@@ -59,11 +68,13 @@ from curl_cffi.requests.exceptions import DNSError, RequestException
 from pydantic import ValidationError
 from trafilatura.settings import Document
 
-from . import anubis, browser, formats, forums, frontends, jsonshape, net, onion, pdftext, sites, tolls
+from . import anubis, browser, formats, forums, frontends, jsonshape, net, nextcalls, onion, pdftext, sites, tolls
+from . import papers
+from .engines import google_news
 from .engines.common import query_tokens
 from .models import FetchReply, Page, reply_json
 from .search import flight_owner, lang_code
-from .text import chars_for, decode_html, head_meta, is_html, is_text, script_chars, tidy, visible_text
+from .text import chars_for, decode_html, excerpt, head_meta, is_html, is_text, script_chars, tidy, visible_text
 from .text import cut as slice_end
 
 log = logging.getLogger("weltsuche.fetch")
@@ -98,6 +109,20 @@ MENU_SHORT_CHARS = 30
 MENU_LINES = 0.75
 MENU_TEXT = 0.6
 MENU_LINKED = 0.1
+
+# trafilatura judges a paragraph of fewer than 30 characters (60 when it ends
+# its block) by its links, and drops one with two links or more, nearly all
+# short, as a link farm. anond.hatelabo.jp links the words of its posts to
+# its keyword pages, so 6 of the 19 lines of the post 20160215171759 were in
+# no slice of the page (2026-11-28). such a paragraph has its links unwrapped
+# to their text first when it is running text, more of its letters outside
+# its links than in them; a menu, a tag line or "Permalink | 記事への反応(0)"
+# has more in its links and is judged as before. a longer paragraph keeps its
+# links for the fallback extractors, which weigh them: with those unwrapped
+# too, wordpress.org/news came back as its footer widgets. measured on nine
+# pages (2026-11-28): lines came back on anond.hatelabo.jp, ja.wikipedia.org,
+# dic.nicovideo.jp and docs.python.org, and no link list did
+LINK_TEST_MAX_CHARS = 60
 
 # past this much html the article extractor is not run, and the page is its
 # whole visible text (3.6 s for 32 mb). measured 2026-10-20: trafilatura took
@@ -139,6 +164,17 @@ _WALL_PHRASES = (
 # idealo's interstitial showed only "powered and protected by / privacy"
 # (2026-11-24)
 _WALL_TEXT_PHRASES = ("cookies must be enabled", "powered and protected by")
+# the words of a captcha for a person (browser.CAPTCHA_MARKERS) count like
+# the weak markers, in the text of a page of a few lines: jina's text of
+# dxy.cn's captcha, 134 characters ending in "进行人机验证", came back as the
+# page (2026-11-28), and "人机验证" names any captcha too (six times in the
+# 926 characters of luosimao.com's product page, 2026-11-28). left out are
+# the words a normal page shows in a form or a title: "验证码" (the login box
+# of a zhihu article jina read as 1,814 characters, 2026-11-25), "введите
+# символы" (a form's captcha field), "я не робот" (the russian title of a
+# korean drama, and posts quote the captcha's button)
+_FORM_WORDS = ("验证码", "введите символы", "я не робот")
+_CAPTCHA_WORDS = tuple(m for m in browser.CAPTCHA_MARKERS if m not in _FORM_WORDS)
 
 # a page that says it shows nothing without javascript: hn.algolia.com
 # "this page will only work with javascript enabled", quora "please enable
@@ -216,8 +252,13 @@ _EMPTY_DOC = "the document is empty"
 # pages, binary and gzip bodies judged by their bytes, office documents,
 # feeds and sitemaps as lists, json as json, a javascript page's data, every
 # page of a pdf, html at a file's address noted, and no page under an
-# address that holds an onion address (2026-11-24).
-DOC_VERSION = 6
+# address that holds an onion address (2026-11-24). 7: short paragraphs of
+# running text keep the words of their links, a captcha's words make a page
+# of a few lines a wall, a publisher page whose script puts the article in
+# (papers.SCRIPT_LOADED) is read as its open copy, or through the browser
+# when there is none, and a pmc copy's jats text keeps its tables
+# (2026-11-28).
+DOC_VERSION = 7
 
 # an archived copy a rescue read is cached this long, under a key of its own
 # that only a fetch with rescues reads: the live page is read again soon
@@ -401,6 +442,24 @@ def _meta(html, doc):
     return meta
 
 
+def _inline_links_unwrapped(tree):
+    """`tree` (from trafilatura.load_html) with the links of each short
+    paragraph of running text unwrapped to their text, so that the
+    extractor's link test does not take the paragraph for a link farm
+    (LINK_TEST_MAX_CHARS). the text keeps no links anyway (include_links
+    is off)."""
+    for p in tree.xpath("//p[count(.//a) > 1]"):
+        text = p.text_content()
+        if len(" ".join(text.split())) >= LINK_TEST_MAX_CHARS:
+            continue
+        links = p.findall(".//a")
+        linked = sum(c.isalnum() for a in links for c in a.text_content())
+        if sum(c.isalnum() for c in text) - linked > linked:
+            for a in links:
+                a.drop_tag()
+    return tree
+
+
 def _extract(html, url):
     """(text, meta, notes, visible, kind): a forum thread post by post when
     its software is known (forums.py, kind "thread"), else the article when
@@ -417,13 +476,19 @@ def _extract(html, url):
         doc = trafilatura.extract_metadata(html[:META_CHARS], default_url=url, date_config=_DATES)
         note = f"{_WHOLE_TEXT}; {len(html):,} characters of html are too many to look for the main text in"
         return visible, _meta(html, doc), [note], visible, "article"
-    doc = trafilatura.bare_extraction(
-        html, url=url, include_comments=False, include_tables=True, include_links=False,
-        favor_recall=True, with_metadata=True, date_extraction_params=_DATES,
-    )
+    tree = trafilatura.load_html(html)
+    # None for markup trafilatura cannot parse, to which bare_extraction answered None too
+    doc = found = None
+    if tree is not None:
+        # the metadata before the unwrap, which drops a byline's <a rel="author"> and the author with it
+        found = trafilatura.extract_metadata(tree, default_url=url, date_config=_DATES)
+        doc = trafilatura.bare_extraction(_inline_links_unwrapped(tree), url=url, include_comments=False,
+                                          include_tables=True, include_links=False, favor_recall=True)
     # isinstance, not "is not None": bare_extraction may answer with no Document at all
     article = tidy(doc.text or "") if isinstance(doc, Document) else ""
-    meta = _meta(html, doc)
+    # trafilatura's metadata with its Document only, as bare_extraction gave it: a page it found
+    # no text in keeps what its <head> says
+    meta = _meta(html, found if isinstance(doc, Document) else None)
     if not article:
         return visible, meta, ["no article body found; this is the page's visible text"], visible, "article"
     if len(visible) > FULLTEXT_MIN_CHARS and len(article) < FULLTEXT_RATIO * len(visible):
@@ -480,7 +545,7 @@ def _wall(html, visible, limit=WALL_MAX_CHARS):
               or next((m for m in _WALL_TEXT_PHRASES if m in text), None))
     if strong or len(visible) > WEAK_WALL_MAX_CHARS:
         return strong
-    return next((m for m in net.WEAK_MARKERS if m in text), None)
+    return next((m for m in net.WEAK_MARKERS + _CAPTCHA_WORDS if m in text), None)
 
 
 def _needs_js(html, visible):
@@ -772,21 +837,26 @@ def _html(base, notes, html, size, final, raw, short):
                          f"page; the file was not read; the links tool lists the page's links, the file's own if "
                          f"it is linked")
     meta = {k: meta.get(k) or "" for k in ("title", "author", "date", "sitename", "description")}
+    # what the page showed, for a page nothing usable came out of
+    seen = excerpt(visible)
     wall = _wall(html, visible)
     if wall:
-        return Page(**base, **meta, error=f"blocked: the page is a bot wall ({wall!r}), not the content")
+        return Page(**base, **meta, raw_excerpt=seen, error=f"blocked: the page is a bot wall ({wall!r}), not the content")
     # raw asks for the source, which a javascript notice does not make useless
     js = None if raw else _needs_js(html, visible)
     if js:
-        return Page(**base, **meta, error=f"no readable text: the page needs javascript ({js!r}) and shows nothing without it")
+        return Page(**base, **meta, raw_excerpt=seen,
+                    error=f"no readable text: the page needs javascript ({js!r}) and shows nothing without it")
     if not text.strip():
         # an app shell or a script-only bot check (reddit served one: a form
         # its own script submits). an empty document cached for a day would
         # hide the page from every later try.
-        return Page(**base, **meta, error="no readable text: the page is built by javascript, or is a javascript bot check")
+        return Page(**base, **meta, raw_excerpt=seen,
+                    error="no readable text: the page is built by javascript, or is a javascript bot check")
     gone = _soft_404(visible)
     if gone:
-        return Page(**base, **meta, error=f"gone: the page says its content is missing ({gone!r}); an archive may hold it")
+        return Page(**base, **meta, raw_excerpt=seen,
+                    error=f"gone: the page says its content is missing ({gone!r}); an archive may hold it")
     # a small page that is mostly script code is built by javascript too:
     # quotes.toscrape.com/js had 30 characters of text and 4,458 of its 5,807
     # bytes script, and came back as a whole article (2026-10-30 copy)
@@ -1168,12 +1238,19 @@ ROUTES = ("auto", "direct", "wayback", "archive_today", "jina", "browser")
 RESCUES = ("warmup", "profiles", "jina", "browser", "wayback", "archive_today")
 
 # errors a rescue can get around. a 404 or 410 also goes to the archives
-# (a page that is gone may live on there), not to other profiles
-_RESCUE_STATUSES = {401, 403, 404, 405, 406, 410, 418, 429, 451, 500, 502, 503, 520, 521, 522, 523, 524, 525, 526, 999}
+# (a page that is gone may live on there), not to other profiles. a 412 is
+# a refusal: ruishu's javascript challenge on chinese government sites
+# (nhc.gov.cn, 2026-11-28, which then got no rescue at all) and bilibili's
+# answer to a session without its cookies
+_RESCUE_STATUSES = {401, 403, 404, 405, 406, 410, 412, 418, 429, 451, 500, 502, 503, 520, 521, 522, 523, 524, 525, 526, 999}
 
 # refusals of this client that a session cookie from the front page may get
-# past. a 429 is a pace, which more requests only lengthen
-_REFUSED_STATUSES = {401, 403, 405, 406, 418, 451, 999}
+# past (bilibili's 412 once its home page set buvid3, sites/bilibili.py). a
+# 429 is a pace, which more requests only lengthen. ruishu's 412 answered
+# the front page and all five other profiles as well, and the reader read
+# the page after them (nhc.gov.cn, 2026-11-28): tolls.RUISHU names that
+# challenge, and a javascript challenge gets neither (_rescue_routes)
+_REFUSED_STATUSES = {401, 403, 405, 406, 412, 418, 451, 999}
 
 # network errors that say the host cannot be reached at all: another
 # profile or a warm-up meets the same silence; a reset or a tls failure can
@@ -1474,32 +1551,45 @@ def _local_name(host):
 
 WAYBACK = "https://web.archive.org"
 _WAYBACK_RAW = re.compile(r"^https?://web\.archive\.org/web/(\d{1,14})id_/", re.I)
-_CDX_LINE = re.compile(r"(\d{14}) (https?://\S+)")
+_CDX_LINE = re.compile(r"(\d{14}) (https?://\S+) (\d+|-)")
 
 
-# copies tried, newest first, while a copy is the site's own wall or shell
-# rather than the page: amazon.com's newest capture of a product is its
+# copies read, newest first, while a copy is the site's own wall, a shell or
+# thin rather than the page: amazon.com's newest capture of a product is its
 # continue-shopping page, an older one the product (2026-11-24)
 WAYBACK_TRIES = 3
+# the captures the walk picks from: five of yahoo's "will be right back" page
+# of 2019 to 2021 stood in front of netscape's press release of 1998, so the
+# newest three were all that page (cdx, 2026-11-28). 200 lines came back in
+# 1.7 s, as fast as 3 (zeit.de/index, 2026-11-28)
+# shortcut: the newest WAYBACK_INDEX_DEPTH captures only, ask further back when a template outlasts them
+WAYBACK_INDEX_DEPTH = 200
+# a capture whose record (its cdx length) is within this factor of a copy
+# passed over is taken for the same template and not read: yahoo's page was
+# 1,925 to 2,887 bytes there, the release 4,626 to 4,683 (cdx, 2026-11-28)
+WAYBACK_SAME_SIZE = 1.5
 
 
 async def _wayback_captures(rt, url):
-    """([(timestamp, original), ...] of the newest WAYBACK_TRIES captures of
-    `url` the wayback machine took with http 200, newest first and each of
-    another content, ""), from its cdx index; ([], "") when the index lists
-    none, ([], why) when it did not answer. its plain newest capture
-    (/web/2id_/) is often a 404 or a redirect the site answered later:
-    dmoz's newest is a 404 of 2026-09, geocities' a 301 to yahoo.com, while
-    200 captures of both exist (2026-11-24). fastLatest: 0.9 s for zeit.de's
-    index page where the full scan took 2.2 s."""
-    query = urlencode({"url": asked_as(url), "filter": "statuscode:200", "collapse": "digest", "limit": f"-{WAYBACK_TRIES}",
-                       "fastLatest": "true", "fl": "timestamp,original"})
+    """([(timestamp, original, length), ...] of the newest
+    WAYBACK_INDEX_DEPTH captures of `url` the wayback machine took with http
+    200, newest first and each of another content, ""), from its cdx index;
+    length is the size of the capture's record, None where the index does
+    not know it. ([], "") when the index lists none, ([], why) when it did
+    not answer. its plain newest capture (/web/2id_/) is often a 404 or a
+    redirect the site answered later: dmoz's newest is a 404 of 2026-09,
+    geocities' a 301 to yahoo.com, while 200 captures of both exist
+    (2026-11-24). fastLatest: 0.9 s for zeit.de's index page where the full
+    scan took 2.2 s."""
+    query = urlencode({"url": asked_as(url), "filter": "statuscode:200", "collapse": "digest",
+                       "limit": f"-{WAYBACK_INDEX_DEPTH}", "fastLatest": "true", "fl": "timestamp,original,length"})
     page = await _load_once(rt, f"{WAYBACK}/cdx/search/cdx?{query}", "en", True)
     if page.error == _EMPTY_DOC:
         return [], ""
     if page.error:
         return [], f"its index (cdx) answered {page.error}"
-    found = [m.groups() for m in map(_CDX_LINE.fullmatch, page.text.split("\n")) if m]
+    found = [(m[1], m[2], None if m[3] == "-" else int(m[3]))
+             for m in map(_CDX_LINE.fullmatch, page.text.split("\n")) if m]
     if not found:
         return [], f"its index (cdx) answered something else ({page.text.strip()[:60]!r})"
     return found[::-1], ""
@@ -1510,28 +1600,85 @@ async def _wayback_captures(rt, url):
 _NOT_THE_PAGE = ("blocked", "gone", "no readable text")
 
 
+def _passed_over(passed, skipped, unread=0):
+    """the wayback walk's copies passed over, each with its date and why, and
+    the captures it did not read."""
+    parts = list(passed)
+    if skipped:
+        dates = sorted({_snapshot_date(f"/web/{stamp}") for stamp in skipped})
+        span = dates[0] if len(dates) == 1 else f"{dates[0]} to {dates[-1]}"
+        parts.append(f"{len(skipped)} more of about the same size ({span}) taken for the same and not read")
+    if unread:
+        parts.append(f"{unread} older in the index not read")
+    return "; ".join(parts)
+
+
 async def _wayback(rt, url, raw):
     """the newest copy of `url` on the wayback machine that its site served
     with http 200 (_wayback_captures) and that is the page, in its original
     markup; the newest copy of any status when the index does not answer,
-    saying so."""
+    saying so. a copy that is the site's wall or shell or says it is gone
+    is passed over, and so is an html copy thinner than THIN_CHARS with
+    every capture of about its size (WAYBACK_SAME_SIZE), up to WAYBACK_TRIES
+    copies read; when none was the page, the newest thin one, saying so,
+    partial when the archive failed or the fetch's deadline came too close
+    for another read."""
     found, why = await _wayback_captures(rt, url)
     if not found and not why:
         return Page(url=url, error="wayback: the archive holds no copy the site served with http 200 (its index lists none)")
     if not found:
         page = await _archived(rt, url, f"{WAYBACK}/web/2id_/{asked_as(url)}", raw, "web.archive.org", spaced=False)
         return page if page.error else page.with_note(f"the archive's newest copy, whatever the site answered then: {why}")
-    passed = []
-    for stamp, original in found:
-        page = await _archived(rt, url, f"{WAYBACK}/web/{stamp}id_/{original}", raw, "web.archive.org", spaced=False)
-        if not page.error.startswith(_NOT_THE_PAGE):
+    passed, sizes, skipped, thin, failed = [], [], [], None, False
+    for stamp, original, length in found:
+        if len(passed) == WAYBACK_TRIES:
             break
-        passed.append(f"{_snapshot_date('/web/' + stamp)} ({page.error[:80]})")
-    if passed and not page.error:
-        return page.with_note(f"newer copies were not the page: {'; '.join(passed)}")
-    if passed and len(passed) > 1:
-        return page.model_copy(update={"error": f"{page.error} (and so were the copies of {', '.join(p.split(' ')[0] for p in passed[:-1])})"})
-    return page
+        # the same soft error page captured again: yahoo's outage page stood
+        # five times over netscape's release (evals general-wayback-netscape-1998)
+        if length and any(max(length, size) <= WAYBACK_SAME_SIZE * min(length, size) for size in sizes):
+            skipped.append(stamp)
+            continue
+        left = _time_left()
+        # a read takes up to TIMEOUT_S; one the fetch's deadline cuts cancels the walk and the thin copy in hand
+        if thin is not None and left is not None and left < float(rt.config.TIMEOUT_S):
+            passed.append(f"{_snapshot_date('/web/' + stamp)} (not read, too close to the fetch's deadline "
+                          f"(FETCH_DEADLINE_S))")
+            failed = True
+            break
+        page = await _archived(rt, url, f"{WAYBACK}/web/{stamp}id_/{original}", raw, "web.archive.org", spaced=False)
+        chars = len(page.text.strip())
+        # a thin copy is passed over too: the walk stopped at yahoo's 106
+        # characters of "will be right back" (the same eval). such a page is
+        # an article; a short file, feed, json answer or forum thread is the
+        # resource itself, and its older copies are older versions of it
+        if not page.error and (chars >= THIN_CHARS or page.kind not in ("article", "raw")):
+            return page.with_note(f"newer copies were not the page: {_passed_over(passed, skipped)}" if passed else "")
+        built = ", built by javascript" if _built_by_js(page) else ""
+        passed.append(f"{_snapshot_date('/web/' + stamp)} ({page.error[:80] or f'only {chars} characters{built}'})")
+        if page.error and not page.error.startswith(_NOT_THE_PAGE):
+            failed = True
+            break
+        # a thin copy's size only: a wall's hid an older copy of about its size that was the page
+        if length and not page.error:
+            sizes.append(length)
+        if thin is None and not page.error:
+            thin = page
+    unread = len(found) - len(passed) - len(skipped)
+    if thin is not None:
+        said = _passed_over(passed, skipped, unread)
+        # a failure may pass: the thin copy is not cached for the page then
+        return thin.model_copy(update={"partial": thin.partial or failed, "notes": [
+            *thin.notes, f"every copy read was thin or failed; this is the newest thin one, maybe a placeholder: {said}"]})
+    # `page` is the last copy read. an archive failure is no copy that was not
+    # the page: it names the copies passed over before it
+    others = passed[:-1]
+    if failed and others:
+        lead = f"newer copies were not the page: {'; '.join(others)}"
+    else:
+        lead = f"and so were the copies of {', '.join(p.split(' ')[0] for p in others)}" if others else ""
+    # the captures left unread are named too: the index lists up to WAYBACK_INDEX_DEPTH
+    tail = "; ".join(part for part in (lead, _passed_over([], skipped, unread)) if part)
+    return page.model_copy(update={"error": f"{page.error} ({tail})"}) if tail else page
 
 
 # archive.today answers under several names, and a resolver need not know
@@ -1849,9 +1996,23 @@ async def _read(rt, url, lang, raw):
     refused = _unreadable(url)
     if refused is not None:
         return refused
+    if google_news.article_id(url):
+        return await _google_news(rt, url, lang, raw)
     site = sites.match(url)
     if site is None:
-        return await _load(rt, url, lang, raw)
+        page = await _load(rt, url, lang, raw)
+        # a paywalled, thin or script-shell article page (a doi link, a
+        # publisher's page): the paper's legally open copy in its place, when
+        # there is one. it gets what _load left of the fetch's time: past the
+        # deadline, the page _load had read gave way to "timed out" (review 2026-11-27)
+        if not raw and papers.wants_copy(url, page):
+            left = _time_left()
+            if left is not None and left < RESCUE_MIN_LEFT_S:
+                # partial, so not cached: such a page was kept a day without its open copy (review 2026-11-28)
+                return page.model_copy(update={"partial": True}).with_note(
+                    "no open copy was looked for: the page's own routes took the fetch's time (FETCH_DEADLINE_S)")
+            return await papers.open_copy(rt, url, lang, page, left)
+        return page
     attempts, notes = await _attempts(rt, site, url, lang, raw)
     if not attempts:
         page = await _load(rt, url, lang, raw)
@@ -1890,6 +2051,31 @@ async def _read(rt, url, lang, raw):
     if not _RESCUE.get():
         return failed
     return await _rescue(rt, url, lang, raw, False, failed, list(tried))
+
+
+async def _google_news(rt, url, lang, raw):
+    """a google news link read as the publisher's page it leads to, cited by
+    the publisher's url. the link itself answered fetch with http 503, so
+    research's read=N could not open a google_news hit (2026-11-26). when the
+    link cannot be decoded it is read as any page, rescues and all."""
+    try:
+        target = await google_news.publisher_url(rt.http, url, lang or "en")
+        if google_news.article_id(target):
+            raise google_news.NotDecoded("it leads to another google news link")
+        target, _, _ = _normalized(target, None, None)
+    except (google_news.NotDecoded, net.Blocked, net.RateLimited, net.Rejected, net.Resting, net.UnsafeUrl,
+            RequestException) as e:
+        said = net.describe(e) if isinstance(e, RequestException) else str(e)
+        page = await _load(rt, url, lang, raw)
+        return page.with_note(f"the google news link was not decoded to its publisher's page ({said}); read as it is")
+    if net.holds_onion(target):
+        # an engine's answer never leads to an onion read (net.vet_url): the
+        # decoded address went through tor, and its page into the cache under
+        # the google news link (review 2026-11-27). not named, as vet_url names none
+        return Page(url=url, error="refused: the google news link leads to an onion address, which is read through "
+                                   "tor only when it is asked for itself")
+    page = await _read(rt, target, lang, raw)
+    return page.with_note(f"the publisher's page behind the google news link {url}")
 
 
 # what an onion read leaves of the fetch's deadline for the page itself once
@@ -1971,6 +2157,45 @@ async def _forced(rt, url, lang, raw, route):
 
 # -- focus ----------------------------------------------------------------------
 
+# the first line of an entry of a numbered reference list: "1. Smith, J. &",
+# din's "[19] FINK, CHRISTIAN:" and "[18] FINK, C ;", or three names and more
+# on a line with a year or "et al" ("7. Corman, Müller, Costabel", "Corman VM,
+# Müller MA"). the entries carry the authors, universities and title words a
+# query names, and a bibliography outranked the passage that answered (evals
+# science-de-rostock-nozzle-geometry-dissertation and
+# science-corman-drosten-egene-primers). a numbered step ("1. First, mix"), a
+# table row ("1. Verstappen, Red Bull") and cjk text take none of the shapes,
+# and din's wants its surname in capitals: with any capitalized word there, a
+# list of places ("1. Alpha, QX: 1,000 people") was taken for one.
+# the names repeat possessively: given back one by one in the search for a
+# year, they cost 8 s of cpu on a megabyte of name lists (measured 2026-11-28).
+# shortcut: numbered latin-script lists only; widen it when an eval meets an apa or a cyrillic one
+_REF_UPPER = "A-ZÀ-ÖØ-Þ"
+_REF_NAME = rf"[{_REF_UPPER}](?:[^\W\d_]|['’-])+"
+_REF_CAPS = rf"[{_REF_UPPER}][{_REF_UPPER}'’.-]*"
+_REFERENCE = re.compile(
+    rf"^[ \t]*(?:\[\d{{1,3}}\]|\d{{1,3}}\.)[ \t]*"
+    rf"(?:[{_REF_UPPER}][{_REF_UPPER}'’-]*[{_REF_UPPER}],[ \t]*{_REF_CAPS}(?:[ \t]+{_REF_CAPS})*[ \t]*[;:]"
+    rf"|{_REF_NAME}(?:,[ \t]*(?:[{_REF_UPPER}]\.[ \t-]*){{1,3}}[,;:&]"
+    rf"|(?:[ \t]+[{_REF_UPPER}]{{1,3}})?(?:,[ \t]*{_REF_NAME}(?:[ \t]+[{_REF_UPPER}]{{1,3}})?){{2,}}+"
+    rf".*?(?:\b(?:1[89]|20)\d\d\b|\bet al\b)))", re.M)
+
+
+def _identifiers(text):
+    """the words of `text` joined by underscores ("e_sarbeco_f", "max_chars"),
+    lowercased: query_tokens cuts them into the pieces between the
+    underscores, which every mention of the gene or the setting shares."""
+    return {w for w in re.findall(r"\w+", text.lower()) if "_" in w and w.strip("_")}
+
+
+def focus_tokens(focus):
+    """the words _focus counts in `focus`; research builds its refocus from
+    the same words (research._untitled)."""
+    # "E_Sarbeco_F" counts as a word too: query_tokens keeps only "sarbeco" of it, and the
+    # table that names the primers ranked 16th of 29 (eval science-corman-drosten-egene-primers)
+    return query_tokens(focus) | _identifiers(focus)
+
+
 def _passages(text):
     """(offset, passage) pieces of `text` of about FOCUS_PASSAGE_CHARS, cut
     at line ends; a longer line (a pdf paragraph, a minified page) is cut at
@@ -2002,8 +2227,8 @@ def _focus(text, focus, max_chars):
     page order and within max_chars, each opened with its offset; whether
     matching passages were left out; a note), or (None, False, note) when no
     passage matches. a long page or a pdf costs its relevant part, not its
-    first slice."""
-    tokens = query_tokens(focus)
+    first slice. the passages of a reference list come after all others."""
+    tokens = focus_tokens(focus)
     if not tokens:
         return None, False, f"focus {focus!r} has no word of three letters or more; the page follows as without focus"
     scored = []
@@ -2012,12 +2237,14 @@ def _focus(text, focus, max_chars):
         low = passage.lower()
         hits = [t for t in tokens if t in low]
         if hits:
-            scored.append((len(hits), sum(low.count(t) for t in hits), offset, passage))
+            # two entries make a passage of a reference list (see _REFERENCE)
+            listed = len(_REFERENCE.findall(passage)) >= 2
+            scored.append((listed, len(hits), sum(low.count(t) for t in hits), offset, passage))
     if not scored:
         return None, False, f"focus: no passage mentions {focus!r}; the page follows as without focus"
-    ranked = sorted(scored, key=lambda s: (-s[0], -s[1], s[2]))
+    ranked = sorted(scored, key=lambda s: (s[0], -s[1], -s[2], s[3]))
     picked, size = [], 0
-    for _, _, offset, passage in ranked:
+    for _, _, _, offset, passage in ranked:
         piece = f"[at {offset}] {passage.strip()}"
         if not picked and len(piece) > max_chars:
             # the best passage does not fit: its start, rather than weaker
@@ -2136,8 +2363,11 @@ async def _read_page(rt, key, url, lang, raw, route, rescue, waited_s=0.0):
         # an onion address by its first letters only: the log named every
         # onion address asked for, flagged ones included (2026-10-31 copy)
         log.info("fetch: %s: %s", net.cut_onions(url), net.cut_onions(page.error))
-    elif net.holds_onion(url):
-        pass  # never cached: an onion page is read anew each time and kept nowhere
+    elif net.holds_onion(url) or net.holds_onion(page.url):
+        # never cached: an onion page is read anew each time and kept nowhere.
+        # judged by the page's own address too: a link that led to an onion
+        # page was cached under the link (review 2026-11-27)
+        pass
     elif not page.partial:
         # not cached when it failed or came back incomplete for a reason
         # that may pass (a slow download, a failed side request): a
@@ -2389,6 +2619,23 @@ async def _focused(text, focus, max_chars, until=None):
         return None, False, f"focus failed (internal {type(e).__name__}: {e}); the page follows as without focus"
 
 
+def private_url(url):
+    """whether `url` must reach no third party (an archive, a reader, a
+    search engine): it holds a secret, an onion address or a local name,
+    or cannot be read as a url at all."""
+    try:
+        return _holds_secret(url) or net.holds_onion(url) or _local_name(_host(url))
+    except ValueError:
+        return True
+
+
+def _with_next(rt, page, rescue, route):
+    """`page` with the calls worth making after it (nextcalls.for_page)."""
+    return page.model_copy(update={"next": nextcalls.for_page(page, rescue=rescue, route=route,
+                                                              private=private_url(page.url),
+                                                              jina="jina" in rt.config.FETCH_RESCUE)})
+
+
 async def fetch(rt, url, lang=None, max_chars=None, offset=0, raw=False, focus=None, rescue=True, route=None,
                 fresh=False):
     """one slice of a page's text as a FetchReply, or with `focus` the
@@ -2410,6 +2657,8 @@ async def fetch(rt, url, lang=None, max_chars=None, offset=0, raw=False, focus=N
         focused = await _focused(page.text, focus, max_chars) if focus and page.text and not shaped else None
         if shaped and focus:
             focused = (None, False, "")
+        if page.error or not page.text.strip():
+            page = _with_next(rt, page, rescue, route)
         return await _replied(page, cached, offset, max_chars, focused)
     except Exception as e:  # the tool reply names the failure; the log keeps the traceback
         log.exception("fetch: %s", net.cut_onions(str(url)))
@@ -2569,7 +2818,8 @@ def _unfinished(r, job, deadline, jobs):
         same = sum(1 for j in jobs if j.host == job.host and j is not job)
         why = (f"not started within the call's {deadline:.0f}s (FETCH_MANY_DEADLINE_S): {same} other pages of "
                f"{job.host} came first, read one at a time; fetch it again")
-    return FetchReply(url=r.url, error=why, chars_total=0, offset=0, chars_returned=0, truncated=False)
+    return FetchReply(url=r.url, error=why, chars_total=0, offset=0, chars_returned=0, truncated=False,
+                      next=nextcalls.calls(("fetch", {"url": r.url})))
 
 
 async def fetch_many(rt, requests, concurrency=FETCH_MANY_CONCURRENCY):

@@ -13,20 +13,15 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.helpers import config, run
 from weltsuche import engines, net, onion, proc, settings, state, tor
 from weltsuche.engines import ahmia, darksearch, notevil
 from weltsuche.models import Hit
 
 FLAGGED = "f" * 56 + ".onion"
+
+
 CLEAN = "c" * 56 + ".onion"
-
-
-def config(**over):
-    return SimpleNamespace(**{**settings._keys(settings.EXAMPLE), **over})
-
-
-def run(coro):
-    return asyncio.run(coro)
 
 
 def _bundle_archive():
@@ -297,3 +292,17 @@ def test_a_failed_onion_engine_gets_no_site_hint():
     from weltsuche.models import EngineStatus
     failed = [EngineStatus(engine="notevil", ok=False, count=0, note="network error, resting 120s")]
     assert search._site_hint(config(), "en", "us", failed) == ""
+
+
+# -- an onion engine's hits are screened whatever their url ------------------------------
+
+def test_an_onion_engines_clear_web_hit_is_screened(tmp_path):
+    filler = [hashlib.md5(f"filler{i}".encode()).hexdigest() for i in range(onion.ABUSE_MIN_ENTRIES)]
+    state.write_json_atomic(tmp_path / onion.ABUSE_FILE, {"version": onion.ABUSE_VERSION, "fetched": time.time(),
+                                                          "hashes": filler})
+    site = onion.Onion(config(), tmp_path, SimpleNamespace(headers=lambda *a, **k: {}))
+    hits = [Hit(title="jailbait links", url="https://ahmia.example/search/redirect?id=1"),
+            Hit(title="a privacy guide", url="https://ahmia.example/search/redirect?id=2")]
+    kept, note = asyncio.run(site.screen(hits, onion_engine=True))
+    assert [h.title for h in kept] == ["a privacy guide"]
+    assert note == "1 onion results left out: on ahmia's abuse list or matching the filter for child sexual abuse material"

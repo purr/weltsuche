@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from . import dorks as dorks_mod
-from . import engines, net
+from . import engines, net, nextcalls, searxng
 from .engines.common import word_count
 from .models import EngineStatus, SearchReply
 
@@ -36,6 +36,15 @@ SITE_ENGINES_PER_SEARCH = 3
 # one call may carry: past it a new run is refused at once, since runs that
 # outlive their deadline (below) would otherwise pile up behind its spacing
 ENGINE_QUEUED = 16
+
+# the steps SEARCH_ESCALATION can name, in their default order: what a web
+# search does when every web engine it asked failed, or every engine of the
+# global index did while others answered (_escalation). each is begun only
+# with its STEP_MIN_S left of the search's SEARCH_ENGINE_DEADLINE_S, and ends
+# ESCALATION_MARGIN_S before it
+ESCALATION = ("deep", "browser", "searxng")
+STEP_MIN_S = {"deep": SEARCH_START_MIN_S, "browser": engines.BROWSER_MIN_S, "searxng": searxng.MIN_LEFT_S}
+ESCALATION_MARGIN_S = 2
 
 # engine runs going on now, by (id(runtime), engine, lang, region, n, query,
 # params). a run past SEARCH_ENGINE_DEADLINE_S is shielded, not cancelled:
@@ -229,13 +238,46 @@ def _not_bare(entry):
     return ""
 
 
+def _ascii_name(name):
+    try:
+        return name if name.isascii() else name.encode("idna").decode("ascii")
+    except UnicodeError:
+        # a name idna refuses (an empty or over-long label) can match only its own spelling
+        return name
+
+
 def _on(url, domains):
     try:
         host = (urlsplit(url).hostname or "").lower()
     except ValueError:
         # 'http://[::1' raised out of the whole query (2026-10-30): no host, on no domain
         return False
-    return any(host == d or host.endswith("." + d) for d in domains)
+    # both in idna's ascii: google and brave list a hit they resolved as its
+    # location header spells it, which carries a non-ascii host in punycode,
+    # and sites=['bücher.example'] dropped every such hit as off the site
+    # (review 2026-11-27)
+    host = _ascii_name(host)
+    return any(host == d or host.endswith("." + d) for d in map(_ascii_name, domains))
+
+
+# engines' own redirect links, host -> path prefix: google's /url? past the
+# few it resolves, brave's /go/v1/. a hit still at one has no known host
+REDIRECTS = {"search.brave.com": "/go/", "www.google.com": "/url", "google.com": "/url", "www.baidu.com": "/link",
+             "baidu.com": "/link", "r.search.yahoo.com": "/", "duckduckgo.com": "/l/", "www.bing.com": "/ck/",
+             "yandex.ru": "/clck", "yandex.com": "/clck", "www.so.com": "/link", "so.com": "/link"}
+
+
+def engine_redirect(url):
+    """whether `url` is one of an engine's own redirect links (REDIRECTS),
+    its target not resolved. never raises."""
+    try:
+        parts = urlsplit(url)
+        host = (parts.hostname or "").lower()
+    except ValueError:
+        # 'http://[::1' raised "Invalid IPv6 URL", as in _on: no host, no redirect of an engine
+        return False
+    prefix = REDIRECTS.get(host)
+    return prefix is not None and parts.path.startswith(prefix)
 
 
 def dorked(query, sites, exclude, filetype):
@@ -280,9 +322,83 @@ def _filtered(hits, sites, exclude, filetype):
     return out
 
 
+def _enforced(hits, status, rw, sent_args, args, typed):
+    """(the hits that hold the search's filters, its status with a note on
+    those left out and on the site operators it ignored). `rw`: the rewrite
+    of its query (dorks.rewrite), whose leftovers hold, or None for an engine
+    without a dialect (a searxng instance); `sent_args`: the argument filters
+    `args` (sites, exclude, filetype) went out in its query; `typed`: the
+    query's own operators (dorks.filters)."""
+    # what its dialect could not take and what it was not sent hold on every
+    # hit: an engine without a dialect got the typed operators as typed and
+    # the arguments not at all. file types hold everywhere: filetype:pdf
+    # brought 10 to 17% other pages on startpage and brave (measured 2026-11-24)
+    sites, exclude, filetype = args
+    dialect = dorks_mod.DIALECTS.get(rw.engine) if rw is not None else None
+    only = list(dict.fromkeys([*(rw.sites if rw else []), *([] if sent_args else sites),
+                               *([] if dialect else typed["sites"])]))
+    out = list(dict.fromkeys([*(rw.exclude_sites if rw else []), *([] if sent_args else exclude),
+                              *([] if dialect else typed["exclude_sites"])]))
+    kind = filetype or typed["filetype"] or (rw.filetype if rw else None) or None
+    kept = _filtered(hits, only, out, kind) if (only or out or kind) else hits
+    # the sites and exclusions it was sent, as arguments or typed, hold on
+    # every hit whose host is known: google's basic page ignored
+    # site:mhlw.go.jp and listed a pdf on nta.go.jp (eval run 2026-11-27). an
+    # unresolved redirect is left to the engine, its page unknown (brave's,
+    # review 2026-11-24). wikipedia's dialect leaves a typed site: out of its
+    # query and off its hits, which it would all drop
+    took = dialect is not None and "site" in dialect.ops
+    sent = [s for s in [*(sites if sent_args else []), *(typed["sites"] if took else [])] if s not in only]
+    barred = [s for s in [*(exclude if sent_args else []), *(typed["exclude_sites"] if took else [])] if s not in out]
+    ignored = []
+    if sent or barred:
+        held = []
+        for h in kept:
+            why = "site:" if sent and not _on(h.url, sent) else "-site:" if barred and _on(h.url, barred) else ""
+            if why and not engine_redirect(h.url):
+                ignored.append(why)
+            else:
+                held.append(h)
+        kept = held
+    if len(kept) < len(hits):
+        note = f"{len(hits) - len(kept)} of {len(hits)} hits left out by the site and file type filters"
+        if ignored:
+            ops = " and ".join(op for op in ("site:", "-site:") if op in ignored)
+            note += f"; {status.engine} ignored {ops} for {len(ignored)} of them"
+        status = status.model_copy(update={"note": "; ".join(n for n in (status.note, note) if n)})
+    return kept, status
+
+
+async def _screened(rt, held):
+    """`held`, [(hits, EngineStatus)], with the onion hits of the clear-web
+    engines' lists passed through the abuse list and the csam filter, each
+    screen's note added to its status; an onion engine's passed them in
+    engines.run. all at once: one after another, each could wait
+    onion.SCREEN_WAIT_S for the list (review 2026-11-25)."""
+    held = list(held)
+    due = [i for i, (hits, status) in enumerate(held)
+           if not engines.is_onion(status.engine) and any(net.holds_onion(h.url) for h in hits)]
+    for i, (kept, screened) in zip(due, await asyncio.gather(
+            *(rt.onion.screen(held[i][0], onion_engine=False) for i in due))):
+        status = held[i][1]
+        if screened:
+            status = status.model_copy(update={"note": "; ".join(n for n in (status.note, screened) if n)})
+        held[i] = (kept, status)
+    return held
+
+
 async def search(rt, query, lang=None, region=None, engines_arg=None, max_results=None, params=None,
-                 sites=None, exclude_sites=None, filetype=None, time=None):
+                 sites=None, exclude_sites=None, filetype=None, time=None, escalate=False):
+    """one query over its engines, merged. `escalate`: when every web engine
+    asked failed, or every engine of the global index did while others
+    answered, the SEARCH_ESCALATION steps follow (_escalation, _escalate). only
+    the search tools' own searches escalate (server.search, search_many): a tool
+    that plans its engines (dork_search, find_files) had each of its one-engine
+    runs ask the whole deep set, a browser page and searxng (review 2026-11-27)."""
     config = rt.config
+    started = asyncio.get_running_loop().time()
+    asked_args = dict(sites=sites, exclude_sites=exclude_sites, filetype=filetype, time=time)
+    asked_params = params
     notes = []
     if not lang:
         # without a lang every query was searched as english
@@ -311,8 +427,10 @@ async def search(rt, query, lang=None, region=None, engines_arg=None, max_result
     if given and not asked_for:
         # the defaults in their place would answer another question than the
         # one asked (code, papers, shops) without a word
-        return refused(f"nothing was searched: no engine or set named {', '.join(map(repr, given))} (see engines)",
-                       unknown)
+        reply = refused(f"nothing was searched: no engine or set named {', '.join(map(repr, given))} (see engines)",
+                        unknown)
+        reply.next = nextcalls.for_search(reply, searched=False, unknown_only=True)
+        return reply
     names, skipped = _left_out(config, pick_engines(config, lang, asked_for),
                                {n for n in asked_for if n not in config.ENGINE_SETS}, query)
     n_each = max(1, int(config.PER_ENGINE_RESULTS))
@@ -380,37 +498,14 @@ async def search(rt, query, lang=None, region=None, engines_arg=None, max_result
         return hits, status, rw
 
     results = await asyncio.gather(*(bounded(name) for name in names))
-    # an engine is trusted with the site restrictions it was sent; only what
-    # its dialect could not take is filtered here, so brave's unresolved
-    # redirects stay (review 2026-11-24). an engine without a dialect got the
-    # typed operators as typed and the arguments not at all: both hold there.
-    # file types hold everywhere: filetype:pdf brought 10 to 17% other pages
-    # on startpage and brave (measured 2026-11-24)
     typed = dorks_mod.filters(query)
-    per_engine, statuses, cut = [], [], 0
-    for hits, status, rw in results:
-        dialect, got_args = rw.engine in dorks_mod.DIALECTS, status.engine in DORK_ENGINES
-        only = list(dict.fromkeys(rw.sites + ([] if got_args else sites) + ([] if dialect else typed["sites"])))
-        out = list(dict.fromkeys(rw.exclude_sites + ([] if got_args else exclude)
-                                 + ([] if dialect else typed["exclude_sites"])))
-        kind = filetype or typed["filetype"] or rw.filetype or None
-        kept = _filtered(hits, only, out, kind) if (only or out or kind) else hits
-        if len(kept) < len(hits):
-            cut += len(hits) - len(kept)
-            note = f"{len(hits) - len(kept)} of {len(hits)} hits left out by the site and file type filters"
-            status = status.model_copy(update={"note": "; ".join(n for n in (status.note, note) if n)})
-        per_engine.append((status.engine, kept))
-        statuses.append(status)
-    # a clear-web engine's onion results pass the abuse list and the csam
-    # filter too; an onion engine's passed them in engines.run. all at once:
-    # one after another, each could wait onion.SCREEN_WAIT_S for the list (review 2026-11-25)
-    unscreened = [i for i, (name, kept) in enumerate(per_engine)
-                  if not engines.is_onion(name) and any(net.holds_onion(h.url) for h in kept)]
-    for i, (kept, screened) in zip(unscreened, await asyncio.gather(
-            *(rt.onion.screen(per_engine[i][1], onion_engine=False) for i in unscreened))):
-        per_engine[i] = (per_engine[i][0], kept)
-        if screened:
-            statuses[i] = statuses[i].model_copy(update={"note": "; ".join(n for n in (statuses[i].note, screened) if n)})
+    args = (sites, exclude, filetype)
+    held = [_enforced(hits, status, rw, status.engine in DORK_ENGINES, args, typed) for hits, status, rw in results]
+    cut = sum(len(hits) - len(kept) for (hits, _, _), (kept, _) in zip(results, held))
+    # a clear-web engine's onion results pass the abuse list and the csam filter too
+    held = await _screened(rt, held)
+    per_engine = [(status.engine, kept) for kept, status in held]
+    statuses = [status for _, status in held]
     if cut:
         notes.append(f"{cut} hits left out by the site and file type filters (see engines)")
     if params.get("time"):
@@ -421,16 +516,28 @@ async def search(rt, query, lang=None, region=None, engines_arg=None, max_result
             notes.append(f"time={params['time']} not applied by {', '.join(undated)} (no date filter there)")
     merged = merge(per_engine, max_results, weights)
 
+    # the hint reads the engines the caller asked, not the escalation's
+    hint = _site_hint(config, lang, region, statuses) if not merged and not any(s.ok for s in statuses) else ""
+    why, targets = (_escalation(config, statuses, per_engine, names) if escalate and config.SEARCH_ESCALATION
+                    else ("", None))
+    if why:
+        lists, more, steps = await _escalate(
+            rt, why, targets, query, dork, lang, region, names, statuses, max_results, n_each, asked_params, params,
+            asked_args, args, typed, started + deadline)
+        # beside the search's own hits, not in their place: a chinese search
+        # whose global index failed keeps baidu's hits next to google's
+        merged = merge([*per_engine, *lists], max_results, weights)
+        statuses = [*statuses, *more]
+        notes.extend(steps)
+    if hint and not merged:
+        notes.append(hint)
+
     answered = [s.engine for s in statuses if s.ok and s.count]
     # names only: why each engine did not answer is in its status already
     empty = [s.engine for s in statuses if s.ok and not s.count]
     failed = [s.engine for s in statuses if not s.ok]
     left = [s.engine for s in (*unknown, *skipped)]
-    if not merged and not any(s.ok for s in statuses):
-        hint = _site_hint(config, lang, region, statuses)
-        if hint:
-            notes.append(hint)
-    return SearchReply(
+    reply = SearchReply(
         query=query, lang=lang, region=region, results=merged, engines=[*statuses, *unknown, *skipped],
         summary=f"{len(merged)} results from {', '.join(answered) or 'no engine'}"
                 + (f"; nothing found by {', '.join(empty)}" if empty else "")
@@ -439,6 +546,187 @@ async def search(rt, query, lang=None, region=None, engines_arg=None, max_result
                 + (f"; searched as {dork!r} on the web engines" if dork != query else "")
                 + "".join(f"; {n}" for n in notes),
     )
+    # none for an onion search: its next calls sent its query to the clear
+    # web engines and google's autocomplete from this address, a query the
+    # csam filter refused included (review 2026-11-27)
+    if not merged and not any(map(engines.is_onion, names)):
+        # the engines left out count as asked: wikipedia skips a long query,
+        # and the deep set asked again was the call just made (review 2026-11-27)
+        asked = {s.engine for s in [*statuses, *skipped]}
+        reply.next = nextcalls.for_search(reply, deep_asked=set(pick_engines(config, lang, ["deep"])) <= asked,
+                                          sites=sites, exclude_sites=exclude, filetype=filetype,
+                                          time=params.get("time"))
+    return reply
+
+
+def _web_engines(config):
+    """the web engines: every member of the deep set, in any language."""
+    return {e for members in (config.ENGINE_SETS.get("deep") or {}).values() for e in members}
+
+
+def _index_engines(config):
+    """the engines of the global index: the web engines the deep set names
+    for every language ("*"), wikipedia aside, which searches its own
+    articles only (dorks.Dialect.single_site). the deep set's other members
+    are the languages' own engines (baidu and so360 for zh, yandex for ru)."""
+    every = (config.ENGINE_SETS.get("deep") or {}).get("*") or []
+    return {e for e in every if not getattr(dorks_mod.DIALECTS.get(e), "single_site", False)}
+
+
+def _escalation(config, statuses, per_engine, names):
+    """(why a search goes on to SEARCH_ESCALATION, or "", the engines its deep
+    and browser steps may ask, None for any web engine): every web engine
+    asked failed and nothing came back, or every engine of the global index
+    asked failed while other web engines answered, judged by the hits they
+    kept when any kept one (SEARCH_ESCALATION_GLOBAL_INDEX), and then only
+    the global index is asked. `per_engine`: [(engine, the hits it kept)];
+    `names`: the engines the search asked."""
+    web_names = _web_engines(config)
+    web = [s for s in statuses if s.engine in web_names]
+    # an onion search's query stays off the clear web, as its next calls do:
+    # one with a clear-web engine beside it escalated there (2026-11-27)
+    if not web or any(map(engines.is_onion, names)):
+        return "", None
+    answered = [s.engine for s in web if s.ok]
+    if not answered:
+        return ("" if any(hits for _, hits in per_engine) else "every web engine asked failed"), None
+    if not config.SEARCH_ESCALATION_GLOBAL_INDEX:
+        return "", None
+    index = _index_engines(config)
+    in_index = [s.engine for s in web if s.engine in index]
+    # baidu and so360 answered a chinese search without the official page
+    # that only the walled startpage and duckduckgo list (eval run 2026-11-27).
+    # judged by the hits kept when a web engine kept one: duckduckgo's empty
+    # page, or startpage's hits all off the site, passed for the global
+    # index's answer and the search stopped at baidu (review 2026-11-27).
+    # a search of baidu alone asked no engine of the global index
+    kept = {name for name, hits in per_engine if hits and name in web_names}
+    if in_index and not index & (kept or set(answered)):
+        others = ", ".join(e for e in answered if e not in index)
+        return (f"every engine of the global index failed or found nothing ({', '.join(in_index)}) while {others} "
+                f"answered"), index
+    return "", None
+
+
+async def _escalate(rt, why, targets, query, dork, lang, region, asked, statuses, max_results, n, asked_params, params,
+                    asked_args, args, typed, end):
+    """([(engine, hits)], [EngineStatus], notes) of the SEARCH_ESCALATION
+    steps of a search that goes on (`why`, from _escalation), in order until
+    one gives hits, each within what is left of the search's deadline (`end`,
+    loop time): the deep set's engines not asked yet, then one engine's
+    results page in the real browser, then public searxng instances.
+    `targets`: the engines the deep and browser steps may ask, None for any.
+    `args` and `typed` are the search's filters, as _enforced takes them."""
+    loop = asyncio.get_running_loop()
+    found, more, notes = [], [], [f"escalation: {why}"]
+    for step in rt.config.SEARCH_ESCALATION:
+        left = end - loop.time()
+        if left < STEP_MIN_S[step]:
+            notes.append(f"escalation {step}: not tried, {max(0.0, left):.0f}s were left of SEARCH_ENGINE_DEADLINE_S")
+            continue
+        budget = left - ESCALATION_MARGIN_S
+        # stopped at the search's end whatever it waits for: a sibling
+        # search's render of the same page, the browser's slots and
+        # searx.space's list had no bound, and a search with 7 s left answered
+        # after 11.8 s (review 2026-11-27)
+        bound = asyncio.timeout_at(end)
+        try:
+            async with bound:
+                if step == "deep":
+                    found, got, note = await _deep_step(rt, query, lang, region, asked, targets, n, max_results,
+                                                        asked_params, asked_args, budget)
+                elif step == "browser":
+                    found, got, note = await _browser_step(rt, query, dork, lang, region, [*statuses, *more],
+                                                           targets, n, params, args, typed, max_results, budget)
+                else:
+                    found, got, note = await _searxng_step(rt, dork, lang, region, n, params, args, typed,
+                                                           max_results, budget)
+        except Exception as e:  # one step's bug must not lose the search's answer; logged with its traceback
+            if isinstance(e, TimeoutError) and bound.expired():
+                found, got, note = [], [], f"escalation {step}: stopped at the end of SEARCH_ENGINE_DEADLINE_S"
+            else:
+                log.exception("search: escalation step %s for %r", step, query)
+                found, got, note = [], [], (f"escalation {step}: internal error, a weltsuche bug (the traceback is "
+                                            f"in weltsuche.log): {net.describe(e)}")
+        more.extend(got)
+        notes.append(note)
+        if any(hits for _, hits in found):
+            break
+    return found, more, notes
+
+
+async def _deep_step(rt, query, lang, region, asked, targets, n, max_results, params, args, budget):
+    names = [e for e in pick_engines(rt.config, lang, ["deep"]) if e not in asked and (targets is None or e in targets)]
+    if not names:
+        return [], [], "escalation deep: every engine of the deep set was asked already"
+    bounded = with_limits(rt, SEARCH_ENGINE_DEADLINE_S=budget)
+    # a search per engine: each list comes back as its engine ranked it, for
+    # the merge with the search's own hits (one search of all gave one merged list)
+    subs = await asyncio.gather(*(search(bounded, query, lang, region, [name], n, params, escalate=False, **args)
+                                  for name in names))
+    lists = [(name, sub.results) for name, sub in zip(names, subs)]
+    return lists, [s for sub in subs for s in sub.engines], (
+        f"escalation deep: the deep set's {', '.join(names)} were asked: {len(merge(lists, max_results))} results")
+
+
+def _browser_tried(status):
+    return "browser:" in status.note or "real browser" in status.note
+
+
+async def _browser_step(rt, query, dork, lang, region, statuses, targets, n, params, args, typed, max_results,
+                        budget):
+    """one engine's results page in the real browser: the first web engine
+    of the language's defaults, then of its deep set, that is one of
+    `targets` (None: any), has a page for the browser, whose own run did not
+    try the browser already, and whose renders neither rest nor go on for
+    another search now. its hits pass the filters and the onion screen an
+    engine's own run does: the abuse list was skipped on this path, and so
+    was a -site: baidu could not take (review 2026-11-27)."""
+    config = rt.config
+    done = {s.engine for s in statuses if _browser_tried(s)}
+    passed = []
+    for name in dict.fromkeys([*pick_engines(config, lang, None), *pick_engines(config, lang, ["deep"])]):
+        mod = engines.MODULES.get(name)
+        # for a search whose own engines answered, a page of the global index:
+        # baidu's and so360's came first for a chinese one
+        if targets is not None and name not in targets:
+            continue
+        if name in done or getattr(mod, "browser_url", None) is None or engines.is_onion(name):
+            continue
+        rw = dorks_mod.rewrite(dork if name in DORK_ENGINES else query, name)
+        if not rw.query:
+            continue
+        # a resting one answered at once and ended the step there, and one a
+        # sibling search renders held this search until that render was done (review 2026-11-27)
+        bucket = engines.browser_bucket(mod, name, region)
+        resting, _, rest_s = await rt.breakers.status(bucket)
+        if resting or rt.http._lock(bucket).locked():
+            passed.append(f"{name} ({f'resting {rest_s}s' if resting else 'rendered for another search now'})")
+            continue
+        hits, status = await engines.browser_run(name, rt.http, rt.breakers, config, rw.query, lang, region, n,
+                                                 params or None, budget)
+        ((kept, status),) = await _screened(rt, [_enforced(hits, status, rw, name in DORK_ENGINES, args, typed)])
+        hits = merge([(status.engine, kept)], max_results)
+        return [(status.engine, hits)], [status], (
+            f"escalation browser: {name}'s results page in the real browser: {len(hits)} results"
+            + (f"; passed over: {', '.join(passed)}" if passed else ""))
+    return [], [], ("escalation browser: no web engine with a results page for the browser was left to try"
+                    + (f"; passed over: {', '.join(passed)}" if passed else ""))
+
+
+async def _searxng_step(rt, dork, lang, region, n, params, args, typed, max_results, budget):
+    found, statuses, notes = await searxng.search(rt, dork, lang, region, n, params.get("time"), budget)
+    # an instance is an engine without a dialect: the query's own operators
+    # hold on its hits too, and the screen's note is its status's (review 2026-11-27)
+    at = {s.engine: i for i, s in enumerate(statuses)}
+    held = await _screened(rt, [_enforced(hits, statuses[at[label]], None, False, args, typed) for label, hits in found])
+    for kept, status in held:
+        statuses[at[status.engine]] = status
+    lists = [(status.engine, kept) for kept, status in held]
+    hits = merge(lists, max_results)
+    asked = ", ".join(s.engine for s in statuses) or "none"
+    what = f"{len(hits)} results from {held[0][1].engine}" if hits else f"no instance answered (asked: {asked})"
+    return lists, statuses, "; ".join([f"escalation searxng: {what}", *notes])
 
 
 def _unknown(config, name):
@@ -569,8 +857,11 @@ async def search_many(rt, queries, concurrency=SEARCH_MANY_CONCURRENCY, deadline
     sem = asyncio.Semaphore(concurrency)
 
     def failed(q, summary):
+        # the search itself on its own, its arguments as given
+        again = {k: getattr(q, k) for k in ("query", "lang", "region", "engines", "max_results", "params", "sites",
+                                             "exclude_sites", "filetype", "time") if getattr(q, k, None)}
         return SearchReply(query=q.query, lang=q.lang or "", region=q.region or "", results=[], engines=[],
-                           summary=summary)
+                           summary=summary, next=nextcalls.calls(("search", again)))
 
     async def one(q):
         # the wait for a turn counts too: eight queries three at a time took
@@ -586,7 +877,7 @@ async def search_many(rt, queries, concurrency=SEARCH_MANY_CONCURRENCY, deadline
                 rt, SEARCH_ENGINE_DEADLINE_S=min(engine_s, left),
                 ONION_SEARCH_DEADLINE_S=min(float(config.ONION_SEARCH_DEADLINE_S), left))
             return await search(run_rt, q.query, q.lang, q.region, q.engines, q.max_results, q.params,
-                                q.sites, q.exclude_sites, q.filetype, q.time)
+                                q.sites, q.exclude_sites, q.filetype, q.time, escalate=True)
         except Exception as e:  # one query's failure must not lose the others' answers; logged with its traceback
             log.exception("search_many: %r", q.query)
             return failed(q, f"internal error, a weltsuche bug (the traceback is in weltsuche.log): {net.describe(e)}")

@@ -1,0 +1,128 @@
+{
+ "contents": {
+  "twoColumnSearchResultsRenderer": {
+   "primaryContents": {
+    "sectionListRenderer": {
+     "contents": [
+      {
+       "itemSectionRenderer": {
+        "contents": [
+         {
+          "videoRenderer": {
+           "videoId": "9CWhIoMfMsY",
+           "title": {
+            "runs": [
+             {
+              "text": "Lava Fountains Erupt Overnight At Kilauea Volcano (Nov. 23, 2026)"
+             }
+            ]
+           },
+           "longBylineText": {
+            "runs": [
+             {
+              "text": "Big Island Video News"
+             }
+            ]
+           },
+           "publishedTimeText": {
+            "simpleText": "2 days ago"
+           },
+           "lengthText": {
+            "simpleText": "1:56"
+           },
+           "viewCountText": {
+            "simpleText": "22,725 views"
+           },
+           "ownerText": {
+            "runs": [
+             {
+              "text": "Big Island Video News"
+             }
+            ]
+           },
+           "detailedMetadataSnippets": [
+            {
+             "snippetText": {
+              "runs": [
+               {
+                "text": "HAWAIʻI ISLAND - Episode 57 began at 12:15 a.m. HST on Monday, November 23, and ended at 6 a.m. after 5.8 hours of ..."
+               }
+              ]
+             }
+            }
+           ]
+          }
+         },
+         {
+          "shelfRenderer": {
+           "title": {
+            "simpleText": "Top news"
+           }
+          }
+         },
+         {
+          "videoRenderer": {
+           "videoId": "HggWKlZv9yk",
+           "title": {
+            "runs": [
+             {
+              "text": "[V1cam] Kīlauea volcano, Hawaii (west Halemaʻumaʻu crater)"
+             }
+            ]
+           },
+           "longBylineText": {
+            "runs": [
+             {
+              "text": "USGS"
+             }
+            ]
+           },
+           "viewCountText": {
+            "runs": [
+             {
+              "text": "657"
+             },
+             {
+              "text": " watching"
+             }
+            ]
+           },
+           "ownerText": {
+            "runs": [
+             {
+              "text": "USGS"
+             }
+            ]
+           },
+           "detailedMetadataSnippets": [
+            {
+             "snippetText": {
+              "runs": [
+               {
+                "text": "Live view of the "
+               },
+               {
+                "text": "eruption",
+                "bold": true
+               },
+               {
+                "text": " in Halemaʻumaʻu, from the northwest rim of the caldera [V1cam]. This camera is a pan-tilt-zoom model ..."
+               }
+              ]
+             }
+            }
+           ]
+          }
+         }
+        ]
+       }
+      },
+      {
+       "continuationItemRenderer": {}
+      }
+     ]
+    }
+   }
+  }
+ }
+}

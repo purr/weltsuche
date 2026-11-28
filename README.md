@@ -1,7 +1,9 @@
 # weltsuche
 
 multilingual web search and page reading for claude code, as a plugin: an mcp
-server plus the skill that tells claude how to use it.
+server plus the skills that tell claude how to use it (`weltsuche` for the
+method, and one each for files, travel, shopping, projects, social media,
+science, legal and news, loaded only for such a task).
 
 - `research`: several searches and the best pages they found, read, in one
   tool call (with `focus`, only the passages that matter): the fewest
@@ -11,7 +13,18 @@ server plus the skill that tells claude how to use it.
   naver, daum, seznam, marginalia and wikipedia, merged and ranked. `sites`, `exclude_sites`, `filetype` and
   `time` (day, week, month, year) on every search; dorks pass through.
   safe search stays at each engine's own default unless `SAFE_SEARCH` says
-  `"off"` or `"strict"`.
+  `"off"` or `"strict"`. a `search`, `search_many` or `research` search on
+  which every web engine failed goes on by itself (`SEARCH_ESCALATION`):
+  the rest of the `deep` set, one engine's results page in the real
+  browser, then public searxng instances from searx.space's list, each step
+  named in the reply. it also goes on when the engines of the global index
+  it asked (startpage, google, duckduckgo, brave, yahoo, bing, marginalia)
+  failed or found nothing while the language's own engines answered (baidu
+  and so360 for zh): then only the global index is asked, and its hits are
+  merged with the search's own (`SEARCH_ESCALATION_GLOBAL_INDEX = False`
+  turns that off). a search that asks an onion engine never goes on to the
+  clear web, and the searches other tools run for themselves (dork_search,
+  find_files, site_search, find_projects, paper) do not go on either.
 - read pages with a browser fingerprint, each in the shape that suits it:
   articles, forum threads post by post, pdfs, office documents, feeds,
   sitemaps, json apis, the data a javascript page carries, legacy charsets,
@@ -19,10 +32,10 @@ server plus the skill that tells claude how to use it.
   instagram, tiktok, threads, bluesky, telegram, stack exchange, naver blog)
   are read through their apis, embeds or public frontends.
 - a page that refuses is not given up: other browser profiles, the jina
-  reader, a real headless browser (camoufox, downloads itself once) and the
-  archives (wayback, archive.today) are tried in turn, and the reply lists
-  every route that failed and why. a page that is gone is looked for in the
-  archives. nothing is skipped silently.
+  reader, a real headless browser (camoufox, a download of about 1.3 gb,
+  once) and the archives (wayback, archive.today) are tried in turn, and
+  the reply lists every route that failed and why. a page that is gone is
+  looked for in the archives. nothing is skipped silently.
 - onion services through tor: `engines: ["onion"]` searches ahmia,
   darksearch and not evil, and `fetch` reads `.onion` addresses. weltsuche
   downloads the official tor expert bundle on first use (about 24 mb from
@@ -45,9 +58,9 @@ server plus the skill that tells claude how to use it.
   each engine is sent. every search rewrites operators per engine.
 - `suggest`: autocomplete from 21 engines, shops and video sites:
   how people phrase a thing in a language and market.
-- `places`, `place_details`, `route`, `distance_matrix`: google maps
-  (keyless) with openstreetmap when google refuses; `flights`: google
-  flights.
+- `places`, `place_details`, `route`: google maps (keyless) with
+  openstreetmap when google refuses; `distance_matrix`: openstreetmap's
+  routers (transitous for transit); `flights`: google flights.
 - `find_projects`: software for an idea, or alternatives to a project,
   from github, gitlab, codeberg, gitee, npm, crates.io, pypi, awesome lists,
   show hn, alternativeto and reddit in one call. `repo`: overview, tree,
@@ -55,17 +68,33 @@ server plus the skill that tells claude how to use it.
   git's own protocol, without a login.
 - `http_request`: one raw request through the same browser sessions
   (cookies, profiles, tolls), for a page's own api or a flow over several
-  calls.
+  calls. `inspect` opens a page in the real browser and lists the xhr and
+  fetch calls its scripts make, each with the `http_request` arguments that
+  send it again; cookie and token values stay out of the reply.
+- `paper`: a paper's metadata and its legally open full text from a doi, a
+  pmid, a pmcid, an arxiv id or an article url, looked for on the article
+  page, openalex, semantic scholar, ncbi and europe pmc, biorxiv and
+  medrxiv, arxiv, core and an author's own copy. no shadow libraries.
+  `fetch` on a paywalled publisher page, one whose script loads the article
+  (`Full text loading...`) or a doi link reads the same open copy, and on a
+  google news link the publisher's page.
 - search code, packages, developer communities and papers: github, gitee,
   codeberg, gitlab, grep.app, npm, crates.io, hacker news, reddit, stack
   overflow, juejin, csdn, v2ex, qiita, zenn, velog, habr, pubmed, arxiv,
-  openalex, crossref, semantic scholar. a site whose own search is closed
+  openalex, crossref, semantic scholar, europe pmc. a site whose own search is closed
   can become an engine of its own (`SITE_ENGINES`, searched with `site:`
   through a web engine), and lists of engines can be named as sets
   (`ENGINE_SETS`).
+- engine sets for one kind of source, none of them a default: `medical`
+  (pubmed, europe pmc, clinicaltrials.gov, openfda drug labels, ema, uniprot,
+  ncbi gene, chembl, pubchem), `legal` (courtlistener, eur-lex, bailii, the
+  german federal courts through rechtsinformationen.bund.de), `news` (google
+  news, bing news), `video` (youtube, bilibili for chinese), `images` (bing
+  images), `books` (open library).
 - search shops and stays with their own filters: amazon, ebay, kleinanzeigen,
-  airbnb. a shop that walls the client off answers through web engines
-  (`site:amazon.de ...`) instead of with nothing.
+  the price comparisons geizhals and idealo, airbnb. a shop that walls the
+  client off answers through web engines (`site:amazon.de ...`) instead of
+  with nothing.
 - `fetch` with `focus` returns only the passages of a long page or pdf that
   mention a few words.
 - safe to hand to a model: every tool answers with text, never a file, and
@@ -156,7 +185,7 @@ another mcp client starts the same stdio server the way the plugin does
 
 | tool | takes | does |
 |---|---|---|
-| `research` | up to 8 `queries`; `read` up to 30 pages | the searches and the best pages they found, read round-robin over the searches, in one call; `skipped` says why a result was not read |
+| `research` | up to 8 `queries`; `read` up to 30 pages | the searches and the best pages they found, read round-robin over the searches, in one call; a page that could not be read gives its place to the next result, and `skipped` says why a result was not read |
 | `search` | one `query`; `read` up to 30 | one query across several engines, merged and ranked; with `read`, as `research` for one query |
 | `search_many` | up to 8 `queries` | several searches at once, results only |
 | `fetch` | one `url` | one page as text in the shape that suits it; `focus`, `offset`, `max_chars`, `raw`, `rescue`, `route`, `fresh` |
@@ -175,7 +204,9 @@ another mcp client starts the same stdio server the way the plugin does
 | `flights` | origin, destination, date; up to 60 results | google flights fares, times and legs, the cheapest and the best |
 | `find_projects` | an idea or a project (`like`); up to 100 results | software projects from forges, registries, awesome lists and forums |
 | `repo` | a repository, archive or package | overview, tree, files by glob, read, grep, without a login |
+| `paper` | a doi, pmid, pmcid, arxiv id or article url | the paper's metadata and its open full text, with every route tried |
 | `http_request` | one request | one raw request through the browser sessions: an api a page uses, a flow over several calls |
+| `inspect` | one `url`; up to 50 calls | the xhr and fetch calls a page makes in the real browser, each with a ready `http_request` replay |
 | `engines_status` | `detail` (optional) | what rests and for how long, the cache, the browser; `"engines"` also lists every engine, set and filter |
 
 every parameter and failure: [docs/reference.md](docs/reference.md#the-tools).
@@ -228,8 +259,10 @@ the first result and the first passage:
 {}
 ```
 
+from an empty data folder, on 2026-11-27:
+
 ```json
-{"resting":[],"cache":{"files":3,"bytes":5437},"browser":"ready"}
+{"resting":[],"cache":{"files":0,"bytes":0},"browser":"ready","tor":"not downloaded yet: the tor expert bundle 16.0.3 downloads on first use; abuse list: none yet (not fetched yet); fetched from ahmia on the first onion search, address or result"}
 ```
 
 ## reply shapes
@@ -250,7 +283,13 @@ a page's `kind` names the shape weltsuche found for it:
 | `raw` | the html source | `raw: true` |
 
 a failed page has `error` in place of text, and `tried` names every route
-that failed first with its reason.
+that failed first with its reason. a wall or an empty page also carries
+`raw_excerpt`, the first 300 characters of what it showed. a failed or empty
+reply of fetch, search, research, site_search, find_files or http_request
+carries `next`: at most 4 concrete calls worth making (another route,
+engine or query), never one already tried, and for a url
+that holds a secret, an onion address or a local name none that would send
+it to a third party. an onion search's reply carries none.
 
 ## update and uninstall
 
@@ -315,6 +354,7 @@ there are no environment variables and no secrets.
 | | `SAFE_SEARCH` | `"off"`, `"moderate"` (each engine's default) or `"strict"` |
 | | `GITHUB_AUTH` | borrow the github cli's login, or stay anonymous |
 | | `MAX_RESULTS`, `PER_ENGINE_RESULTS`, `SEARCH_ENGINE_DEADLINE_S` | results per search and per engine, the longest one engine may take |
+| | `SEARCH_ESCALATION`, `SEARCH_ESCALATION_GLOBAL_INDEX`, `SEARXNG_MAX_INSTANCES` | what a search does when every web engine failed, whether it also goes on when its global index failed or found nothing while other web engines answered, and how many searxng instances it may ask |
 | politeness | `ENGINE_GAP_S`, `ENGINE_GAPS`, `JITTER_S` | spacing per engine and host, wider gaps for some engines, random extra wait |
 | | `BREAKER_RATE_LIMIT_S`, `BREAKER_BLOCK_S`, `BREAKER_NETWORK_S` | rests after a rate limit, a block, a network error |
 | | `CACHE_TTL_S`, `CACHE_MAX_MB` | cache lifetime, and its size on disk (oldest entries out first) |
@@ -339,5 +379,5 @@ each key with its default: [docs/reference.md](docs/reference.md#settings).
   weltsuche stays welcome, every setting, tools that work well with it, and
   the repository layout.
 - [docs/knowledge.md](docs/knowledge.md): maintainer notes: why it is built
-  this way, what every engine and site does to a plain client, the gotchas
-  and the open issues.
+  this way, what every engine and site does to a plain client, the gotchas.
+- [TODO.md](TODO.md): what is not built yet or still open, with why and how.

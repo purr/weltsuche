@@ -1,8 +1,13 @@
+"""offline tests of text.py: visible text, excerpts, tokens and cuts.
+run: uv run --frozen pytest -q tests/test_text.py"""
+
+import json
 import time
 
+import pytest
 from selectolax.lexbor import LexborHTMLParser
 
-from weltsuche.text import chars_for, cut, outermost, script_chars, strip, tokens, visible_text
+from weltsuche.text import chars_for, cut, excerpt, outermost, script_chars, strip, tokens, visible_text
 
 
 def test_nested_junk_is_stripped_once():
@@ -75,3 +80,40 @@ def test_outermost_leaves_out_a_scope_that_matches_itself():
 def test_a_pages_own_stand_in_marks_are_kept():
     html = "<body><pre>x</pre><p>&#xE000;7&#xE001; y</p></body>"
     assert visible_text(html) == "\nx\n\n\ue0007\ue001 y"
+
+
+# -- visible text ------------------------------------------------------------------------
+
+@pytest.mark.parametrize("html, text", [
+    ("<p>Serde is a framework for <em>ser</em>ializing and <em>de</em>serializing</p>",
+     "Serde is a framework for serializing and deserializing"),
+    ("<p>use <code>serde</code>::Serialize; see <a href='x'>the docs</a>.</p>", "use serde::Serialize; see the docs."),
+    ("<p>H<sub>2</sub>O and E=mc<sup>2</sup>, ser<wbr>ializing</p>", "H2O and E=mc2, serializing"),
+    ("<p><b>Python</b>-приложение и <b>爬虫</b>的进阶</p>", "Python-приложение и 爬虫的进阶"),
+    # real words in touching elements stay apart; cjk runs on
+    ("<div><a>Home</a><a>About</a><!-- --><a>Blog</a></div>", "Home About Blog"),
+    ("<p><span>中文</span><span>文本</span></p>", "中文文本"),
+    ("<table><tr><td>a</td><td>b</td></tr></table><p><button>Yes</button><button>No</button></p>", "a b\nYes No"),
+    ("<div>intro<div>block</div>tail</div>", "intro\nblock\ntail"),
+])
+def test_visible_text_inline_markup(html, text):
+    assert visible_text(html) == text
+
+
+def test_visible_text_noframes():
+    state = json.dumps({"apiary": "x" * 500})
+    assert visible_text(f"<html><body><noframes data-apiary='patch'>{state}</noframes><p>the article</p></body></html>") == "the article"
+    # in a frameset document it is the only text there is
+    assert visible_text("<html><frameset><frame src='a'><noframes><p>no <b>fr</b>ames text</p></noframes></frameset></html>") == "no frames text"
+
+
+def test_visible_text_keeps_pre_layout():
+    assert visible_text("<div>intro<pre>  code <b>x</b>\n  line2</pre>after <i>it</i></div>") == "intro\n  code x\n  line2\nafter it"
+
+
+# -- excerpts ----------------------------------------------------------------------------
+
+def test_excerpt_is_one_line_cut_at_a_space():
+    assert excerpt("  a\n b  ") == "a b"
+    assert excerpt("word " * 100, 20) == "word word word word …"
+    assert excerpt("") == ""

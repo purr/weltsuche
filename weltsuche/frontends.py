@@ -1,6 +1,6 @@
 """public frontend instances: where they come from, which are resting, and
 whether an answer is about the page asked for. which sites use which
-frontend, and the paths they map to, are in sites.py.
+frontend, and the paths they map to, are in sites/table.py.
 
 instances come and go (anonymousoverflow: 1 of 34 answered on 2026-09-29), so
 none is hard-coded. the list is libredirect's data.json, which its maintainers
@@ -113,6 +113,12 @@ async def park(rt, instance, reason):
         await rt.breakers.open(_bucket(instance), seconds, f"{kind}: {reason}"[:300])
 
 
+async def ready(rt, urls):
+    """the instances of `urls` that are not resting, in their order."""
+    resting = {name for name, b in (await rt.breakers.all()).items() if b.open}
+    return [u for u in urls if _bucket(u) not in resting]
+
+
 async def _instance_list(rt):
     """libredirect's data.json and a note; ({}, reason) when it cannot be had."""
     data = await rt.cache.get(LIST_CACHE_KEY, rt.config.CACHE_TTL_S)
@@ -140,9 +146,8 @@ async def instances(rt, key):
         note = f"libredirect lists no {key!r} frontend"
     listed = entry.get("clearnet", []) if isinstance(entry, dict) else []
     urls = [u.rstrip("/") for u in dict.fromkeys([*rt.config.FRONTENDS_PREFERRED.get(key, []), *listed])]
-    resting = {name for name, b in (await rt.breakers.all()).items() if b.open}
-    ready = [u for u in urls if _bucket(u) not in resting]
-    if not ready:
+    left = await ready(rt, urls)
+    if not left:
         why = f"all {len(urls)} {key} instances are resting after failures" if urls else f"no {key} instance is known"
         note = "; ".join(n for n in (note, why) if n)
-    return ready, note
+    return left, note

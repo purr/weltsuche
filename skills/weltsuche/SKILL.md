@@ -1,6 +1,6 @@
 ---
 name: weltsuche
-description: deep multilingual research with the weltsuche mcp tools: web, code, shop and paper search in many languages with pages read (research, search, fetch, links), documents on web servers (find_files, crawl), a site's own search, dorks and autocomplete (site_search, dork_search, dorks, suggest), repositories and projects (repo, find_projects), maps and travel (places, place_details, route, distance_matrix, flights) and raw api requests (http_request), next to WebSearch, WebFetch and the github cli. use it on your own when a task depends on facts outside this repository - a product, price, flight, place, hardware, medicine, science, what people report, a library's current api, a dependency's error message, a cve, a datasheet or manual, an old version of a page, an obscure forum post or repo - and when the user says research, look up, google, find, compare, names another country or language, or WebSearch came back thin or blocked. not when the repository, its docs or the installed packages answer it.
+description: deep multilingual research with the weltsuche mcp tools: web, code, shop, news, medical, legal and paper search with pages read (research, search, fetch, links, paper), documents on web servers (find_files, crawl), a site's own search, dorks and autocomplete (site_search, dork_search, dorks, suggest), repositories and projects (repo, find_projects), maps, routes and flights, raw api requests and a page's api calls (http_request, inspect), next to WebSearch, WebFetch and gh. use it on your own when a task depends on facts outside this repository - a product, price, flight, place, hardware, medicine, science, what people report, a library's current api, a dependency's error message, a cve, a datasheet or manual, an old version of a page, an obscure forum post or repo - and when the user says research, look up, google, find, compare, names another country or language, or WebSearch came back thin or blocked. not when the repository, its docs or the installed packages answer it.
 ---
 
 # weltsuche
@@ -17,6 +17,10 @@ language, dorks, and page reading that does not take no for an answer.
 - `fetch` / `fetch_many`: pages as text, pdfs included, walled sites through
   their apis and frontends (reddit with comments, x, youtube with transcript,
   instagram, tiktok, threads, bluesky, telegram, stack exchange, github).
+  a paywalled publisher page or a doi link comes back as the paper's open
+  copy, a google news link as the publisher's page.
+- `paper`: a doi, pmid, pmcid, arxiv id or article url in, the metadata and
+  the legally open full text out, with every route tried.
 - `links`: a page's links (filtered by a regex), or a site's whole sitemap.
 - `flights`: google flights, real prices and times, one call.
 - `find_files`: documents on web servers (manuals, datasheets, catalogues,
@@ -29,15 +33,19 @@ language, dorks, and page reading that does not take no for an answer.
   sent for a query.
 - `suggest`: autocomplete from many engines: the words people really type
   in a language and market.
-- `places`, `place_details`, `route`, `distance_matrix`: google maps, with
-  openstreetmap when google refuses.
+- `places`, `place_details`, `route`: google maps, with openstreetmap when
+  google refuses. `distance_matrix`: openstreetmap's routers only (transitous
+  for transit), so its driving times carry no live traffic.
 - `find_projects`: software for an idea, or alternatives to a project,
   from github, gitlab, codeberg, gitee, registries, awesome lists, show hn,
   alternativeto and reddit at once. `repo`: inside one repository, archive
   or package (overview, tree, files by glob, read, grep), no login.
 - `http_request`: one raw request through the same browser sessions, the
   touchdown when a page loads its data from an api or a flow needs several
-  calls in one cookie jar.
+  calls in one cookie jar. `inspect` opens the page in the real browser and
+  lists those api calls, each with a ready `replay` for `http_request`
+  (cookies and tokens go in as `{cookie:NAME}` and `{withheld:NAME}`,
+  filled in by http_request, never shown).
 - `engines_status`: what rests, why, until when.
 
 use WebSearch, WebFetch, the github cli and the session's other tools next to
@@ -49,12 +57,15 @@ language; the tools never translate.
 
 - one `research` instead of search → read results → fetch → fetch; for a
   single query, `search(read=N)` does the same with research's defaults (8
-  results, at most 2 pages from one site; N up to 30 opens nearly every
+  results, at most 2 pages from one site, also when `sites` names one:
+  research's `per_site` reads more of it; N up to 30 opens nearly every
   result, and the text per page shrinks so the reply stays inline).
 - `focus="auto"` (or a few words) on research/fetch: only the passages that
   matter come back, marked `[at N]` (`offset=N` reads on from there).
   without focus, research gives a page that fits its share whole and a
-  longer one (a 40-page pdf) as its passages for the query that found it.
+  longer one (a 40-page pdf) as its passages for the query that found it,
+  less the words its title carries when those passages fill the share (a
+  query its title carries whole: its opening passage first).
 - small `max_chars` to skim, `read=0` when snippets are enough.
 - batch: every list-shaped tool runs its entries in parallel.
 
@@ -81,19 +92,25 @@ indexed things are expected to be found: go deep before saying "not found".
 | where code or an error message appears | `["codesearch"]` (github_code, and grepapp for an exact string with no login), the message "in quotes"; `gh search code "..." --repo O/R` for repo or path limits |
 | what developers write | `["dev"]` per language: hacker news, stack overflow, juejin, csdn, v2ex, qiita, zenn, velog, habr |
 | onion services | `["onion"]` (ahmia, darksearch, notevil) through tor, and `fetch` on the `.onion` address itself. the first call downloads tor (the reply says so); "tor is starting" means call again in about 15 s. an onion service often times out: try again later before calling it gone |
-| papers | `["science"]`: pubmed, arxiv, openalex, crossref; `semanticscholar` by name |
-| products, prices, used, stays | `["shopping"]` (amazon, ebay, kleinanzeigen) or `airbnb` with `params`; ebay's `sold: true` gives what things sold for. while ebay rests, `site:ebay.de` (the region's site). `fetch` a product, ad or room link for its facts; more in playbooks.md |
+| papers | `["science"]`: pubmed, arxiv, openalex, crossref; `semanticscholar` by name; `paper` reads one paper's open full text |
+| medicine: drugs, trials, labels, genes, proteins, compounds | `["medical"]`: pubmed, europepmc, clinicaltrials, openfda, ema, uniprot, ncbi_gene, chembl, pubchem (`weltsuche-science`) |
+| case law, legislation | `["legal"]`: courtlistener, eurlex, bailii, rechtsinformationen; written in the court's language (`weltsuche-legal`) |
+| news, videos, images, books | `["news"]` (google news, bing news) with `time`, `["video"]` (youtube, bilibili for zh), `["images"]` (bing images), `["books"]` (open library) |
+| products, prices, used, stays | `["shopping"]` (amazon, ebay; de adds kleinanzeigen, geizhals, idealo; fr, it, es add idealo) or `airbnb` with `params`; ebay's `sold: true` gives what things sold for. while ebay rests, `site:ebay.de` (the region's site). `fetch` a product, ad or room link for its facts; more in playbooks.md |
 | flights | `flights` (playbooks.md) |
 | documents on servers: manuals, datasheets, tables, internal pdfs | `find_files` with the part number or title and `langs` of the countries that make or use it; `crawl` a directory it found |
 | a forum, wiki, shop or docs site the web engines index badly | `site_search` on that site, in its language |
 | how people phrase it, the model names of a range | `suggest` per language and region, before searching that language |
 | places, opening hours, travel times | `places`, `place_details`, `route`, `distance_matrix` |
 | inside one repository or package | `repo` (overview, tree, files by glob, read, grep); on github the cli is faster: `gh api -H "Accept: application/vnd.github.raw" repos/O/R/contents/PATH`, `gh issue list -R O/R --search "..."`, `gh release list -R O/R` |
-| a page that loads its data from an api | `http_request` to that api (find its url with `find` in the page source) |
+| a page that loads its data from an api | `inspect` the page to see its api calls, then `http_request` with a call's `replay`; or `find` the api's url in the page source |
 
 topic playbooks (travel, shops, science, social media, china/korea/japan,
 code, news): [playbooks.md](playbooks.md). operators per engine:
 [operators.md](operators.md). sites without an engine: [sources.md](sources.md).
+topic skills with worked calls: `weltsuche-files`, `weltsuche-travel`,
+`weltsuche-shopping`, `weltsuche-projects`, `weltsuche-social`,
+`weltsuche-science`, `weltsuche-legal`, `weltsuche-news`.
 
 languages worth adding: audio and hardware zh, ja, de, ru; medicine zh, ru,
 de, ja + `["science"]`; software and security ru, zh (run `code` and `dev` in
@@ -104,9 +121,18 @@ kong.
 
 ## dorks and filters
 
-every search takes `sites`, `exclude_sites`, `filetype`, `time` (day, week,
-month, year) as arguments: they become operators for the web engines and are
-enforced on every engine's results. or write operators into the query:
+every search takes `sites`, `exclude_sites`, `filetype` and `time` (day,
+week, month, year) as arguments. `sites` and `exclude_sites` become each web
+engine's operators, and they hold on every hit whose address is known,
+whichever engine listed it, as does a `site:` typed into the query: an
+engine that ignored them has its off-site hits left out, and its status says
+so (`google ignored site: for 1 of them`). only an engine's unresolved
+redirect links (google's `/url?`, brave's `/go/v1/`) pass on its word.
+`filetype` is checked on every engine's hits. `time` goes only to
+engines with a date filter: `summary` names those without one (wikipedia,
+marginalia, so360, daum, seznam), an engine's status a value it could not
+apply (bing applies none, yahoo and bing news no `year`), and their hits can
+be of any age. or write operators into the query:
 `site:`, `-site:`, `filetype:pdf`, `intitle:`, `inurl:`, `"exact phrase"`,
 `-word`, `A OR B`. vary the query: the field's own terms, a model number,
 the error text in quotes, another language, a year. every search rewrites
@@ -147,6 +173,9 @@ reason. a shop engine that refuses this client answers through web engines
 | the reply says | do |
 |---|---|
 | engine `resting Ns` | the others carry the query; a site engine's fallback still answers |
+| `escalation: <why>` and `escalation <step>: ...` in the summary | every engine asked failed, so the deep set, a results page in the real browser and public searxng instances were tried; or the engines of the global index failed or found nothing while the language's own engines answered, and then only the global index was asked, its hits merged with the others. each step's note says what it found |
+| `next` in a failed or empty reply | concrete calls worth making, never one already tried: take the first that fits |
+| `raw` on an engine, `raw_excerpt` on a page | the first 300 characters of a page nothing could be parsed from: read it to see what the site showed (a wall, a notice, a changed layout) |
 | `the engine rejected the query` | rephrase, or another engine |
 | `the engine refused a plain query` | not your query: the engine's interface changed; use the others and tell the user |
 | `nothing found by x` | rephrase, other words, another language |

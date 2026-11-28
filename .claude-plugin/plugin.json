@@ -1,7 +1,7 @@
 {
   "name": "weltsuche",
   "version": "0.3.0",
-  "description": "multilingual web search and page reading in 21 tools: google, bing, baidu, yandex, naver, duckduckgo, brave and wikipedia per language and region, code, packages, developer communities and papers, pages read with a browser fingerprint, reddit, x, youtube transcripts, instagram, tiktok, threads, bluesky, telegram and stack exchange through their apis, embeds or public frontends, documents on web servers, repositories, maps and flights",
+  "description": "multilingual web search and page reading in 23 tools: google, bing, baidu, yandex, naver, duckduckgo, brave and wikipedia per language and region, code, packages, developer communities, papers with their open full text, medical and legal databases, news, video, images, books, shops and price comparison, pages read with a browser fingerprint, reddit, x, youtube transcripts, instagram, tiktok, threads, bluesky, telegram and stack exchange through their apis, embeds or public frontends, documents on web servers, repositories, maps and flights, and the api calls a page makes, captured for replay",
   "author": {
     "name": "weltsuche"
   },
