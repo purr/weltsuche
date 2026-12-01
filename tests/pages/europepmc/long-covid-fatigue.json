@@ -1,0 +1,111 @@
+{
+ "version": "6.9",
+ "hitCount": 84249,
+ "request": {
+  "queryString": "long covid fatigue",
+  "resultType": "core",
+  "cursorMark": "*",
+  "pageSize": 25,
+  "sort": "",
+  "synonym": false
+ },
+ "resultList": {
+  "result": [
+   {
+    "id": "42789376",
+    "source": "MED",
+    "pmid": "42789376",
+    "pmcid": "PMC13614499",
+    "doi": "10.1113/ep093600",
+    "title": "Somatosensory processing in long COVID fatigue and its relations with physiological and psychological factors.",
+    "authorString": "Thomas B, Pattinson R, Cunningham G, Bundy C, Davies JL.",
+    "pubYear": "2026",
+    "journalInfo": {
+     "journalIssueId": 4251763,
+     "dateOfPublication": "2026 Sep",
+     "monthOfPublication": 9,
+     "yearOfPublication": 2026,
+     "journal": {
+      "medlineAbbreviation": "Exp Physiol",
+      "title": "Experimental physiology",
+      "essn": "1469-445X",
+      "issn": "0958-0670",
+      "nlmid": "9002940",
+      "isoabbreviation": "Exp Physiol"
+     },
+     "printPublicationDate": "2026-09-01"
+    },
+    "isOpenAccess": "Y",
+    "inEPMC": "Y",
+    "citedByCount": 1,
+    "pubTypeList": {
+     "pubType": [
+      "methods-article",
+      "Journal Article"
+     ]
+    },
+    "firstPublicationDate": "2026-09-25",
+    "abstractText": "We aimed to quantify somatosensory processing in long COVID and interactions between somatosensory processing, fatigability, fatigue, autonomic function, mood and illness beliefs. Eighty-eight participants (44 long COVID and 44 controls) were invited to complete two testing sessions, where fatigue was induced by either a cognitive or a physical task in a cross-over design; all participants completed at least one sess"
+   },
+   {
+    "id": "PPR1281648",
+    "source": "PPR",
+    "doi": "10.31234/osf.io/tey2a_v3",
+    "title": "Somatosensory processing in long COVID fatigue and its relations with physiological and psychological factors",
+    "authorString": "Thomas B, pattinson r, Cunningham G, Bundy C, Davies J.",
+    "pubYear": "2026",
+    "bookOrReportDetails": {
+     "publisher": "PsyArXiv",
+     "yearOfPublication": 2026
+    },
+    "isOpenAccess": "N",
+    "inEPMC": "N",
+    "citedByCount": 0,
+    "pubTypeList": {
+     "pubType": [
+      "Preprint"
+     ]
+    },
+    "firstPublicationDate": "2026-07-20",
+    "abstractText": "<p>We aimed to quantify somatosensory processing in long COVID and interactions between somatosensory processing, fatigability, fatigue, autonomic function, mood and illness beliefs. Eighty eight participants (44 long COVID and 44 controls) were invited to complete two testing sessions, where fatigue was induced by either a cognitive or physical task in a cross-over design; all participants completed at least one ses"
+   },
+   {
+    "id": "39922599",
+    "source": "MED",
+    "pmid": "39922599",
+    "pmcid": "PMC11808889",
+    "doi": "10.1136/bmjopen-2024-088530corr1",
+    "title": "Correction: Defining and measuring long COVID fatigue: a scoping review.",
+    "pubYear": "2025",
+    "journalInfo": {
+     "issue": "2",
+     "volume": "15",
+     "journalIssueId": 3894444,
+     "dateOfPublication": "2025 Feb",
+     "monthOfPublication": 2,
+     "yearOfPublication": 2025,
+     "journal": {
+      "medlineAbbreviation": "BMJ Open",
+      "title": "BMJ open",
+      "essn": "2044-6055",
+      "issn": "2044-6055",
+      "nlmid": "101552874",
+      "isoabbreviation": "BMJ Open"
+     },
+     "printPublicationDate": "2025-02-01"
+    },
+    "isOpenAccess": "Y",
+    "inEPMC": "Y",
+    "citedByCount": 0,
+    "pubTypeList": {
+     "pubType": [
+      "Published Erratum",
+      "correction",
+      "Journal Article"
+     ]
+    },
+    "firstPublicationDate": "2025-02-08"
+   }
+  ]
+ }
+}

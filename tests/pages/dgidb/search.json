@@ -1,0 +1,552 @@
+{
+ "data": {
+  "drugs": {
+   "nodes": [
+    {
+     "name": "ERDAFITINIB",
+     "conceptId": "rxcui:2123125",
+     "approved": true,
+     "interactions": [
+      {
+       "gene": {
+        "name": "FGFR3",
+        "longName": "fibroblast growth factor receptor 3"
+       },
+       "interactionScore": 0.4764418602199212,
+       "interactionTypes": [
+        {
+         "type": "inhibitor"
+        }
+       ],
+       "publications": [
+        {
+         "pmid": 32304281
+        },
+        {
+         "pmid": 17384684
+        },
+        {
+         "pmid": 38603650
+        }
+       ],
+       "sources": [
+        {
+         "sourceDbName": "CKB-CORE"
+        },
+        {
+         "sourceDbName": "ChEMBL"
+        },
+        {
+         "sourceDbName": "MOAlmanac"
+        },
+        {
+         "sourceDbName": "CIViC"
+        },
+        {
+         "sourceDbName": "Drug Repurposing Hub"
+        },
+        {
+         "sourceDbName": "OncoKB"
+        },
+        {
+         "sourceDbName": "ClinPGx"
+        },
+        {
+         "sourceDbName": "GuideToPharmacology"
+        }
+       ]
+      },
+      {
+       "gene": {
+        "name": "FGFR1",
+        "longName": "fibroblast growth factor receptor 1"
+       },
+       "interactionScore": 0.2011177859387031,
+       "interactionTypes": [
+        {
+         "type": "inhibitor"
+        }
+       ],
+       "publications": [
+        {
+         "pmid": 34114373
+        },
+        {
+         "pmid": 38603650
+        },
+        {
+         "pmid": 26324363
+        }
+       ],
+       "sources": [
+        {
+         "sourceDbName": "CKB-CORE"
+        },
+        {
+         "sourceDbName": "ChEMBL"
+        },
+        {
+         "sourceDbName": "Drug Repurposing Hub"
+        },
+        {
+         "sourceDbName": "OncoKB"
+        },
+        {
+         "sourceDbName": "TTD"
+        },
+        {
+         "sourceDbName": "PRISM"
+        },
+        {
+         "sourceDbName": "GuideToPharmacology"
+        }
+       ]
+      },
+      {
+       "gene": {
+        "name": "FGFR2",
+        "longName": "fibroblast growth factor receptor 2"
+       },
+       "interactionScore": 0.3608357524095196,
+       "interactionTypes": [
+        {
+         "type": "inhibitor"
+        }
+       ],
+       "publications": [
+        {
+         "pmid": 36240849
+        },
+        {
+         "pmid": 38603650
+        },
+        {
+         "pmid": 26324363
+        }
+       ],
+       "sources": [
+        {
+         "sourceDbName": "CKB-CORE"
+        },
+        {
+         "sourceDbName": "ChEMBL"
+        },
+        {
+         "sourceDbName": "CIViC"
+        },
+        {
+         "sourceDbName": "Drug Repurposing Hub"
+        },
+        {
+         "sourceDbName": "OncoKB"
+        },
+        {
+         "sourceDbName": "GuideToPharmacology"
+        }
+       ]
+      },
+      {
+       "gene": {
+        "name": "FGFR4",
+        "longName": "fibroblast growth factor receptor 4"
+       },
+       "interactionScore": 0.09857417797653542,
+       "interactionTypes": [
+        {
+         "type": "inhibitor"
+        }
+       ],
+       "publications": [],
+       "sources": [
+        {
+         "sourceDbName": "ChEMBL"
+        },
+        {
+         "sourceDbName": "Drug Repurposing Hub"
+        },
+        {
+         "sourceDbName": "GuideToPharmacology"
+        }
+       ]
+      },
+      {
+       "gene": {
+        "name": "CYP2C9",
+        "longName": "cytochrome P450 family 2 subfamily C member 9"
+       },
+       "interactionScore": 0.008398696778269835,
+       "interactionTypes": [],
+       "publications": [],
+       "sources": [
+        {
+         "sourceDbName": "FDA"
+        },
+        {
+         "sourceDbName": "ClinPGx"
+        }
+       ]
+      },
+      {
+       "gene": {
+        "name": "IRS2",
+        "longName": "insulin receptor substrate 2"
+       },
+       "interactionScore": 0.1872909381554173,
+       "interactionTypes": [],
+       "publications": [],
+       "sources": [
+        {
+         "sourceDbName": "PRISM"
+        }
+       ]
+      },
+      {
+       "gene": {
+        "name": "COL3A1",
+        "longName": "collagen type III alpha 1 chain"
+       },
+       "interactionScore": 0.6243031271847244,
+       "interactionTypes": [],
+       "publications": [],
+       "sources": [
+        {
+         "sourceDbName": "PRISM"
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "genes": {
+   "nodes": [
+    {
+     "name": "FGFR3",
+     "longName": "fibroblast growth factor receptor 3",
+     "conceptId": "hgnc:3690",
+     "interactions": [
+      {
+       "drug": {
+        "name": "DOVITINIB",
+        "approved": false
+       },
+       "interactionScore": 0.07052866269364907,
+       "interactionTypes": [
+        {
+         "type": "inhibitor"
+        }
+       ],
+       "publications": [
+        {
+         "pmid": 21119661
+        },
+        {
+         "pmid": 22238366
+        },
+        {
+         "pmid": 27932416
+        }
+       ],
+       "sources": [
+        {
+         "sourceDbName": "DTC"
+        },
+        {
+         "sourceDbName": "CKB-CORE"
+        },
+        {
+         "sourceDbName": "ChEMBL"
+        },
+        {
+         "sourceDbName": "CIViC"
+        },
+        {
+         "sourceDbName": "Drug Repurposing Hub"
+        },
+        {
+         "sourceDbName": "MyCancerGenome"
+        },
+        {
+         "sourceDbName": "TdgClinicalTrial"
+        },
+        {
+         "sourceDbName": "ClearityFoundationClinicalTrial"
+        },
+        {
+         "sourceDbName": "GuideToPharmacology"
+        },
+        {
+         "sourceDbName": "CancerCommons"
+        },
+        {
+         "sourceDbName": "TALC"
+        }
+       ]
+      },
+      {
+       "drug": {
+        "name": "INFIGRATINIB",
+        "approved": true
+       },
+       "interactionScore": 0.4107257415688976,
+       "interactionTypes": [
+        {
+         "type": "inhibitor"
+        }
+       ],
+       "publications": [
+        {
+         "pmid": 27401245
+        },
+        {
+         "pmid": 23002168
+        },
+        {
+         "pmid": 29848605
+        }
+       ],
+       "sources": [
+        {
+         "sourceDbName": "CKB-CORE"
+        },
+        {
+         "sourceDbName": "ChEMBL"
+        },
+        {
+         "sourceDbName": "CIViC"
+        },
+        {
+         "sourceDbName": "Drug Repurposing Hub"
+        },
+        {
+         "sourceDbName": "OncoKB"
+        },
+        {
+         "sourceDbName": "MyCancerGenome"
+        },
+        {
+         "sourceDbName": "MyCancerGenomeClinicalTrial"
+        },
+        {
+         "sourceDbName": "GuideToPharmacology"
+        },
+        {
+         "sourceDbName": "CancerCommons"
+        },
+        {
+         "sourceDbName": "TALC"
+        }
+       ]
+      },
+      {
+       "drug": {
+        "name": "ERDAFITINIB",
+        "approved": true
+       },
+       "interactionScore": 0.4764418602199212,
+       "interactionTypes": [
+        {
+         "type": "inhibitor"
+        }
+       ],
+       "publications": [
+        {
+         "pmid": 32304281
+        },
+        {
+         "pmid": 17384684
+        },
+        {
+         "pmid": 38603650
+        }
+       ],
+       "sources": [
+        {
+         "sourceDbName": "CKB-CORE"
+        },
+        {
+         "sourceDbName": "ChEMBL"
+        },
+        {
+         "sourceDbName": "MOAlmanac"
+        },
+        {
+         "sourceDbName": "CIViC"
+        },
+        {
+         "sourceDbName": "Drug Repurposing Hub"
+        },
+        {
+         "sourceDbName": "OncoKB"
+        },
+        {
+         "sourceDbName": "ClinPGx"
+        },
+        {
+         "sourceDbName": "GuideToPharmacology"
+        }
+       ]
+      },
+      {
+       "drug": {
+        "name": "NINTEDANIB ESYLATE",
+        "approved": true
+       },
+       "interactionScore": 0.1760253178152418,
+       "interactionTypes": [
+        {
+         "type": "inhibitor"
+        }
+       ],
+       "publications": [
+        {
+         "pmid": 36805958
+        },
+        {
+         "pmid": 22238366
+        }
+       ],
+       "sources": [
+        {
+         "sourceDbName": "CKB-CORE"
+        },
+        {
+         "sourceDbName": "Drug Repurposing Hub"
+        },
+        {
+         "sourceDbName": "MyCancerGenome"
+        },
+        {
+         "sourceDbName": "TdgClinicalTrial"
+        },
+        {
+         "sourceDbName": "ClearityFoundationClinicalTrial"
+        },
+        {
+         "sourceDbName": "GuideToPharmacology"
+        },
+        {
+         "sourceDbName": "TALC"
+        }
+       ]
+      },
+      {
+       "drug": {
+        "name": "FEXAGRATINIB",
+        "approved": false
+       },
+       "interactionScore": 0.3593850238727853,
+       "interactionTypes": [
+        {
+         "type": "inhibitor"
+        }
+       ],
+       "publications": [
+        {
+         "pmid": 32669708
+        },
+        {
+         "pmid": 27401245
+        },
+        {
+         "pmid": 27550940
+        }
+       ],
+       "sources": [
+        {
+         "sourceDbName": "CKB-CORE"
+        },
+        {
+         "sourceDbName": "Drug Repurposing Hub"
+        },
+        {
+         "sourceDbName": "OncoKB"
+        },
+        {
+         "sourceDbName": "MyCancerGenome"
+        },
+        {
+         "sourceDbName": "TALC"
+        }
+       ]
+      },
+      {
+       "drug": {
+        "name": "PONATINIB",
+        "approved": true
+       },
+       "interactionScore": 0.0801416081110044,
+       "interactionTypes": [
+        {
+         "type": "inhibitor"
+        }
+       ],
+       "publications": [
+        {
+         "pmid": 22238366
+        },
+        {
+         "pmid": 23786770
+        },
+        {
+         "pmid": 28034880
+        }
+       ],
+       "sources": [
+        {
+         "sourceDbName": "CKB-CORE"
+        },
+        {
+         "sourceDbName": "CIViC"
+        },
+        {
+         "sourceDbName": "Drug Repurposing Hub"
+        },
+        {
+         "sourceDbName": "MyCancerGenome"
+        },
+        {
+         "sourceDbName": "TALC"
+        }
+       ]
+      },
+      {
+       "drug": {
+        "name": "DERAZANTINIB",
+        "approved": false
+       },
+       "interactionScore": 0.4928708898826771,
+       "interactionTypes": [
+        {
+         "type": "inhibitor"
+        }
+       ],
+       "publications": [
+        {
+         "pmid": 27627808
+        },
+        {
+         "pmid": 38627238
+        }
+       ],
+       "sources": [
+        {
+         "sourceDbName": "CKB-CORE"
+        },
+        {
+         "sourceDbName": "Drug Repurposing Hub"
+        },
+        {
+         "sourceDbName": "TdgClinicalTrial"
+        },
+        {
+         "sourceDbName": "GuideToPharmacology"
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ }
+}

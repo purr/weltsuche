@@ -1,37 +1,50 @@
-"""on-disk state: per-bucket breakers and spacing, and the result cache.
+"""on-disk state: per-bucket breakers, spacing and pacing in state.db, and
+the result cache.
 
 everything here is shared between processes on purpose. claude code starts one
 weltsuche per session (five ran at once on 2026-09-29), and two sessions
 hammering the same engine would look like exactly the bot traffic the spacing
 exists to avoid.
 
-every read-modify-write of state.json and of a cookie file happens under a
-lock file held across processes, and every write is atomic (temp file, then
-os.replace). on windows os.replace fails with PermissionError while another
-process has the target open for a moment; writes and reads retry that for a
-short while. a state file that cannot be read is never written back empty,
-which would erase every open breaker.
+breakers, spacing and pacing live in one sqlite file (state.db, in wal
+mode): each read-modify-write is one transaction, and sqlite keeps the
+processes' transactions apart. they were one json file under a lock file
+until 2026-11-28 (state.json, STATE_VERSION 1): with three processes writing
+at once, 31 of 600 request slots waited over half a second, up to 5 s
+(msvcrt's LK_LOCK sleeps a whole second between tries), and reading a file
+just replaced took 16 to 35 ms on windows; sqlite did the same work in
+0.1 ms, 0.3 ms at the 95th percentile (measured 2026-11-28, see
+docs/knowledge.md). readers never wait for a writer in wal mode, so a
+breaker reads open while another process writes.
+
+the cache stays one json file per entry: a put replaces an entry whole and
+needs no transaction. cookie files are read and written under a lock file
+held across processes (file_lock); every json write is atomic (temp file,
+then os.replace). on windows os.replace fails with PermissionError while
+another process has the target open for a moment; writes and reads retry
+that for a short while.
 
 the public methods of Breakers and Cache are coroutines that do their file
-work in a worker thread: a lock another process holds (msvcrt retries up to
-ten seconds) or a slow disk then waits there, not on the event loop that
-serves every tool call of the session.
+work in a worker thread: a lock another process holds or a slow disk then
+waits there, not on the event loop that serves every tool call of the
+session.
 """
 
 import asyncio
 import hashlib
 import json
 import logging
+import math
 import os
+import sqlite3
 import tempfile
 import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
+from typing import NamedTuple
 
-from pydantic import ValidationError
-
-from .models import BreakerStatus, BucketState, StateFile
+from .models import BreakerStatus
 
 if os.name == "nt":
     import msvcrt
@@ -40,23 +53,96 @@ else:
 
 log = logging.getLogger("weltsuche.state")
 
-STATE_VERSION = 1
+# 1 was state.json; a state.db of another version is discarded on open
+STATE_VERSION = 2
 CACHE_VERSION = 1
 
 # page fetches space requests per host, which adds a bucket per site ever
-# read; a bucket idle this long with a closed breaker is dropped on write
+# read; a bucket idle this long with a closed breaker is dropped on a write
 BUCKET_IDLE_S = 86400
+
+# how far a slot given back (Breakers.release) may lie from the one stored:
+# its time is read back from reserve's wait. two slots of a bucket are a gap
+# (seconds) apart, so this cannot match a later claim
+SLOT_MATCH_S = 0.25
 
 # how long a transient windows sharing violation is retried, in total
 SHARING_RETRY_S = 2.0
+
+# how long a lock another process holds is waited for: file_lock's lock
+# file, and state.db's writer lock (sqlite's busy timeout)
+LOCK_WAIT_S = 10.0
+# file_lock's longest pause between two tries on windows
+LOCK_POLL_MAX_S = 0.02
 
 # the share of the cache's cap a process stores between two counts of the
 # folder (Cache._trim): a count lists every entry, too slow for every store
 TRIM_SHARE = 0.1
 
+# the beginnings of a breaker's reason that pace its bucket's turns
+# (engines.run writes them): a rate limit (a 429, duckduckgo's anomaly page,
+# yahoo's 999) and a block (a captcha, a challenge, a 403 under every
+# profile). a server error or a network fault is no reason to go slower
+RATE_LIMITED = "rate limited: "
+BLOCKED = "blocked: "
+
+# what turns(name) adds to a breaker's name
+TURNS = " searches"
+
+_BUCKETS = """create table if not exists buckets(
+    name text primary key,
+    open_until real not null default 0,
+    reason text not null default '',
+    last_request real not null default 0,
+    floor real not null default 0,
+    ceiling real not null default 0,
+    doublings integer not null default 0,
+    streak integer not null default 0,
+    strikes integer not null default 0,
+    strike text not null default '')"""
+
 
 class StateUnavailable(Exception):
     """a state file exists but cannot be read right now."""
+
+
+def turns(name):
+    """the bucket of the turns of `name`'s searches (engines._spaced takes
+    one per search), apart from its request slots. its pace doubles when the
+    breaker `name` opens for a rate limit or a block (RATE_LIMITED,
+    BLOCKED)."""
+    return f"{name}{TURNS}"
+
+
+class Pacing(NamedTuple):
+    """how the turns of a bucket go (engines._spaced passes it to reserve as
+    the gap): `floor` seconds apart while no strike came, twice as far for
+    each strike, at most `ceiling` (never under `floor`); `ease_after` turns
+    in a row without a strike halve the gap again."""
+    floor: float
+    ceiling: float
+    ease_after: int
+
+
+class Pace(NamedTuple):
+    """a paced bucket as status shows it: the gap its turns keep now, the
+    floor it came up from, the strikes since it stood at its floor, the
+    turns claimed since its last strike or ease, and the last strike's
+    reason."""
+    gap_s: float
+    floor_s: float
+    strikes: int
+    streak: int
+    reason: str
+
+
+def _top(floor, ceiling):
+    """the doublings that take `floor` to `ceiling`: more would not show."""
+    return max(0, math.ceil(math.log2(ceiling / floor))) if 0 < floor < ceiling else 0
+
+
+def _paced(floor, ceiling, doublings):
+    return max(floor, min(ceiling, floor * 2 ** doublings))
 
 
 def _retry_sharing(action, path):
@@ -76,6 +162,25 @@ def _retry_sharing(action, path):
             log.debug("state: %s busy, retrying", Path(path).name)
 
 
+def _lock_windows(fh):
+    """lock the first byte of `fh`, waiting up to LOCK_WAIT_S. msvcrt's
+    LK_LOCK sleeps a whole second between its ten tries: three processes
+    writing state.json at once waited a second or more for 31 of 600
+    slots, up to 5 s; polled every few milliseconds, the longest wait was
+    1.1 s (measured 2026-11-28). raises OSError as LK_LOCK did."""
+    deadline = time.monotonic() + LOCK_WAIT_S
+    delay = 0.001
+    while True:
+        try:
+            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+            return
+        except OSError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(delay)
+            delay = min(delay * 2, LOCK_POLL_MAX_S)
+
+
 @contextmanager
 def file_lock(path):
     """an exclusive lock between weltsuche processes, held on `path`.lock."""
@@ -84,9 +189,7 @@ def file_lock(path):
     with open(lock_path, "a+b") as fh:
         if os.name == "nt":
             fh.seek(0)
-            # LK_LOCK retries for ten seconds, then raises OSError; holders keep
-            # it for a read-modify-write of a small json file
-            msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
+            _lock_windows(fh)
             try:
                 yield
             finally:
@@ -100,15 +203,16 @@ def file_lock(path):
                 fcntl.flock(fh, fcntl.LOCK_UN)
 
 
-def write_json_atomic(path, obj):
-    """temp file in the same directory, then os.replace. a half-written state
-    file after a kill is worse than none."""
+def write_bytes_atomic(path, data, suffix=".json"):
+    """`data` into `path` through a temp file in the same directory (named
+    .tmp-*`suffix`), then os.replace. a half-written file after a kill is
+    worse than none."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".tmp-", suffix=".json")
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".tmp-", suffix=suffix)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(obj, fh, ensure_ascii=False, separators=(",", ":"))
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
         _retry_sharing(lambda: os.replace(tmp, path), path)
     except BaseException:
         try:
@@ -116,6 +220,11 @@ def write_json_atomic(path, obj):
         except OSError:
             pass  # the temp file is already gone or never made it; nothing to clean
         raise
+
+
+def write_json_atomic(path, obj):
+    """`obj` as compact json, written as write_bytes_atomic writes."""
+    write_bytes_atomic(path, json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
 
 
 def read_json(path, version):
@@ -142,50 +251,86 @@ def read_json(path, version):
     return obj
 
 
+@contextmanager
+def _transaction(db):
+    """one write transaction: begin immediate takes sqlite's writer lock at
+    once, so two processes never both read a slot and then claim it."""
+    db.execute("begin immediate")
+    try:
+        yield
+    except BaseException:
+        db.execute("rollback")
+        raise
+    db.execute("commit")
+
+
 class Breakers:
-    """per-bucket circuit breaker plus request spacing, persisted and shared
-    by every weltsuche process."""
+    """per-bucket circuit breaker, request spacing and pacing, persisted in
+    state.db and shared by every weltsuche process."""
 
     def __init__(self, path):
-        self.path = Path(path)
+        # runtime.py names state.json, the json store of STATE_VERSION 1; the
+        # store is its sqlite sibling since version 2
+        self.path = Path(path).with_suffix(".db")
         self._lock = threading.Lock()
+        self._db = None
 
-    def _read(self):
-        obj = read_json(self.path, STATE_VERSION)
-        if obj is None:
-            return StateFile(version=STATE_VERSION)
-        try:
-            return StateFile.model_validate(obj)
-        except ValidationError as e:
-            log.warning("state: %s does not fit the state model (%s), starting fresh", self.path.name, e.errors()[:1])
-            return StateFile(version=STATE_VERSION)
+    def _connect(self):
+        """the connection, opened on first use (under self._lock). a file of
+        another STATE_VERSION is emptied, not read."""
+        if self._db is None:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            db = sqlite3.connect(self.path, timeout=LOCK_WAIT_S, isolation_level=None, check_same_thread=False)
+            try:
+                db.execute("pragma journal_mode=wal")
+                # wal with normal sync loses at most the last writes on a power
+                # cut, never the file; breakers and slots are soon written anew
+                db.execute("pragma synchronous=normal")
+                with _transaction(db):
+                    found = db.execute("pragma user_version").fetchone()[0]
+                    if found != STATE_VERSION:
+                        if found:
+                            log.warning("state: %s has version %s, want %s, discarding", self.path.name, found,
+                                        STATE_VERSION)
+                        db.execute("drop table if exists buckets")
+                        db.execute(f"pragma user_version = {STATE_VERSION}")
+                    db.execute(_BUCKETS)
+            except BaseException:
+                db.close()
+                raise
+            self._db = db
+        return self._db
 
-    @contextmanager
-    def _changed(self):
-        """the state under both locks, written back after."""
-        with self._lock, file_lock(self.path):
-            state = self._read()
-            yield state
-            write_json_atomic(self.path, state.model_dump())
+    def _set_aside(self, e):
+        """move a state.db that is no database (or a damaged one) to
+        state.db.broken, so the next use starts a fresh one: kept, it would
+        leave every engine unspaced and unrested for good."""
+        if self._db is not None:
+            self._db.close()
+            self._db = None
+        log.warning("state: %s cannot be read (%s); moved to %s.broken, starting fresh", self.path.name, e,
+                    self.path.name)
+        for suffix in ("", "-wal", "-shm"):
+            try:
+                os.replace(f"{self.path}{suffix}", f"{self.path}.broken{suffix}")
+            except FileNotFoundError:
+                pass  # no such side file
+            except OSError as again:
+                log.warning("state: could not move %s%s aside (%s)", self.path.name, suffix, again)
 
-    def _bucket(self, name):
-        """the state of one bucket, or a fresh one when the file cannot be
-        read (spacing and breakers are protections; a read failure must not
-        stop a search, and is logged)."""
-        try:
-            # no lock for a read: writes are atomic (os.replace), and a lock
-            # held ten seconds by another process read as a closed breaker (review 2026-11-25)
-            return self._read().engines.get(name, BucketState())
-        except (StateUnavailable, OSError) as e:
-            log.warning("state: cannot read %s for %s (%s); going ahead without it", self.path.name, name, e)
-            return BucketState()
-
-    def _update(self, name, change, what):
-        try:
-            with self._changed() as state:
-                change(state, state.engines.setdefault(name, BucketState()))
-        except (StateUnavailable, OSError) as e:
-            log.warning("state: could not record %s for %s (%s)", what, name, e)
+    def _use(self, action, what, fallback):
+        """`action(db)` under this process's lock; `fallback` when the store
+        cannot be used (logged): spacing and breakers are protections, and a
+        read or write that failed must not stop a search."""
+        with self._lock:
+            try:
+                return action(self._connect())
+            except (sqlite3.DatabaseError, OSError) as e:
+                if getattr(e, "sqlite_errorname", "") in ("SQLITE_NOTADB", "SQLITE_CORRUPT"):
+                    self._set_aside(e)
+                log.warning("state: %s: could not use it for %s (%s: %s); going ahead without it", self.path.name,
+                            what, type(e).__name__, e)
+            return fallback
 
     async def status(self, name):
         return await asyncio.to_thread(self._status, name)
@@ -196,65 +341,164 @@ class Breakers:
     async def reserve(self, name, gap, limit=None):
         return await asyncio.to_thread(self._reserve, name, gap, limit)
 
+    async def release(self, name, slot, gap):
+        await asyncio.to_thread(self._release, name, slot, gap)
+
     async def all(self):
         return await asyncio.to_thread(self._all)
 
+    async def pace(self, name):
+        return await asyncio.to_thread(self._pace, name)
+
+    async def paces(self):
+        return await asyncio.to_thread(self._paces)
+
+    async def close(self):
+        await asyncio.to_thread(self._close)
+
+    def _close(self):
+        with self._lock:
+            if self._db is not None:
+                self._db.close()
+                self._db = None
+
     def _status(self, name):
         """(is_open, reason, seconds_left)."""
-        b = self._bucket(name)
-        left = b.open_until - time.time()
-        return (True, b.reason, int(left)) if left > 0 else (False, "", 0)
+        row = self._use(lambda db: db.execute("select open_until, reason from buckets where name = ?",
+                                              (name,)).fetchone(), f"reading {name}", None)
+        left = row[0] - time.time() if row else 0
+        return (True, row[1], int(left)) if left > 0 else (False, "", 0)
 
     def _open(self, name, seconds, reason):
-        def change(state, b):
-            # a shorter rest never cuts a longer one short: a 120 s network
-            # error ended an hour's block, and Retry-After: 0 cleared it (review 2026-11-25)
-            until = time.time() + seconds
-            if until > b.open_until:
-                b.open_until, b.reason = until, reason
-        self._update(name, change, "a breaker")
+        def change(db):
+            with _transaction(db):
+                # a shorter rest never cuts a longer one short: a 120 s network
+                # error ended an hour's block, and Retry-After: 0 cleared it (review 2026-11-25)
+                db.execute("insert into buckets(name, open_until, reason) values(?, ?, ?) on conflict(name) do update "
+                           "set open_until = excluded.open_until, reason = excluded.reason "
+                           "where excluded.open_until > buckets.open_until", (name, time.time() + seconds, reason))
+                if reason.startswith((RATE_LIMITED, BLOCKED)):
+                    self._strike(db, turns(name), reason)
+        self._use(change, f"the breaker of {name}", None)
         log.warning("breaker: %s off for %ds (%s)", name, seconds, reason)
+
+    @staticmethod
+    def _strike(db, bucket, reason):
+        """double the gap of `bucket`'s turns: its engine met a rate limit or
+        a block. a bucket that takes no paced turns (a host fetch reads, a
+        frontend instance) has no floor and is left as it is."""
+        row = db.execute("select floor, ceiling, doublings, strikes from buckets where name = ? and floor > 0",
+                         (bucket,)).fetchone()
+        if row is None:
+            return
+        floor, ceiling, doublings, strikes = row
+        db.execute("update buckets set doublings = ?, streak = 0, strikes = ?, strike = ? where name = ?",
+                   (min(doublings + 1, _top(floor, ceiling)), strikes + 1, reason[:300], bucket))
+        log.info("pace: %s now %.0fs apart after %d strikes (%s)", bucket,
+                 _paced(floor, ceiling, min(doublings + 1, _top(floor, ceiling))), strikes + 1, reason[:120])
 
     def _reserve(self, name, gap, limit=None):
         """claim the next request slot of `name`, at least `gap` seconds after
         the last one claimed by any process, and return how long to wait for
-        it. claiming and waiting in one locked step is what keeps processes
+        it. claiming and waiting in one transaction is what keeps processes
         apart: reading the last time and writing the new one separately let
         several of them compute the same moment and fire together. None, and
-        nothing claimed, when the slot lies more than `limit` seconds ahead."""
-        slot = [time.time()]
+        nothing claimed, when the slot lies more than `limit` seconds ahead
+        (the turn's gap then reads from pace()).
 
-        def change(state, b):
+        `gap` may be a Pacing (engines._spaced's turns): the gap is then its
+        floor doubled once for each strike the bucket's breaker recorded, and
+        each turn claimed counts toward the run of `ease_after` that halves
+        it again."""
+        pacing = gap if isinstance(gap, Pacing) else None
+
+        def change(db):
             now = time.time()
-            slot[0] = max(now, b.last_request + gap)
-            if limit is not None and slot[0] - now > limit:
-                slot[0] = None
-                return
-            b.last_request = slot[0]
-            state.engines = {
-                k: e for k, e in state.engines.items()
-                if k == name or e.open_until > now or now - e.last_request < BUCKET_IDLE_S
-            }
-        self._update(name, change, "a request slot")
-        return None if slot[0] is None else max(0.0, slot[0] - time.time())
+            with _transaction(db):
+                row = db.execute("select last_request, doublings, streak, strikes from buckets where name = ?",
+                                 (name,)).fetchone()
+                last, doublings, streak, strikes = row or (0.0, 0, 0, 0)
+                step = gap if pacing is None else _paced(pacing.floor, pacing.ceiling, doublings)
+                slot = max(now, last + step)
+                if limit is not None and slot - now > limit:
+                    return None
+                if pacing is None:
+                    db.execute("insert into buckets(name, last_request) values(?, ?) on conflict(name) do update "
+                               "set last_request = excluded.last_request", (name, slot))
+                else:
+                    doublings = min(doublings, _top(pacing.floor, pacing.ceiling))
+                    streak = streak + 1 if doublings else 0
+                    if doublings and streak >= pacing.ease_after:
+                        doublings, streak = doublings - 1, 0
+                    if not doublings:
+                        strikes = 0
+                    db.execute("insert into buckets(name, last_request, floor, ceiling, doublings, streak, strikes) "
+                               "values(?, ?, ?, ?, ?, ?, ?) on conflict(name) do update set "
+                               "last_request = excluded.last_request, floor = excluded.floor, "
+                               "ceiling = excluded.ceiling, doublings = excluded.doublings, streak = excluded.streak, "
+                               "strikes = excluded.strikes, strike = case when excluded.strikes = 0 then '' "
+                               "else buckets.strike end",
+                               (name, slot, pacing.floor, pacing.ceiling, doublings, streak, strikes))
+                db.execute("delete from buckets where name != ? and open_until <= ? and last_request < ?",
+                           (name, now, now - BUCKET_IDLE_S))
+            return slot
+
+        slot = self._use(change, f"a request slot of {name}", time.time())
+        return None if slot is None else max(0.0, slot - time.time())
+
+    def _release(self, name, slot, gap):
+        """give back the slot of `name` claimed for time.time() `slot` (as
+        reserve's wait put it, within SLOT_MATCH_S) when no later slot was
+        claimed after it: the next claim may then take it. a run that waited
+        for its turn past its search's end kept it, and every later search of
+        the engine queued behind a request that never went out (2026-11-30).
+        `gap` as reserve took it; the bucket goes back to one step before the
+        slot, which is never later than the request before it."""
+        pacing = gap if isinstance(gap, Pacing) else None
+
+        def change(db):
+            with _transaction(db):
+                row = db.execute("select last_request, doublings from buckets where name = ?", (name,)).fetchone()
+                if row is None or abs(row[0] - slot) > SLOT_MATCH_S:
+                    return
+                step = gap if pacing is None else _paced(pacing.floor, pacing.ceiling, row[1])
+                db.execute("update buckets set last_request = ? where name = ?", (row[0] - step, name))
+
+        self._use(change, f"giving back a request slot of {name}", None)
 
     def _all(self):
-        """{bucket: BreakerStatus} for every bucket in the file."""
-        try:
-            engines = dict(self._read().engines)
-        except (StateUnavailable, OSError) as e:
-            log.warning("state: cannot read %s (%s)", self.path.name, e)
-            return {}
+        """{bucket: BreakerStatus} for every bucket in the store."""
+        rows = self._use(lambda db: db.execute("select name, open_until, reason, last_request from buckets").fetchall(),
+                         "the breakers", [])
         now = time.time()
         return {
             name: BreakerStatus(
-                open=b.open_until > now,
-                reason=b.reason if b.open_until > now else "",
-                seconds_left=int(b.open_until - now) if b.open_until > now else 0,
-                last_request_ago_s=int(now - b.last_request) if b.last_request else None,
+                open=until > now,
+                reason=reason if until > now else "",
+                seconds_left=int(until - now) if until > now else 0,
+                last_request_ago_s=int(now - last) if last else None,
             )
-            for name, b in engines.items()
+            for name, until, reason, last in rows
         }
+
+    def _pace(self, name):
+        """the Pace of the turns bucket `name`; None when it takes no paced turns."""
+        row = self._use(lambda db: db.execute("select floor, ceiling, doublings, strikes, streak, strike from buckets "
+                                              "where name = ? and floor > 0", (name,)).fetchone(),
+                        f"the pace of {name}", None)
+        if row is None:
+            return None
+        floor, ceiling, doublings, strikes, streak, strike = row
+        return Pace(_paced(floor, ceiling, doublings), floor, strikes, streak, strike)
+
+    def _paces(self):
+        """{breaker: Pace} of the breakers whose turns go wider than their
+        floor after strikes."""
+        rows = self._use(lambda db: db.execute("select name, floor, ceiling, doublings, strikes, streak, strike "
+                                               "from buckets where floor > 0 and doublings > 0").fetchall(),
+                         "the paces", [])
+        return {name.removesuffix(TURNS): Pace(_paced(floor, ceiling, doublings), floor, strikes, streak, strike)
+                for name, floor, ceiling, doublings, strikes, streak, strike in rows}
 
 
 class Cache:

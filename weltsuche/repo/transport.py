@@ -8,12 +8,12 @@ import logging
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urlsplit
 
-from curl_cffi.requests.exceptions import RequestException
+from curl_cffi.requests.exceptions import RequestException, TooManyRedirects
 
 from .. import net
-from .limits import API_GAP_S, DOWNLOAD_DEADLINE_S, ERROR_BODY_BYTES, GIT_GAP_S, SESSION, _left
+from .limits import API_GAP_S, ERROR_BODY_BYTES, GIT_GAP_S, SESSION, _left, setting
 from .models import GitError, PackError, _Failed, _Slow, _TooBig
 
 log = logging.getLogger("weltsuche.repo")
@@ -70,68 +70,55 @@ class _FileSink:
 async def _send(rt, method, url, *, headers=None, data=None, cap=8_000_000, sink=None, bucket=None,
                 gap=None, spaced=True, deadline_s=None):
     """one request through the repo session, guarded as net.Http.navigate
-    guards a page load: every hop goes through net.Http._hop (vetted before
-    it goes out, curl pinned to the addresses that passed, the address it
-    connected to checked again before any body is read), redirects followed
-    here (an authorization header never follows to another scheme, host or
-    port).
+    guards a page load: net.Http._follow follows the redirects (an
+    authorization header never follows to another scheme, host or port),
+    every hop through net.Http._hop (vetted before it goes out, curl pinned
+    to the addresses that passed, the address it connected to checked again
+    before any body is read).
     the body streams: into memory up to `cap`, or for a 2xx answer into
     `sink`, so an archive or pack of up to MAX_DOWNLOAD_BYTES never sits in
     memory whole (Http.request would hold it all, navigate cuts it at
     TIMEOUT_S); an error page is kept only to ERROR_BODY_BYTES. _TooBig past
-    the cap, _Slow past `deadline_s` (DOWNLOAD_DEADLINE_S, never more than
+    the cap, _Slow past `deadline_s` (REPO_DOWNLOAD_DEADLINE_S, never more than
     what is left of the call), UnsafeUrl for a hop off the public web or a
     host name no request can carry, curl_cffi's DNSError for a host that
     does not resolve (nothing is sent to it), _TooManyRedirects past
-    net.MAX_REDIRECTS. `gap` spaces `bucket` (one per host by default,
-    GIT_GAP_S apart)."""
+    net.MAX_REDIRECTS. `gap` spaces `bucket` (the first hop's host by
+    default, GIT_GAP_S apart)."""
     gap = GIT_GAP_S if gap is None else gap
-    deadline_s = min(DOWNLOAD_DEADLINE_S if deadline_s is None else deadline_s, _left(1))
-    s = rt.http.session(SESSION)
-    sent = {**rt.http.headers("en", document=False), **(headers or {})}
-    origin = None
-    for _ in range(net.MAX_REDIRECTS + 1):
-        url = net.ascii_host(url)
-        # a login goes only where it was meant to: the same scheme, host and
-        # port (a redirect to http:// on the same host would carry it in clear)
-        here = net._origin_key(url)
-        host = urlsplit(url).hostname or ""
-        origin = origin or here
-        if here != origin:
-            sent = {k: v for k, v in sent.items() if k.lower() not in ("authorization", "cookie")}
-        if spaced:
-            await _slot(rt, bucket or f"repo:{host}", gap)
-            spaced = False  # the hops of one request go out at once, as a browser follows them
-        started = time.monotonic()
+    deadline_s = min(setting("REPO_DOWNLOAD_DEADLINE_S") if deadline_s is None else deadline_s, _left(1))
+    if spaced:
+        # the hops of one request go out at once, as a browser follows them
+        await _slot(rt, bucket or f"repo:{urlsplit(net.ascii_host(url)).hostname or ''}", gap)
+    started = time.monotonic()
+    try:
         # stream=True: curl_cffi then sets a connect timeout and a low-speed
         # limit (1 byte/s for TIMEOUT_S) instead of a total one, so a long
         # download is bounded by `deadline_s` here, not cut at TIMEOUT_S
-        resp = await rt.http._hop(s, method, url, headers=sent, data=data, stream=True, timeout=rt.config.TIMEOUT_S)
+        resp = await rt.http._follow(rt.http.session(SESSION), method, url,
+                                     headers={**rt.http.headers("en", document=False), **(headers or {})},
+                                     data=data, stream=True, timeout=rt.config.TIMEOUT_S)
+    except TooManyRedirects as e:
+        raise _TooManyRedirects(str(e)) from None
+    url = str(resp.url)
+    try:
         try:
-            location = resp.headers.get("location")
-            if resp.status_code in net.REDIRECTS and location:
-                if resp.status_code == 303 or (resp.status_code in (301, 302) and method == "POST"):
-                    method, data = "GET", None
-                url = urljoin(url, location)
-                continue
-            try:
-                body = await _body(resp, cap, sink, deadline_s)
-            except (_TooBig, TimeoutError) as e:
-                log.info("repo: %s %s -> %d stopped after %.1fs: %s", method, url[:120], resp.status_code,
-                         time.monotonic() - started, _why(e))
-                raise
-            log.info("repo: %s %s -> %d in %.1fs (%d bytes)", method, url[:120], resp.status_code,
-                     time.monotonic() - started, sink.size if sink is not None else len(body))
-            return _Resp(resp.status_code, dict(resp.headers), body, url)
-        finally:
-            if resp.quit_now is not None:
-                resp.quit_now.set()
-            try:
-                async with asyncio.timeout(5):
-                    await resp.aclose()
-            except TimeoutError:
-                log.warning("repo: %s did not close within 5s; curl drops it at its low-speed limit", url[:120])
-    raise _TooManyRedirects(f"more than {net.MAX_REDIRECTS} redirects, last to {url[:300]}")
+            body = await _body(resp, cap, sink, deadline_s)
+        except (_TooBig, TimeoutError) as e:
+            log.info("repo: %s %s -> %d stopped after %.1fs: %s", method, url[:120], resp.status_code,
+                     time.monotonic() - started, _why(e))
+            raise
+        log.info("repo: %s %s -> %d in %.1fs (%d bytes)", method, url[:120], resp.status_code,
+                 time.monotonic() - started, sink.size if sink is not None else len(body))
+        return _Resp(resp.status_code, dict(resp.headers), body, url)
+    finally:
+        if resp.quit_now is not None:
+            resp.quit_now.set()
+        try:
+            async with asyncio.timeout(5):
+                await resp.aclose()
+        except TimeoutError:
+            log.warning("repo: %s did not close within 5s; curl drops it at its low-speed limit", url[:120])
 
 
 class _TooManyRedirects(GitError):

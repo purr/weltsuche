@@ -15,7 +15,8 @@ stays the original to cite; `via` names what was read.
 | url | what fetch returns |
 |---|---|
 | reddit thread | the post and its comments: the post page and up to 2 more pages through reddit's own loader, in the thread's own sort, which the note names (`?sort=top`, `new` or `old` in the url reads another order; `focus` finds a comment far down a big thread); archives (arctic shift, pullpush) for removed posts |
-| subreddit, user page, reddit search | the posts it lists: the page's own and up to 2 more pages |
+| subreddit, user page | the posts it lists: the page's own and up to 2 more pages |
+| reddit search (`reddit.com/search/?q=`) | the posts it finds with their reddit addresses, through redlib's search page: reddit's own search answered this client 403 (2026-11-28) |
 | x post or profile | the post with its thread and top replies, or a profile with its latest posts (fxtwitter, syndication, nitter) |
 | youtube video | title, channel, views, description, the full transcript; `lang` picks the transcript language. channels and playlists too |
 | instagram profile or post | bio, counts, the latest 12 posts; a post's caption, likes and the first comments. older posts and stories need a login |
@@ -32,8 +33,11 @@ profiles are a login wall; company and job pages read.
 
 ## finding
 
-- `engines: ["forums"]` asks reddit and hacker news; `["reddit"]` alone, or
-  `sites: ["reddit.com"]` on the web engines.
+- `engines: ["forums"]` asks reddit and hacker news. `["reddit"]` alone is
+  reddit's own search of posts (recent posts first, `time` day to year);
+  `sites: ["reddit.com"]` on the web engines finds a thread famous on the
+  web; `fetch` of a reddit search url
+  (`https://www.reddit.com/search/?q=...`) lists up to 40 posts.
 - `engines: ["video"]` is youtube, plus bilibili for `zh`; `time` filters
   by upload date.
 - x has no working search here: `sites: ["x.com"]` on the web engines.
@@ -44,9 +48,12 @@ profiles are a login wall; company and job pages read.
 
 ## a forum the engines miss
 
-`site_search` runs the forum's own search (discourse, phpbb, xenforo,
-vbulletin, invision, smf, discuz, flarum, nodebb, lemmy, mastodon). the
-first search of a site takes 10 to 70 s; `how` says which search answered.
+first `search` with `sites: ["the forum's domain"]`; it answers in
+seconds. when that comes back thin, `site_search` runs the forum's own
+search (discourse, phpbb, xenforo, vbulletin, invision, smf, discuz,
+flarum, nodebb, lemmy, mastodon). the first search of a site takes 10 to
+70 s and a third of them failed (2026-11-30); `how` says which search
+answered.
 
 ## examples
 
@@ -55,7 +62,7 @@ threads about a problem, then the best ones read:
 ```json
 {"tool": "research", "queries": [
   {"query": "sony wh-1000xm5 hinge crack", "engines": ["forums"]},
-  {"query": "WH-1000XM5 ヒンジ 割れ", "lang": "ja", "sites": ["5ch.net", "kakaku.com"]}], "read": 5, "focus": "hinge crack ヒンジ"}
+  {"query": "WH-1000XM5 ヒンジ 割れ", "lang": "ja", "sites": ["5ch.net", "kakaku.com"]}], "read": 4, "focus": "hinge crack ヒンジ"}
 ```
 
 several posts at once:

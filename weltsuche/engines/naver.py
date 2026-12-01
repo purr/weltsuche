@@ -2,11 +2,11 @@
 
 naver's class names are generated per build, so the parser reads the
 click-tracking attribute `data-heatmap-target` instead, which names what an
-anchor is (".link" on the web tab, ".nblg" on the blog tab), and groups a
-result's anchors by their url: the site's name and breadcrumb, a date, the
-title, then the snippet. which of them an anchor is shows in the text style
-of naver's design system (`sds-comps-text-type-*`), a fixed name like the
-heatmap attribute.
+anchor is (".link" on the web tab, ".nblg" and tistory's ".cblg" on the blog
+tab), and groups a result's anchors by their url: the site's name and
+breadcrumb, a date, the title, then the snippet. which of them an anchor is
+shows in the text style of naver's design system (`sds-comps-text-type-*`),
+a fixed name like the heatmap attribute.
 
 since october 2026 `where=web` gets the integrated page: its blocks say
 `tab.nx.all` where the web tab of 2026-10-03 said `tab.web.all`, and it
@@ -62,10 +62,15 @@ def _section(a):
     return (node.attributes.get("data-meta-ssuid") or "") if node is not None else ""
 
 
-def parse(html, target=".link"):
+def parse(html, targets=(".link",)):
+    """the results of a page whose result anchors carry one of the marks in
+    `targets` (".link" on the web tab), in page order."""
     groups = {}
-    anchor = f'a[data-heatmap-target="{target}"]'
-    for a in HTMLParser(html).css(anchor):
+    # every marked anchor in one pass, its mark checked here: lexbor's css("a, b") returns all the matches of a
+    # before any of b (measured 2026-11-28), which put the blog tab's tistory posts (.cblg) behind naver's own
+    for a in HTMLParser(html).css("a[data-heatmap-target]"):
+        if a.attributes.get("data-heatmap-target") not in targets:
+            continue
         href = a.attributes.get("href") or ""
         if not href.startswith("http") or _section(a) not in _LISTS:
             continue
@@ -79,7 +84,8 @@ def parse(html, target=".link"):
         if _NO_RESULTS in html:
             return []
         if len(html) > 20000:
-            raise ParseError(f'no {anchor} in a {"/".join(_LISTS)} section on a full page')
+            marks = "/".join(targets)
+            raise ParseError(f'no a[data-heatmap-target] of {marks} in a {"/".join(_LISTS)} section on a full page')
     return hits
 
 

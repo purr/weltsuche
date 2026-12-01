@@ -9,11 +9,11 @@ import threading
 import tomllib
 from collections import Counter, OrderedDict
 
-from .. import pdftext
+from .. import fetch, pdftext
 from ..text import decode_html
 from .facts import _s
 from .globs import _clean_path, matcher
-from .limits import MANIFEST_MAX_BYTES, PDF_DEADLINE_S, README_CHARS, README_SCAN_CHARS, REPLY_BUDGET_CHARS, _left
+from .limits import MANIFEST_MAX_BYTES, README_CHARS, README_SCAN_CHARS, REPLY_BUDGET_CHARS, deadline
 from .models import Commit, Manifest, Overview, RepoEntry, RepoFile
 from .source import raw_file
 from .store import _ext, _is_binary
@@ -484,8 +484,8 @@ def _pdf_text_cached(oid, data, deadline_s=None):
 
 def _pdf_text(data, deadline_s=None):
     """(text, note, whether every page was read): pdftext.pdf_text, as long
-    as `deadline_s` lasts (PDF_DEADLINE_S, or what is left of the call)."""
-    deadline_s = min(PDF_DEADLINE_S, _left(3)) if deadline_s is None else deadline_s
+    as `deadline_s` lasts (REPO_PDF_DEADLINE_S, or what is left of the call)."""
+    deadline_s = deadline("REPO_PDF_DEADLINE_S", 3) if deadline_s is None else deadline_s
     text, _title, notes, whole = pdftext.pdf_text(data, deadline_s)
     return text, "; ".join(notes), whole
 
@@ -617,9 +617,11 @@ def read_file(store, reader, src, sha, path, line, offset, max_chars):
             text, note = _pdf_text_cached(e.oid, data)
         except Exception as err:  # noqa: BLE001 - pypdf raises many kinds of errors for a broken file
             return None, notes, f"{path}: the pdf is unreadable ({type(err).__name__}: {err})" + (f"; the raw file: {raw}" if raw else "")
-        if not text:
-            return None, notes, f"{path}: the pdf has no text layer (a scan?)" + (f"; the raw file: {raw}" if raw else "")
         notes += [n for n in (note,) if n]
+        if not text:
+            # in fetch's words, the pdf's notes saying why: pdftext reads a scan by ocr, and "no text layer (a
+            # scan?)" said a scan stays unread (2026-11-28)
+            return None, notes, f"{path}: {fetch.PDF_NO_TEXT}" + (f"; the raw file: {raw}" if raw else "")
         file_kind = "pdf"
     elif kind == "b" or _is_binary(data):
         what = next((label for magic, label in _MAGIC if data.startswith(magic)), "binary data")

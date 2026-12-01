@@ -3,14 +3,18 @@ the paywall and title checks, the route order and fetch's open copy. no
 network: the registries are canned answers, pages are stand-ins."""
 
 import asyncio
+import inspect
 import json
+import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from tests.helpers import MemCache, NullCache, config, run
+from tests.helpers import MemCache, NullCache, QueueHttp, QuietBreakers, config, resp, run
 from weltsuche import net, papers
+from weltsuche.engines import openalex
 from weltsuche.models import Page
 
 PAGES = Path(__file__).parent / "pages" / "papers"
@@ -131,14 +135,14 @@ def _shell(refs):
 
 
 SHELL = _shell(80)
-SHELL_TEXT = papers._article(SHELL, SHELL_URL)[0]
+SHELL_TEXT = run(papers._extracted_article(SHELL, SHELL_URL)).text
 
 
 def test_a_page_whose_script_loads_the_article_is_a_shell_not_the_paper():
-    text, _ = papers._article(SHELL, SHELL_URL)
+    text = run(papers._extracted_article(SHELL, SHELL_URL)).text
     assert papers.paywalled(text) == "a shell: the page says 'Full text loading...' where its script puts the article"
     # a review's reference list puts its shell past the 30,000 characters the paywall offers are looked for in
-    text, _ = papers._article(_shell(300), SHELL_URL)
+    text = run(papers._extracted_article(_shell(300), SHELL_URL)).text
     assert len(text) > 30000
     assert papers.paywalled(text) == "a shell: the page says 'Full text loading...' where its script puts the article"
     # an article that mentions the words, and the loading lines a rendered page keeps in its other tabs
@@ -182,17 +186,21 @@ def _resp(status, body):
 class Http:
     """answers by url prefix: a response, or an exception it raises."""
 
-    def __init__(self, answers):
-        self.answers, self.sent, self.params = answers, [], []
+    def __init__(self, answers, breakers=None):
+        self.answers, self.sent, self.params, self.queues = answers, [], [], []
+        self.breakers = breakers or QuietBreakers()
 
     async def request(self, name, method, url, **kw):
         self.sent.append(url)
         self.params.append((url, kw.get("params")))
+        # the queue a request is spaced in (net.Http: its bucket, by default the session's name) and its gap
+        self.queues.append((url, kw.get("bucket") or name, kw.get("gap")))
         for prefix, answer in self.answers.items():
             if url.startswith(prefix):
                 if isinstance(answer, Exception):
                     raise answer
-                return answer
+                # a registry that is slow to answer, as an async function
+                return await answer() if inspect.iscoroutinefunction(answer) else answer
         return _resp(404, {"error": "not found"})
 
 
@@ -202,8 +210,8 @@ JATS = (PAGES / "jats.xml").read_text(encoding="utf-8")
 DOI = "10.1016/j.idm.2020.02.001"
 
 
-def _rt(answers):
-    return SimpleNamespace(http=Http(answers), config=SimpleNamespace(CACHE_TTL_S=60, FETCH_MAX_CHARS=1000))
+def _rt(answers, breakers=None):
+    return SimpleNamespace(http=Http(answers, breakers), config=config(CACHE_TTL_S=60, FETCH_MAX_CHARS=1000))
 
 
 def _registries(**over):
@@ -226,7 +234,7 @@ def _registries(**over):
 
 
 def _refusing_reader(seen):
-    async def read(url, rescue):
+    async def read(url, rescue, raw=False):
         seen.append((url, rescue))
         return Page(url=url, error="http 403 (cf-mitigated: challenge)")
     return read
@@ -234,6 +242,7 @@ def _refusing_reader(seen):
 
 def test_resolve_falls_through_the_routes_to_pmc_jats(monkeypatch):
     monkeypatch.setattr(papers, "FULL_TEXT_MIN_CHARS", 100)
+    monkeypatch.setattr(papers, "JATS_BODY_MIN_CHARS", 50)
     rt, seen = _rt(_registries()), []
     found = run(papers.resolve(rt, papers.Ident("doi", DOI), _refusing_reader(seen)))
     assert found.route == "pmc jats xml (ncbi efetch)"
@@ -265,17 +274,25 @@ def test_resolve_names_every_route_when_nothing_is_open(monkeypatch):
     monkeypatch.setattr(papers.search, "search", search)
     found = run(papers.resolve(rt, papers.Ident("doi", DOI), _refusing_reader([])))
     assert found.text == ""
-    assert found.tried == ["openalex: no open location (closed)", "semantic scholar: no openAccessPdf",
-                           "pmc: not a pmc article (no pmcid)", "core: http 429",
-                           'author copies: the search for "An updated estimation of the risk of transmission" as pdf '
-                           'found none']
+    # the shadow library routes (sci-hub mirrors, libgen, anna's archive) are
+    # tried after core, each naming its failure before the author-copy search
+    scihub_errors = [f"sci-hub ({m.split('//')[-1]}): http 403 (cf-mitigated: challenge)"
+                     for m in papers._SCIHUB_MIRRORS]
+    annas_errors = [f"anna's archive ({h.split('//')[-1]}): http 403 (cf-mitigated: challenge)" for h in papers._ANNAS_HOSTS]
+    assert found.tried == (["openalex: no open location (closed)", "semantic scholar: no openAccessPdf",
+                             "pmc: not a pmc article (no pmcid)", "core: http 429",
+                             *scihub_errors,
+                             "libgen scimag: http 403 (cf-mitigated: challenge)",
+                             *annas_errors,
+                             'author copies: the search for "An updated estimation of the risk of transmission" as pdf '
+                             'found none'])
 
 
 def test_resolve_reads_the_open_copy_behind_a_shell():
     async def read_raw(url):
         return Page(url=url, via=SHELL_URL, status=200, kind="raw", text=SHELL)
 
-    async def read(url, rescue):
+    async def read(url, rescue, raw=False):
         if url == "https://www.sciencedirect.com/x/pdf":
             return Page(url=url, kind="pdf",
                         text="An updated estimation of the risk of transmission\n" + "Methods. " * 1000)
@@ -287,15 +304,67 @@ def test_resolve_reads_the_open_copy_behind_a_shell():
                            f"script puts the article"]
 
 
+CHAPTER = "https://www.ncbi.nlm.nih.gov/books/NBK548700/"
+CHAPTER_ARCHIVED = "https://web.archive.org/web/20260509144051id_/https://www.ncbi.nlm.nih.gov/books/NBK548700/"
+# europe pmc's record of livertox's hydrocodone (pmid 31644010), trimmed (2026-11-29)
+LIVERTOX = {"https://www.ebi.ac.uk/europepmc/webservices/rest/search":
+            _resp(200, (PAGES / "europepmc_livertox.json").read_text(encoding="utf-8")),
+            "https://api.openalex.org/works/": _resp(200, {"open_access": {"oa_status": "closed"}})}
+
+
+def _shelf_reader(seen, page):
+    async def read(url, rescue, raw=False):
+        seen.append((url, rescue, raw))
+        return page if url == CHAPTER else Page(url=url, error="http 404")
+    return read
+
+
+def test_resolve_reads_a_bookshelf_chapter_that_europe_pmc_names():
+    # livertox's records had no full text: no doi, no pmcid, no open location (2026-11-28)
+    seen, html = [], (Path(__file__).parent / "pages" / "pubmed" / "bookshelf_NBK548700.html").read_text(encoding="utf-8")
+    chapter = Page(url=CHAPTER, via=CHAPTER_ARCHIVED, status=200, kind="raw", text=html,
+                   notes=["read from an archived copy on web.archive.org of 2026-05-09"])
+    rt = _rt(_registries(**LIVERTOX))
+    found = run(papers.resolve(rt, papers.Ident("pmid", "31644010"), _shelf_reader(seen, chapter)))
+    assert (found.route, found.source, found.kind) == ("ncbi bookshelf", CHAPTER_ARCHIVED, "article")
+    assert found.text.startswith("OVERVIEW\n\nIntroduction\n\nHydrocodone is a semisynthetic, moderately potent")
+    assert found.text.endswith("| Hydrocodone | 125-29-1 | C18-H21-N-O3 |  |") and "Similar articles" not in found.text
+    assert (found.meta["bookshelf"], found.meta["title"]) == ("NBK548700", "Hydrocodone")
+    assert found.notes == ["read from an archived copy on web.archive.org of 2026-05-09"] and found.tried == []
+    # its page read once, with the rescues (a recaptcha check stood before it), and no later route asked
+    assert seen == [(CHAPTER, True, True)]
+    assert not any("semanticscholar" in u for u in rt.http.sent)
+
+
+def test_a_bookshelf_chapter_whose_page_fails_is_named_in_tried_and_the_routes_go_on():
+    seen = []
+    wall = Page(url=CHAPTER, error="blocked: the page is a bot wall ('checking your browser'), not the content")
+    found = run(papers.resolve(_rt(_registries(**LIVERTOX)), papers.Ident("pmid", "31644010"), _shelf_reader(seen, wall)))
+    assert found.text == ""
+    assert found.tried[:3] == [f"ncbi bookshelf: {CHAPTER}: blocked: the page is a bot wall ('checking your browser'), "
+                               f"not the content", "openalex: no open location (closed)",
+                               "semantic scholar: no openAccessPdf"]
+    # a record that names no chapter, or one that is no id of the bookshelf's, asks no chapter
+    record = json.loads((PAGES / "europepmc_livertox.json").read_text(encoding="utf-8"))
+    for bookid in (None, "NBK548700/../x", 548700):
+        record["resultList"]["result"][0]["bookid"] = bookid
+        seen.clear()
+        rt = _rt(_registries(**{**LIVERTOX, "https://www.ebi.ac.uk/europepmc/webservices/rest/search": _resp(200, record)}))
+        found = run(papers.resolve(rt, papers.Ident("pmid", "31644010"), _shelf_reader(seen, wall)))
+        assert not any(url.startswith(papers.BOOKSHELF) for url, _, _ in seen) and found.meta["title"] == "Hydrocodone"
+
+
 def test_paper_reply_without_an_open_copy_says_so_with_the_doi(monkeypatch):
     async def resolve(rt, ident, read, read_raw=None, skip=(), found=None):
-        return papers.Found(meta={"doi": DOI, "title": "T"}, tried=["openalex: no open location (closed)"])
+        return papers.Found(meta={"doi": DOI, "title": "T"}, tried=["openalex: no open location (closed)"],
+                            shadows=True)
 
     monkeypatch.setattr(papers, "resolve", resolve)
     rt = SimpleNamespace(cache=NullCache(), config=SimpleNamespace(CACHE_TTL_S=60, FETCH_MAX_CHARS=1000))
     reply = run(papers.paper(rt, DOI))
-    assert reply.error == (f"no legally open full text found for doi {DOI}: every route is in tried; the metadata "
-                           f"and abstract above are what is open")
+    # the shadow libraries were asked too: "no legally open full text" said less than was searched (2026-11-28)
+    assert reply.error == (f"no full text found for doi {DOI}: no open copy, and no shadow library had one; every "
+                           f"route is in tried; the metadata and abstract above are what is open")
     assert reply.tried == ["openalex: no open location (closed)"] and reply.text == ""
     # a paper without its text is not cached
     assert rt.cache.puts == []
@@ -328,7 +397,7 @@ def test_wants_copy_only_for_failed_or_thin_publisher_pages():
 
 
 def test_a_shell_behind_a_doi_or_on_eurosurveillance_wants_the_open_copy():
-    shell = Page(url=SHELL_URL, text=papers._article(SHELL, SHELL_URL)[0])
+    shell = Page(url=SHELL_URL, text=SHELL_TEXT)
     assert papers.wants_copy("https://doi.org/10.2807/1560-7917.ES.2020.25.3.2000045", shell)
     # research reads the article page a search hit links
     assert papers.wants_copy("https://www.eurosurveillance.org/content/10.2807/1560-7917.ES.2020.25.3.2000045", shell)
@@ -348,7 +417,7 @@ def _read_page(monkeypatch, page, resolve, cache, **limits):
     async def load(rt, url, lang, raw, **kw):
         return page
 
-    monkeypatch.setattr(papers.fetch, "_load", load)
+    monkeypatch.setattr(papers.fetch, "_load_once", load)
     monkeypatch.setattr(papers, "resolve", resolve)
     rt = SimpleNamespace(config=config(**limits), cache=cache)
     return run(papers.fetch._read_page(rt, "key", page.url, "en", False, "auto", True))
@@ -367,7 +436,8 @@ def test_an_open_copy_search_the_deadline_cuts_is_not_cached(monkeypatch):
     cache = MemCache()
     page = _read_page(monkeypatch, THIN, resolve, cache, FETCH_DEADLINE_S=2)
     assert (page.text, page.partial, cache.data) == ("Abstract " * 100, True, {})
-    assert page.notes == ["the search for an open copy of doi 10.1000/x stopped at the fetch's deadline "
+    # the search asks the shadow libraries too: "a copy", as its other replies name what was searched
+    assert page.notes == ["the search for a copy of doi 10.1000/x stopped at the fetch's deadline "
                           "(FETCH_DEADLINE_S) while asking openalex's open locations; tried names the routes that "
                           "failed before"]
 
@@ -375,12 +445,13 @@ def test_an_open_copy_search_the_deadline_cuts_is_not_cached(monkeypatch):
 def test_an_open_copy_search_that_found_none_is_cached(monkeypatch):
     async def resolve(rt, ident, read, read_raw=None, skip=(), found=None):
         found.tried.append("openalex: no open location (closed)")
+        found.shadows = True
         return found
 
     cache = MemCache()
     page = _read_page(monkeypatch, THIN, resolve, cache)
     assert (page.partial, list(cache.data)) == (False, ["key"])
-    assert page.notes == ["no legally open copy of doi 10.1000/x found (see tried)"]
+    assert page.notes == ["no copy of doi 10.1000/x found: no open copy, and no shadow library had one (see tried)"]
 
 
 def test_a_pii_lookup_the_deadline_cuts_comes_back_partial(monkeypatch):
@@ -397,7 +468,8 @@ def test_a_pii_lookup_the_deadline_cuts_comes_back_partial(monkeypatch):
 
 
 def test_a_publisher_page_the_paper_tool_reads_is_not_cached_without_its_open_copy(monkeypatch):
-    url = "https://www.eurosurveillance.org/content/10.2807/1560-7917.ES.2020.25.3.2000045"
+    # a doi link: the article page itself is the pub2web reader's
+    url = "https://doi.org/10.2807/1560-7917.ES.2020.25.3.2000045"
 
     async def load(rt, url, lang, raw, **kw):
         return Page(url=url, status=200, text=SHELL_TEXT)
@@ -405,7 +477,7 @@ def test_a_publisher_page_the_paper_tool_reads_is_not_cached_without_its_open_co
     async def resolve(*a, **kw):
         raise AssertionError("an open copy was looked for inside the paper's own search")
 
-    monkeypatch.setattr(papers.fetch, "_load", load)
+    monkeypatch.setattr(papers.fetch, "_load_once", load)
     monkeypatch.setattr(papers, "resolve", resolve)
     rt = SimpleNamespace(config=config(), cache=MemCache())
     # a candidate read of the paper tool, under fetch's own cache key
@@ -433,7 +505,8 @@ def _no_copy_then_render(monkeypatch, answer):
     sent = []
 
     async def resolve(rt, ident, read, read_raw=None, skip=(), found=None):
-        return papers.Found(meta={"title": "A study of examples"}, tried=["openalex: no open location (closed)"])
+        return papers.Found(meta={"title": "A study of examples"}, tried=["openalex: no open location (closed)"],
+                            shadows=True)
 
     async def render(rt, url, lang, raw, document, **kw):
         sent.append(url)
@@ -451,12 +524,12 @@ def test_a_shell_with_no_open_copy_is_read_through_the_browser(monkeypatch):
     assert (out.url, out.via, out.text, out.partial, out.error) == (SHELL_URL, "browser", RENDERED, False, "")
     assert out.tried == [f"article page: {SHELL_URL}: {SHELL_SAID}", "openalex: no open location (closed)"]
     assert out.notes == ["rendered in a real browser (camoufox, www.journal.example)",
-                         f"the article page was {SHELL_SAID}; no legally open copy of doi 10.1000/shell.1 found (see "
-                         f"tried), so a real browser ran its script"]
+                         f"the article page was {SHELL_SAID}; no copy of doi 10.1000/shell.1 found: no open copy, and "
+                         f"no shadow library had one (see tried), so a real browser ran its script"]
 
 
 def test_a_shell_the_browser_could_not_read_comes_back_partial(monkeypatch):
-    said = ["no legally open copy of doi 10.1000/shell.1 found (see tried)"]
+    said = ["no copy of doi 10.1000/shell.1 found: no open copy, and no shadow library had one (see tried)"]
     route = "fetch with route='browser' runs the page's script, which puts the article in"
     before = [f"article page: {SHELL_URL}: {SHELL_SAID}", "openalex: no open location (closed)"]
     # the script had not put the article in yet
@@ -610,18 +683,25 @@ def test_answers_of_another_shape_are_named_in_tried_not_raised(monkeypatch):
     found = run(papers.resolve(rt, papers.Ident("doi", doi), _refusing_reader([])))
     shape = "the answer has another shape than its api documents (AttributeError: 'str' object has no attribute 'get')"
     medrxiv = f"https://www.medrxiv.org/content/{doi}v2"
+    scihub_errors = [f"sci-hub ({m.split('//')[-1]}): http 403 (cf-mitigated: challenge)"
+                     for m in papers._SCIHUB_MIRRORS]
+    annas_errors = [f"anna's archive ({h.split('//')[-1]}): http 403 (cf-mitigated: challenge)" for h in papers._ANNAS_HOSTS]
     assert found.text == ""
     assert found.tried == ["openalex: no open location (closed)", f"semantic scholar: {shape}",
                            "pmc: not a pmc article (no pmcid)", f"biorxiv api: {shape}",
                            f"medrxiv full text: {medrxiv}.full: http 403 (cf-mitigated: challenge)",
-                           f"medrxiv pdf: {medrxiv}.full.pdf: http 403 (cf-mitigated: challenge)", f"core: {shape}"]
+                           f"medrxiv pdf: {medrxiv}.full.pdf: http 403 (cf-mitigated: challenge)",
+                           f"core: {shape}", *scihub_errors,
+                           "libgen scimag: http 403 (cf-mitigated: challenge)",
+                           *annas_errors]
     # a licence that is no string would end the reply as a validation error
-    assert found.meta["license"] == ""
+    assert found.meta.get("license", "") == ""
 
 
 def test_a_europe_pmc_record_of_another_shape_is_a_note(monkeypatch):
     # resolve read the doi of a record that was a string, and the paper tool raised
     monkeypatch.setattr(papers, "FULL_TEXT_MIN_CHARS", 100)
+    monkeypatch.setattr(papers, "JATS_BODY_MIN_CHARS", 50)
     rt = _rt(_registries(**{"https://www.ebi.ac.uk/europepmc/webservices/rest/search":
                             _resp(200, {"resultList": {"result": ["PMC7029158"]}})}))
     found = run(papers.resolve(rt, papers.Ident("pmcid", "PMC7029158"), _refusing_reader([])))
@@ -649,14 +729,44 @@ def test_json_ld_values_of_another_type_are_left_out(monkeypatch):
     rt.cache = MemCache()
     reply = run(papers.paper(rt, "https://journal.example/article/1"))
     assert (reply.title, reply.authors, reply.date, reply.abstract) == ("A study of examples", ["Carol Example"], "", "")
-    assert reply.error == ("no legally open full text found for url https://journal.example/article/1: every route "
-                           "is in tried; the metadata and abstract above are what is open")
+    # without a doi the shadow libraries are not asked, and the reply says so
+    assert reply.error == ("no full text found for url https://journal.example/article/1: no open copy, and with no "
+                           "doi known no shadow library was asked; every route is in tried; the metadata and abstract "
+                           "above are what is open")
+    assert "shadow libraries: not asked, no doi known" in reply.tried
 
 
 def test_openalex_authorships_without_a_name_are_left_out():
     work = {"authorships": [{"author": {"display_name": "A. Author"}}, {"author": None},
                             {"author": {"display_name": None}}]}
     assert papers.openalex_meta(work)["authors"] == ["A. Author"]
+
+
+def test_the_article_page_is_extracted_within_fetchs_bound(monkeypatch):
+    # the paper tool extracted it in a thread of the server, past every deadline on a page that runs away
+    # (review 2026-11-28); fetch's extraction stops waiting at EXTRACT_DEADLINE_S
+    monkeypatch.setattr(papers.fetch, "EXTRACT_DEADLINE_S", 0.2)
+
+    def runaway(html, url, main_text=True):
+        time.sleep(1.5)  # trafilatura on a pathological page
+        raise AssertionError("the extraction was waited for")
+
+    async def cached_read(rt, url, rescue=False, raw=False, **kw):
+        return Page(url=url, status=200, kind="raw", text=SHELL) if raw else Page(url=url, error="http 404")
+
+    monkeypatch.setattr(papers.fetch, "_extract", runaway)
+    monkeypatch.setattr(papers, "_cached_read", cached_read)
+    rt = _rt({})
+    rt.cache = MemCache()
+
+    async def timed():
+        started = time.monotonic()
+        return await papers.paper(rt, SHELL_URL), time.monotonic() - started
+
+    reply, took = run(timed())
+    assert took < 1.2
+    assert reply.tried[0] == (f"article page: {SHELL_URL}: extracting the text took over 0.2s; fetch with raw=true "
+                              f"for the source")
 
 
 def test_a_paper_that_runs_out_of_time_keeps_its_doi_and_says_where_it_stopped(monkeypatch):
@@ -679,6 +789,7 @@ def test_a_paper_that_runs_out_of_time_keeps_its_doi_and_says_where_it_stopped(m
 def test_the_article_page_gets_its_share_of_the_time_and_the_registries_are_asked(monkeypatch):
     monkeypatch.setattr(papers, "ARTICLE_READ_S", 1)
     monkeypatch.setattr(papers, "FULL_TEXT_MIN_CHARS", 100)
+    monkeypatch.setattr(papers, "JATS_BODY_MIN_CHARS", 50)
 
     async def read(rt, url, lang, raw):
         if raw:
@@ -692,7 +803,8 @@ def test_the_article_page_gets_its_share_of_the_time_and_the_registries_are_aske
     monkeypatch.setattr(papers.search, "search", search)
     rt = SimpleNamespace(http=Http(_registries()), config=config(), cache=MemCache())
     reply = run(papers.paper(rt, f"https://doi.org/{DOI}"))
-    # named by the limit that cut it: FETCH_DEADLINE_S is 120 here
+    # named by the limit that cut it, which fetch is handed as the why of its lowered FETCH_DEADLINE_S (120 here);
+    # a read the paper's joins keeps the name of its own (tests/test_fetch.py)
     assert reply.tried[0] == (f"article page: https://doi.org/{DOI}: timed out: no route answered within 1s "
                               f"(papers.ARTICLE_READ_S); worth one retry, or route='wayback' / 'jina' / 'browser', "
                               f"or another source")
@@ -700,17 +812,369 @@ def test_the_article_page_gets_its_share_of_the_time_and_the_registries_are_aske
     assert any(u.startswith("https://api.crossref.org/works/") for u in rt.http.sent)
 
 
-@pytest.mark.parametrize("error, said", [
-    ("timed out: no route answered within 40s (FETCH_DEADLINE_S); worth one retry",
-     "timed out: no route answered within 40s (papers.ARTICLE_READ_S); worth one retry"),
-    # a read of the page that fetch began under its own 140 s, which this one joined
-    ("timed out: no route answered within 140s (FETCH_DEADLINE_S); worth one retry",
-     "timed out: no route answered within 140s (FETCH_DEADLINE_S); worth one retry"),
+# -- a short paper's structure ----------------------------------------------------------------
+
+def _refs(n):
+    return "\n".join(f"{i}. Author A, Author B. A study of examples number {i}. J Example. 2019;{i}:100-10."
+                     for i in range(1, n + 1))
+
+
+LETTER = ("To the Editor:\n" + "We report an example that was seen in a clinic and followed for a whole year. " * 30
+          + "\nReferences\n" + _refs(4))
+
+
+def test_a_short_letter_or_paper_with_its_references_is_the_paper_not_an_abstract():
+    # a letter of two pages read as an abstract by its length alone
+    assert 2000 < len(LETTER) < papers.FULL_TEXT_MIN_CHARS
+    assert papers.paywalled(LETTER) == ""
+    short = ("Abstract\nWe studied examples.\nIntroduction\n" + "Examples are common. " * 40 + "\nMethods\nWe "
+             "counted them.\n2. Discussion\n" + "They were many. " * 40 + "\nREFERENCES\n" + _refs(3))
+    assert len(short) < papers.FULL_TEXT_MIN_CHARS and papers.paywalled(short) == ""
+
+
+@pytest.mark.parametrize("text", [
+    # an abstract page whose structured labels are headings, the paper's references under it
+    "Abstract\nBackground\n" + "Examples are common. " * 40 + "\nMethods\nWe counted.\nResults\n" + "Many. " * 60
+    + "\nConclusions\nThey are.\nReferences\n" + _refs(12),
+    # an abstract under its heading, with a reference list
+    "Abstract\n" + "We report examples. " * 120 + "\nReferences\n" + _refs(5),
+    # a letter's body with two references only
+    LETTER.replace(_refs(4), _refs(2)),
+    # a body without a references heading
+    LETTER.replace("\nReferences\n", "\n"),
 ])
-def test_the_article_page_names_the_limit_that_cut_it(monkeypatch, error, said):
-    async def cached_read(rt, url, rescue=False, raw=False, within=None):
-        return Page(url=url, error=error)
+def test_an_abstract_page_with_references_is_still_thin(text):
+    assert papers.paywalled(text) == f"thin: {len(text)} characters, an abstract page or a stub"
+
+
+def test_a_short_paper_behind_a_paywalls_offer_is_paywalled():
+    assert papers.paywalled(LETTER + "\nAccess through your institution") == \
+        "paywalled: the page offers 'access through your institution'"
+
+
+# -- openalex's queue and breaker, core's window ------------------------------------------------
+
+class Breakers(QuietBreakers):
+    """the breakers of `open_` open, for 500 s with their reasons; every one opened is recorded."""
+
+    def __init__(self, open_=None):
+        super().__init__()
+        self.open_ = dict(open_ or {})
+
+    async def status(self, name):
+        return (True, self.open_[name], 500) if name in self.open_ else (False, "", 0)
+
+
+def test_a_papers_lookup_waits_in_the_openalex_engines_queue_and_its_429_rests_the_engine():
+    rt = _rt({"https://api.openalex.org/works/": SimpleNamespace(status_code=429, text="", url="https://x.example/",
+                                                                 headers={"retry-after": "7"}, json=dict)})
+    with pytest.raises(papers.RouteFailed, match="^http 429$") as e:
+        run(papers._openalex(rt, "doi:10.1000/x"))
+    assert e.value.passing
+    # one a second, in the engine's own queue
+    assert rt.http.queues == [("https://api.openalex.org/works/doi:10.1000/x", "openalex", 1.0)]
+    assert rt.http.breakers.opened == [("openalex", 7, "http 429 from api.openalex.org, to a paper's lookup")]
+
+
+def test_a_resting_openalex_engine_rests_the_lookups_too_but_not_for_its_spent_day():
+    rt = _rt({}, Breakers({"openalex": "http 429 from https://api.openalex.org/works"}))
+    with pytest.raises(papers.RouteFailed) as e:
+        run(papers._openalex(rt, "doi:10.1000/x"))
+    assert str(e.value) == "resting 500s with the openalex engine: http 429 from https://api.openalex.org/works"
+    assert e.value.passing and rt.http.sent == []
+    # the engine's own words for a spent day: a lookup costs nothing of it, and goes out in a queue of its own
+    with pytest.raises(net.RateLimited) as spent:
+        run(openalex.search(QueueHttp(resp(429, headers={"x-ratelimit-remaining": "5"})), "x", "en", None, 5))
+    rt = _rt({"https://api.openalex.org/works/": _resp(200, {"doi": "https://doi.org/10.1000/x"})},
+             Breakers({"openalex": str(spent.value)}))
+    assert run(papers._openalex(rt, "doi:10.1000/x")) == {"doi": "https://doi.org/10.1000/x"}
+    assert rt.http.queues == [("https://api.openalex.org/works/doi:10.1000/x", "fetch:api.openalex.org", 1.0)]
+
+
+@pytest.mark.parametrize("body, own", [
+    # keyless searches while openalex's search is under heavy load get a 429 without a reason, and a work's lookup
+    # 4 s after one got a 200 (2026-11-28); a heavy search's own limit
+    ("", True),
+    (json.dumps({"reason": "broad_boolean_query", "perSecondLimit": 1}), True),
+    # the limit of every request of the address, and a limit not known here
+    (json.dumps({"reason": "requests_per_second", "perSecondLimit": 10}), False),
+    (json.dumps({"reason": "a_new_limit"}), False),
+], ids=["heavy load", "heavy search", "per second", "unknown"])
+def test_a_lookup_goes_on_in_a_queue_of_its_own_while_the_engine_rests_for_its_searches_alone(body, own):
+    # the engine's rest in its own words: what its search raises for the 429
+    with pytest.raises(net.RateLimited) as limited:
+        run(openalex.search(QueueHttp(resp(429, text=body, headers={"x-ratelimit-remaining": "900", "retry-after": "30"})),
+                            "x", "en", None, 5))
+    work = "https://api.openalex.org/works/doi:10.1000/x"
+    rt = _rt({"https://api.openalex.org/works/": _resp(200, {"doi": "https://doi.org/10.1000/x"})},
+             Breakers({"openalex": f"rate limited: {limited.value}"}))
+    if own:
+        assert run(papers._openalex(rt, "doi:10.1000/x")) == {"doi": "https://doi.org/10.1000/x"}
+        assert rt.http.queues == [(work, "fetch:api.openalex.org", 1.0)]
+    else:
+        with pytest.raises(papers.RouteFailed, match="^resting 500s with the openalex engine: rate limited: openalex: "):
+            run(papers._openalex(rt, "doi:10.1000/x"))
+        assert rt.http.sent == []
+
+
+def test_a_lookups_429_in_its_own_queue_rests_that_queue_and_not_the_engine():
+    heavy = "rate limited: openalex: a 429 without a reason, which openalex gives keyless searches while its search is " \
+            "under heavy load"
+    rt = _rt({"https://api.openalex.org/works/": SimpleNamespace(status_code=429, text="", url="https://x.example/",
+                                                                 headers={"retry-after": "7"}, json=dict)},
+             Breakers({"openalex": heavy}))
+    with pytest.raises(papers.RouteFailed, match="^http 429$"):
+        run(papers._openalex(rt, "doi:10.1000/x"))
+    assert rt.http.breakers.opened == [("fetch:api.openalex.org", 7, "http 429 from api.openalex.org, to a paper's lookup")]
+
+
+def _core_resp(status, **headers):
+    return SimpleNamespace(status_code=status, text='{"results": []}', url="https://api.core.ac.uk/", headers=headers,
+                           json=lambda: {"results": []})
+
+
+def test_core_rests_once_its_window_is_spent_and_is_not_asked_meanwhile():
+    # a 429 rests the window core names; a spent window on a 200 net's quota reader rests (tests/test_net.py)
+    until = (datetime.now(timezone.utc) + timedelta(seconds=30)).strftime("%Y-%m-%dT%H:%M:%S+0000")
+    rt = _rt({"https://api.core.ac.uk/": _core_resp(429, **{"x-ratelimit-remaining": "0",
+                                                            "x-ratelimit-retry-after": until})})
+    with pytest.raises(papers.RouteFailed, match="^http 429$"):
+        run(papers._core(rt, "10.1000/x"))
+    [(name, seconds, reason)] = rt.http.breakers.opened
+    assert (name, reason) == ("fetch:api.core.ac.uk", "http 429 from api.core.ac.uk")
+    assert 29 <= seconds <= 31
+    # a 200 with nothing left is no 429: papers opens no breaker of its own
+    rt = _rt({"https://api.core.ac.uk/": _core_resp(200, **{"x-ratelimit-remaining": "0"})})
+    assert run(papers._core(rt, "10.1000/x")) == {"results": []}
+    assert rt.http.breakers.opened == []
+    # requests left in the window: no rest
+    rt = _rt({"https://api.core.ac.uk/": _core_resp(200, **{"x-ratelimit-remaining": "3"})})
+    run(papers._core(rt, "10.1000/x"))
+    assert rt.http.breakers.opened == []
+    # a 429 that names no time: core's window of a minute
+    rt = _rt({"https://api.core.ac.uk/": _core_resp(429)})
+    with pytest.raises(papers.RouteFailed, match="^http 429$"):
+        run(papers._core(rt, "10.1000/x"))
+    assert rt.http.breakers.opened == [("fetch:api.core.ac.uk", 60, "http 429 from api.core.ac.uk")]
+    # resting: not asked
+    rt = _rt({}, Breakers({"fetch:api.core.ac.uk": "x-ratelimit-remaining 0 from api.core.ac.uk"}))
+    with pytest.raises(papers.RouteFailed, match="^resting 500s: x-ratelimit-remaining 0 from api.core.ac.uk$"):
+        run(papers._core(rt, "10.1000/x"))
+    assert rt.http.sent == []
+
+
+# -- the registries at once, and failures that may pass ---------------------------------------
+
+async def _copy_reader(url, rescue, raw=False):
+    if url == "https://www.sciencedirect.com/x/pdf":
+        return Page(url=url, kind="pdf", text="w " * 9000)
+    return Page(url=url, error="http 404")
+
+
+def test_the_open_copy_does_not_wait_for_a_slow_europe_pmc_once_openalex_named_it():
+    async def slow():
+        await asyncio.sleep(30)  # europe pmc's metadata search used its whole timeout (2026-11-28)
+        return _resp(200, {"resultList": {"result": []}})
+
+    rt = _rt(_registries(**{"https://www.ebi.ac.uk/europepmc/webservices/rest/search": slow}))
+    started = time.monotonic()
+    found = run(papers.resolve(rt, papers.Ident("doi", DOI), _copy_reader))
+    assert time.monotonic() - started < 5
+    assert (found.route, found.source) == ("openalex best_oa_location pdf_url", "https://www.sciencedirect.com/x/pdf")
+    # crossref's answer, there meanwhile, is merged all the same
+    assert found.meta["title"] == "An updated estimation of the risk of transmission"
+
+
+def test_the_paper_tool_waits_for_every_registrys_metadata():
+    async def slower():
+        await asyncio.sleep(0.3)
+        return _resp(200, {"resultList": {"result": [{"doi": DOI, "license": "cc by"}]}})
+
+    async def read_raw(url):
+        return Page(url=url, error="http 404")
+
+    rt = _rt(_registries(**{"https://www.ebi.ac.uk/europepmc/webservices/rest/search": slower}))
+    found = run(papers.resolve(rt, papers.Ident("doi", DOI), _copy_reader, read_raw=read_raw))
+    assert (found.route, found.meta["license"]) == ("openalex best_oa_location pdf_url", "cc by")
+
+
+def test_an_open_copy_search_a_rate_limit_left_empty_is_not_cached(monkeypatch):
+    async def resolve(rt, ident, read, read_raw=None, skip=(), found=None):
+        found.fail("semantic scholar: http 429", True)
+        return found
+
+    cache = MemCache()
+    page = _read_page(monkeypatch, THIN, resolve, cache)
+    assert (page.partial, cache.data, page.tried[-1]) == (True, {}, "semantic scholar: http 429")
+
+
+@pytest.mark.parametrize("status, passing", [(429, True), (503, True), (404, False), (403, False)])
+def test_an_api_answer_says_whether_its_failure_may_pass(status, passing):
+    with pytest.raises(papers.RouteFailed) as e:
+        papers._answer(_resp(status, ""))
+    assert (str(e.value), e.value.passing) == (f"http {status}", passing)
+
+
+def test_a_candidate_lost_to_the_network_may_pass_unless_it_is_a_shadow_librarys():
+    async def read(url, rescue, raw=False):
+        return Page(url=url, error="network error, worth a retry later: ConnectionError: reset")
+
+    found = papers.Found()
+    # a mirror that fails on the network on most days kept every search without a copy from the cache
+    run(papers._Reader(read, found).take("sci-hub (sci-hub.example)", "https://sci-hub.example/x.pdf", shadow_ok=True))
+    assert not found.passing
+    run(papers._Reader(read, found).take("openalex best_oa_location pdf_url", "https://repo.example/x.pdf"))
+    assert found.passing
+
+
+# -- the shadow libraries at once ----------------------------------------------------------------
+
+def test_the_shadow_lookups_run_at_once_and_the_first_pdf_wins(monkeypatch):
+    monkeypatch.setattr(papers, "_SCIHUB_MIRRORS", ["https://sci-hub.a.example", "https://sci-hub.b.example"])
+    doi = "10.1000/x"
+
+    async def read(url, rescue, raw=False):
+        if url.startswith("https://sci-hub.a.example"):
+            await asyncio.sleep(30)  # a mirror whose connection hangs
+        if url == f"https://sci-hub.b.example/{doi}":
+            return Page(url=url, kind="raw", text='<html><body><embed type="application/pdf" src="/downloads/x.pdf">'
+                                                  '</body></html>')
+        if url == "https://sci-hub.b.example/downloads/x.pdf":
+            return Page(url=url, kind="pdf", text="w " * 9000)
+        return Page(url=url, error="http 404")
+
+    found = papers.Found()
+    lookups = [(f"sci-hub ({m.split('//')[1]})", papers._scihub_pdf_url(read, doi, m)) for m in papers._SCIHUB_MIRRORS]
+    started = time.monotonic()
+    assert run(papers._shadow_copy(found, papers._Reader(read, found), lookups))
+    # well before the hanging mirror's SHADOW_LOOKUP_S (10 s)
+    assert time.monotonic() - started < 3
+    assert (found.route, found.source) == ("sci-hub (sci-hub.b.example)", "https://sci-hub.b.example/downloads/x.pdf")
+
+
+def test_a_shadow_mirror_that_does_not_answer_in_time_is_named_in_tried(monkeypatch):
+    monkeypatch.setattr(papers, "SHADOW_LOOKUP_S", 0.2)
+
+    async def read(url, rescue, raw=False):
+        await asyncio.sleep(30)
+
+    found = papers.Found()
+    lookups = [("sci-hub (sci-hub.a.example)", papers._scihub_pdf_url(read, "10.1000/x", "https://sci-hub.a.example"))]
+    started = time.monotonic()
+    assert not run(papers._shadow_copy(found, papers._Reader(read, found), lookups))
+    assert time.monotonic() - started < 3
+    assert found.tried == ["sci-hub (sci-hub.a.example): no answer within 0.2s (papers.SHADOW_LOOKUP_S)"]
+
+
+# -- a shell: through its site reader, or a real browser -------------------------------------
+
+async def _no_search(rt, query, **kw):
+    return SimpleNamespace(results=[])
+
+
+def test_the_paper_tool_renders_a_shell_with_no_open_copy_in_a_real_browser(monkeypatch):
+    async def cached_read(rt, url, rescue=False, raw=False, within=None, route=None, why=None):
+        if raw and url == "https://doi.org/10.1000/shell.1":
+            return Page(url=url, via=SHELL_URL, status=200, kind="raw", text=SHELL)
+        if route == "browser":
+            assert url == SHELL_URL and within > papers.RENDER_MIN_S
+            assert why == "what was left of papers.PAPER_DEADLINE_S"
+            return Page(url=url, via="browser", status=200, kind="article", text=RENDERED,
+                        notes=["rendered in a real browser (camoufox, www.journal.example)"])
+        return Page(url=url, error="http 404")
 
     monkeypatch.setattr(papers, "_cached_read", cached_read)
-    page = run(papers._article_read(SimpleNamespace(config=config(FETCH_DEADLINE_S=140)), "https://doi.org/10.1000/x"))
-    assert page.error == said
+    monkeypatch.setattr(papers.search, "search", _no_search)
+    rt = _rt(_registries(**{"https://api.openalex.org/works/": _resp(200, {"open_access": {"oa_status": "closed"}})}))
+    rt.cache = MemCache()
+    reply = run(papers.paper(rt, "10.1000/shell.1"))
+    assert (reply.fulltext_via, reply.fulltext_url, reply.error, reply.text) == ("browser", SHELL_URL, "",
+                                                                                RENDERED[:1000])
+    assert f"article page: {SHELL_URL}: {SHELL_SAID}" in reply.tried
+    assert "rendered in a real browser (camoufox, www.journal.example)" in reply.notes
+
+
+def test_the_paper_tool_reads_a_pub2web_shell_through_its_site_reader(monkeypatch):
+    doi = "10.2807/1560-7917.ES.2020.25.3.2000045"
+    url = f"https://www.eurosurveillance.org/content/{doi}"
+    article = "Introduction\n" + "The E gene assay detected the virus in every sample. " * 300
+
+    async def cached_read(rt, u, rescue=False, raw=False, within=None, route=None, why=None):
+        if raw and u == f"https://doi.org/{doi}":
+            return Page(url=u, via=url, status=200, kind="raw", text=SHELL)
+        if not raw and u == url:
+            return Page(url=u, via="https://www.eurosurveillance.org/deliver/fulltext/x.html", kind="article",
+                        text=article, notes=["read as the page's script reads it"])
+        return Page(url=u, error="http 404")
+
+    monkeypatch.setattr(papers, "_cached_read", cached_read)
+    rt = _rt(_registries())
+    rt.cache = MemCache()
+    reply = run(papers.paper(rt, doi))
+    assert (reply.fulltext_via, reply.fulltext_url, reply.text) == ("pub2web full text", url, article[:1000])
+    assert "read as the page's script reads it" in reply.notes
+
+
+@pytest.mark.parametrize("url", [
+    # article pages whose raw read showed pub2web's "Full text loading..." line (2026-11-28)
+    "https://www.microbiologyresearch.org/content/journal/ijsem/10.1099/ijsem.0.006096",
+    "https://www.benthamdirect.com/content/journals/cn/10.2174/1570159X2207240108224745",
+    "https://www.aup-online.com/content/journals/10.5117/TvG2024.2.004.HERM",
+    "https://intellectdiscover.com/content/journals/10.1386/dtr_00157_5",
+    "https://www.brepolsonline.net/doi/10.1484/J.VMS.5.142570",
+    "https://publicationsncte.org/content/journals/10.58680/elq202447130",
+])
+def test_a_pub2web_journals_shell_wants_its_open_copy(url):
+    assert papers.wants_copy(url, Page(url=url, text=SHELL_TEXT))
+
+
+def test_the_paper_tool_with_its_full_text_does_not_wait_long_for_a_slow_registry(monkeypatch):
+    monkeypatch.setattr(papers, "META_WAIT_S", 0.2)
+
+    async def slow():
+        await asyncio.sleep(30)  # europe pmc timed out behind nejm's full article page (2026-11-28)
+        return _resp(200, {"resultList": {"result": []}})
+
+    async def read_raw(url):
+        return Page(url=url, via="https://journal.example/full/1", status=200, kind="pdf", text="w " * 9000)
+
+    rt = _rt(_registries(**{"https://www.ebi.ac.uk/europepmc/webservices/rest/search": slow}))
+    started = time.monotonic()
+    found = run(papers.resolve(rt, papers.Ident("doi", DOI), _copy_reader, read_raw=read_raw))
+    assert time.monotonic() - started < 5
+    assert (found.route, found.meta["title"]) == ("article page", "An updated estimation of the risk of transmission")
+    assert found.notes == ["metadata: europe pmc: not waited for past 0.2s once the full text was in "
+                           "(papers.META_WAIT_S)"]
+
+
+def test_an_arxiv_abstract_page_gets_its_paper_by_its_arxiv_id(monkeypatch):
+    asked = []
+
+    async def resolve(rt, ident, read, read_raw=None, skip=(), found=None):
+        asked.append(ident)
+        return papers.Found(meta={"title": "Attention Is All You Need"}, text="w " * 9000, kind="article",
+                            source="https://arxiv.org/html/1706.03762", route="arxiv html")
+
+    monkeypatch.setattr(papers, "resolve", resolve)
+    url = "https://arxiv.org/abs/1706.03762"
+    # the abstract page came back alone (2026-11-28); it names arxiv's datacite doi, which no registry holds as a work
+    page = Page(url=url, status=200, text="Attention Is All You Need\nAbstract: The dominant sequence transduction "
+                                          "models.\nDOI: https://doi.org/10.48550/arXiv.1706.03762")
+    assert papers.wants_copy(url, page)
+    out = run(papers.open_copy(None, url, "en", page))
+    assert asked == [papers.Ident("arxiv", "1706.03762")]
+    assert (out.via, out.title, out.notes[0]) == (
+        "https://arxiv.org/html/1706.03762", "Attention Is All You Need",
+        f"the article page was thin: {len(page.text)} characters, an abstract page or a stub; this is the open copy of "
+        f"arxiv 1706.03762 found through arxiv html")
+    # a listing of arxiv is long, and no paper's page
+    assert not papers.wants_copy("https://arxiv.org/list/cs.CL/recent", Page(url=url, text="w " * 9000))
+
+
+def test_a_metadata_sources_bug_says_where_its_traceback_is():
+    async def broken():
+        raise KeyError("doi")
+    found = SimpleNamespace(notes=[], passing=False)
+    assert run(papers._meta_step(found, "crossref", broken())) is None
+    assert found.notes == ["metadata: crossref: internal KeyError: 'doi' (a weltsuche bug; the traceback is in "
+                           "weltsuche.log in the data folder)"]

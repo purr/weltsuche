@@ -10,7 +10,7 @@ www.airbnb.com hands a visitor whose language has a host of its own over to
 that host with a form that submits itself (tolls.AUTO_FORM): to de.airbnb.com
 from another exit IP (2026-11-24), and from an EU exit IP to the country
 domain, which is another site (2026-11-27). the same path and parameters
-answer there (load).
+answer there, where net.Http sends them in place of the form (load).
 
 prices are totals for the stay, also without checkin and checkout, where
 airbnb prices a stay of its own choosing ("$169 for 2 nights", seen
@@ -19,20 +19,15 @@ airbnb prices a stay of its own choosing ("$169 for 2 nights", seen
 (2026-10-03)."""
 
 import base64
-import binascii
 import json
-import logging
 import re
 from datetime import date
-from urllib.parse import quote, urlencode, urlsplit
+from urllib.parse import quote, urlencode
 
 from selectolax.parser import HTMLParser
 
-from .. import net, tolls
 from ..text import head_meta, visible_text
-from .common import ParseError, amount, settle
-
-log = logging.getLogger("weltsuche.engines.airbnb")
+from .common import ParseError, amount, answer_shape, hits_of, settle
 
 NAME = "airbnb"
 HOME = "https://www.airbnb.com/"
@@ -49,6 +44,10 @@ PARAMS = {"checkin": date, "checkout": date, "adults": int, "children": int, "pr
 
 # when airbnb refuses this client, rooms through web engines instead
 FALLBACK_KEEP = ("/rooms/",)
+
+
+# what the site: fallback's hits lack, for its note (engines._run)
+FALLBACK_LACKS = "live prices, stock and the shop's own filters"
 
 
 def fallback_domain(region):
@@ -78,58 +77,96 @@ def state(html):
     return data
 
 
+def _obj(value):
+    """`value` when it is a json object, else an empty one: a field of
+    another shape reads as missing."""
+    return value if isinstance(value, dict) else {}
+
+
+def _texts(values, key):
+    """the strings under `key` in the list of objects `values`; none from a
+    value of another shape."""
+    if not isinstance(values, list):
+        return []
+    return [v[key] for v in values if isinstance(v, dict) and isinstance(v.get(key), str) and v[key]]
+
+
 def _presentation(data):
-    for entry in (data or {}).get("niobeClientData") or []:
-        presentation = (((entry[1] if len(entry) > 1 else {}) or {}).get("data") or {}).get("presentation")
-        if presentation:
+    entries = data.get("niobeClientData")
+    for entry in entries if isinstance(entries, list) else ():
+        # [the query's name, its answer]; an entry of another shape holds nothing
+        answer = entry[1] if isinstance(entry, list) and len(entry) > 1 else None
+        presentation = _obj(_obj(answer).get("data")).get("presentation")
+        if isinstance(presentation, dict) and presentation:
             return presentation
     return {}
 
 
 def listing_id(result):
-    """the room id out of the base64 "DemandStayListing:<id>"."""
-    raw = ((result.get("demandStayListing") or {}).get("id")) or ""
-    try:
-        return base64.b64decode(raw).decode().rpartition(":")[2]
-    except (binascii.Error, UnicodeDecodeError):
+    """the room id out of the base64 "DemandStayListing:<id>"; "" for none,
+    and for one of another shape."""
+    raw = _obj(result.get("demandStayListing")).get("id")
+    if not isinstance(raw, str):
         return ""
+    try:
+        room = base64.b64decode(raw).decode().rpartition(":")[2]
+    except ValueError:  # binascii.Error, UnicodeDecodeError and a non-ascii id all are
+        return ""
+    # digits only: the id becomes the room's address
+    return room if room.isascii() and room.isdigit() else ""
+
+
+def _price_line(price):
+    """the price as airbnb reads it out ("665 € Gesamtpreis"), else its
+    amount and qualifier ("90 € Nacht"); "" for one of another shape."""
+    label = price.get("accessibilityLabel")
+    if isinstance(label, str) and label:
+        return label
+    return " ".join(p for p in (price.get("price") or price.get("discountedPrice"), price.get("qualifier"))
+                    if isinstance(p, str) and p)
 
 
 def parse(html, stay=""):
     """hits of a search page; `stay` is the dates and guests to put on each
     room link, so a fetch of it shows the same stay. a page without the data
     script is no results page: airbnb's hand-over to its regional host (an
-    838-byte form, tolls.AUTO_FORM) read as "no results" (2026-11-24)."""
+    838-byte form, tolls.AUTO_FORM) read as "no results" (2026-11-24). a
+    field of another shape than airbnb's is left out of its hit, a result of
+    another shape left out (common.hits_of): a string where an object
+    belongs raised, and the search failed as a weltsuche bug (found in
+    review, recorded 2026-11-28)."""
     data = state(html)
     if data is None:
         raise ParseError("the page carries no data-deferred-state script: no results page (a wall, a hand-over "
                          "to another airbnb host, or the markup changed)")
-    results = ((_presentation(data).get("staysSearch") or {}).get("results") or {}).get("searchResults")
+    results = _obj(_obj(_presentation(data).get("staysSearch")).get("results")).get("searchResults")
     if results is None:
         if len(html) > 20000:
             raise ParseError("no staysSearch results in the page's data")
         return []
-    hits = []
-    for result in results:
+    if not isinstance(results, list):
+        raise ParseError(f"staysSearch's searchResults is a json {type(results).__name__}, not a list")
+
+    def hit(result):
         room = listing_id(result)
         if not room:
-            continue
-        display = result.get("structuredDisplayPrice") or {}
-        price = display.get("primaryLine") or {}
-        name = (((result.get("demandStayListing") or {}).get("description") or {}).get("name") or {})
-        beds = [line.get("body") for line in ((result.get("structuredContent") or {}).get("mapPrimaryLine") or [])]
-        facts = [price.get("accessibilityLabel") or " ".join(filter(None, (price.get("price") or price.get("discountedPrice"),
-                                                                             price.get("qualifier")))),
+            return None
+        display = _obj(result.get("structuredDisplayPrice"))
+        name = _obj(_obj(_obj(result.get("demandStayListing")).get("description")).get("name"))
+        rating = result.get("avgRatingLocalized")
+        facts = [_price_line(_obj(display.get("primaryLine"))),
                  # the nights: under the total-price display (REGULATED_TOTAL, an EU exit IP) the
                  # price line reads "€847 total" alone (2026-11-27)
                  _stay_line(display),
-                 f"rated {result['avgRatingLocalized']}" if result.get("avgRatingLocalized") else "",
-                 ", ".join(b for b in beds if b),
-                 ", ".join(b.get("text") for b in result.get("badges") or [] if b.get("text"))]
-        title = " · ".join(filter(None, (result.get("title"), name.get("localizedStringWithTranslationPreference"))))
-        hits.append({"title": title, "url": f"{HOME}rooms/{room}" + (f"?{stay}" if stay else ""),
-                     "snippet": " · ".join(f for f in facts if f)})
-    return hits
+                 f"rated {rating}" if isinstance(rating, str) and rating else "",
+                 ", ".join(_texts(_obj(result.get("structuredContent")).get("mapPrimaryLine"), "body")),
+                 ", ".join(_texts(result.get("badges"), "text"))]
+        title = " · ".join(t for t in (result.get("title"), name.get("localizedStringWithTranslationPreference"))
+                           if isinstance(t, str) and t)
+        return {"title": title, "url": f"{HOME}rooms/{room}" + (f"?{stay}" if stay else ""),
+                "snippet": " · ".join(f for f in facts if f)}
+
+    return hits_of(NAME, results, hit)
 
 
 def _stay_line(display):
@@ -146,31 +183,14 @@ def _stay_line(display):
 
 async def load(http, path, lang, params=None, check=False):
     """the answer for `path` on www.airbnb.com, or on the host its hand-over
-    names: that host when it is airbnb's own (HOSTS), else www.airbnb.com in
-    english, logged. tolls of any other kind are paid as on every request;
+    names when that host is airbnb's own (HOSTS): net.Http.request sends the
+    same request there (`hand_over`), behind any other toll too. a hand-over
+    to another site is the Blocked net raises for a form to another site.
     `check` as for net.Http.request."""
-    url = f"{HOME}{path}"
-    # tolls unpaid at first: tolls refuses a hand-over to another site (www.airbnb.com to the
-    # country domain, 2026-11-27) as a block, and the engine rested an hour
-    resp = await http.get(NAME, url, lang=lang, referer=HOME, params=params, check=check, pay_tolls=False)
-    html = net.toll_html(resp)
-    kind = tolls.detect(resp.status_code, str(resp.url), html) if html else None
-    if kind is None:
-        return resp
-    # shortcut: only a hand-over that comes first is followed. a toll of another kind costs the
-    # request once more, and a hand-over behind it is still refused as a block; upgrade when
-    # net.Http.request can follow a hand-over to the hosts its caller names
-    if kind == tolls.AUTO_FORM:
-        host = urlsplit(tolls.auto_form(str(resp.url), html)[1]).hostname or ""
-        if HOSTS.fullmatch(host):
-            url = f"https://{host}/{path}"
-        else:
-            # logged: the answer came in english with no word why (review 2026-11-27)
-            log.warning("airbnb: the hand-over goes to %s, no airbnb host: www.airbnb.com in english instead",
-                        host or "no host")
-            lang = "en"
-    # the rest of one page load, as a browser goes on at once
-    return await http.get(NAME, url, lang=lang, referer=HOME, params=params, check=check, spaced=False)
+    # a form posted to the country domain, another site, was refused as a block and the engine
+    # rested an hour (2026-11-27); behind a refresh or an akamai page the hand-over was refused so
+    # (an offline run, 2026-11-27)
+    return await http.get(NAME, f"{HOME}{path}", lang=lang, referer=HOME, params=params, check=check, hand_over=HOSTS)
 
 
 async def search(http, query, lang, region, n, params=None):
@@ -186,32 +206,34 @@ def room_text(html):
     superhost, and the description; ("", "") when the data names no room.
     ParseError for a page without the data script, which is no room page:
     the hand-over to de.airbnb.com was reported as a room that is gone
-    (2026-11-24)."""
+    (2026-11-24); and for data of another shape than airbnb's, which
+    raised as a weltsuche bug (as parse did, recorded 2026-11-28)."""
     data = state(html)
     if data is None:
         raise ParseError("the page carries no data-deferred-state script: airbnb answered with another page "
                          "(a wall, or a hand-over to another airbnb host), not the room")
-    sections = (_presentation(data).get("stayProductDetailPage") or {}).get("sections") or {}
-    meta = sections.get("metadata") or {}
-    share = meta.get("sharingConfig") or {}
-    facts = ((meta.get("loggingContext") or {}).get("eventDataLogging")) or {}
-    if not share:
-        return "", ""
-    ratings = ", ".join(f"{k.removesuffix('Rating')} {facts[k]}" for k in
-                        ("accuracyRating", "cleanlinessRating", "checkinRating", "communicationRating",
-                         "locationRating", "valueRating") if facts.get(k) is not None)
-    lines = [share.get("title") or "",
-             " · ".join(filter(None, (share.get("propertyType"), facts.get("roomType"),
-                                      f"up to {share['personCapacity']} guests" if share.get("personCapacity") else "",
-                                      "superhost" if facts.get("isSuperhost") else "",
-                                      f"{facts['visibleReviewCount']} reviews" if facts.get("visibleReviewCount") else ""))),
-             f"ratings: {ratings}" if ratings else ""]
-    rental = _rental(html)
-    address = rental.get("address") or {}
-    lines.insert(1, ", ".join(filter(None, (rental.get("name"), address.get("addressLocality"),
-                                            address.get("addressCountry")))))
-    body = visible_text(rental.get("description") or "") or head_meta(html).get("description") or ""
-    return share.get("title") or "", "\n".join(line for line in lines if line) + ("\n\n" + body if body else "")
+    with answer_shape():
+        sections = (_presentation(data).get("stayProductDetailPage") or {}).get("sections") or {}
+        meta = sections.get("metadata") or {}
+        share = meta.get("sharingConfig") or {}
+        facts = ((meta.get("loggingContext") or {}).get("eventDataLogging")) or {}
+        if not share:
+            return "", ""
+        ratings = ", ".join(f"{k.removesuffix('Rating')} {facts[k]}" for k in
+                            ("accuracyRating", "cleanlinessRating", "checkinRating", "communicationRating",
+                             "locationRating", "valueRating") if facts.get(k) is not None)
+        lines = [share.get("title") or "",
+                 " · ".join(filter(None, (share.get("propertyType"), facts.get("roomType"),
+                                          f"up to {share['personCapacity']} guests" if share.get("personCapacity") else "",
+                                          "superhost" if facts.get("isSuperhost") else "",
+                                          f"{facts['visibleReviewCount']} reviews" if facts.get("visibleReviewCount") else ""))),
+                 f"ratings: {ratings}" if ratings else ""]
+        rental = _rental(html)
+        address = rental.get("address") or {}
+        lines.insert(1, ", ".join(filter(None, (rental.get("name"), address.get("addressLocality"),
+                                                address.get("addressCountry")))))
+        body = visible_text(rental.get("description") or "") or head_meta(html).get("description") or ""
+        return share.get("title") or "", "\n".join(line for line in lines if line) + ("\n\n" + body if body else "")
 
 
 def _rental(html):

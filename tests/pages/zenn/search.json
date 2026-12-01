@@ -1,0 +1,32 @@
+{
+ "articles": [
+  {
+   "title": "RustのTokioで非同期とグリーンスレッドを理解する",
+   "path": "/tfutada/articles/5e87d6e7131e8e",
+   "liked_count": 267,
+   "published_at": "2022-12-12T21:43:17.845+09:00",
+   "user": {
+    "username": "tfutada"
+   }
+  },
+  {
+   "title": "Rustの非同期を浅く整理する",
+   "path": "/belle/articles/3f3b4fff25c5e9",
+   "liked_count": 55,
+   "published_at": "2022-05-09T10:33:59.593+09:00",
+   "user": {
+    "username": "belle"
+   }
+  },
+  {
+   "title": "非同期処理の裏側を覗き見 ~Rustのasync/awaitの場合~",
+   "path": "/currypun/articles/4cc1f096cac91b",
+   "liked_count": 29,
+   "published_at": "2024-07-18T13:14:10.277+09:00",
+   "user": {
+    "username": "currypun"
+   }
+  }
+ ],
+ "next_page": null
+}

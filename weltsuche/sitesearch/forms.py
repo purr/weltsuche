@@ -115,6 +115,14 @@ def pattern_methods(t):
     return out
 
 
+def gitflic_method(root):
+    """gitflic's project search under `root`, forced or found by its own ui
+    (sitesearch.run._gitflic): its api, and the page its search form opens."""
+    return Method("gitflic", "gitflic", "gitflic api (search/project)",
+                  root + "api/search/project?q={searchTerms}&page=0&size={count}&sort=score&direction=DESC", 10, "",
+                  root + "search/project?q={searchTerms}")
+
+
 # forced families that need no markup: their search lives at a fixed place
 def defaults(t, family):
     root = t.origin + "/"
@@ -141,6 +149,7 @@ def defaults(t, family):
         "mastodon": [Method("mastodon", "mastodon", "mastodon api (v2/search)", f"{root}api/v2/search?q={q}&limit={{count}}&resolve=false", 10)],
         "gitea": [Method("gitea", "gitea", "gitea/forgejo api (repos/search)", f"{root}api/v1/repos/search?q={q}&limit={{count}}", 10)],
         "gitlab": [Method("gitlab", "gitlab", "gitlab api (projects)", root + GITLAB_SEARCH, 10)],
+        "gitflic": [gitflic_method(root)],
         "flarum": [Method("flarum", "flarum", "flarum api (discussions)", f"{root}api/discussions?filter%5Bq%5D={q}&page%5Blimit%5D={{count}}"
                                                                           "&include=mostRelevantPost", 10)],
         "nodebb": [Method("nodebb", "nodebb", "nodebb api (search)", f"{root}api/search?term={q}&in=titlesposts", 10, "", "",

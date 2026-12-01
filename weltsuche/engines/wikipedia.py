@@ -10,7 +10,7 @@ from urllib.parse import quote
 from curl_cffi.requests.exceptions import DNSError
 
 from .. import net
-from .common import QueryError, answer_shape, decode_json, hits_of
+from .common import QueryError, answer_shape, decode_json, hits_of, mediawiki_error
 
 NAME = "wikipedia"
 HOME = None
@@ -30,6 +30,12 @@ WEIGHT = 0.5
 # query to its first words only traded nothing for generic articles
 MAX_WORDS = 4
 
+# searches this far apart, the floor of its pacing (engines._pacing): the
+# api sets no speed limit on reads and asks for one request after another
+# (mediawiki.org/wiki/API:Etiquette, read 2026-11-30); ENGINE_GAP_S's 5 s,
+# meant for results pages, left it "still queued" in an eight-search call
+GAP_S = 1.0
+
 _TAGS = re.compile(r"<[^>]+>")
 
 
@@ -39,23 +45,6 @@ async def _resolves(host):
     except OSError:  # gaierror included: the name does not resolve, which is the answer
         return False
     return True
-
-
-# the api's error codes that are the server's state, not the query's
-_BUSY = ("maxlag", "readonly")
-
-
-def _api_error(error):
-    """the exception for the api's error object. a RuntimeError reached the
-    catch-all of engines.run as a weltsuche bug (review 2026-11-25)."""
-    error = error if isinstance(error, dict) else {"info": error}
-    code = str(error.get("code") or "")
-    what = f"wikipedia api error {code or 'without a code'}: {error.get('info') or ''}".rstrip(": ")
-    if code == "ratelimited":
-        return net.RateLimited(what)
-    if code in _BUSY or code.startswith("internal_api_error"):
-        return net.Unavailable(what)
-    return QueryError(what)
 
 
 def to_hit(item, lang):
@@ -74,7 +63,7 @@ async def search(http, query, lang, region, n):
         "utf8": 1, "srlimit": n, "srprop": "snippet",
     }
     try:
-        resp = await http.get(NAME, url, lang=lang, document=False, params=params, check=False)
+        resp = await http.get(NAME, url, lang=lang, document=False, params=params, check=False, gap=GAP_S)
     except DNSError as e:
         # no such language edition ("fil" is tl.wikipedia.org): a fault of
         # this query's language, not a reason to rest wikipedia for all. but
@@ -89,6 +78,6 @@ async def search(http, query, lang, region, n):
     net.classify(resp, query, markers=False)
     data = decode_json(resp, query)
     if "error" in data:
-        raise _api_error(data["error"])
+        raise mediawiki_error("wikipedia", data["error"])
     with answer_shape():
         return hits_of(NAME, data.get("query", {}).get("search", []), lambda item: to_hit(item, lang))

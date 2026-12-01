@@ -1,0 +1,189 @@
+{
+ "crates": [
+  {
+   "name": "pyo3-async-runtimes",
+   "updated_at": "2026-10-15T14:15:45.735691Z",
+   "recent_downloads": 9126011,
+   "default_version": "0.30.0",
+   "max_version": "0.30.0",
+   "description": "PyO3 bridges from Rust runtimes to Python's Asyncio library",
+   "exact_match": false
+  },
+  {
+   "name": "pyo3-async-runtimes-macros",
+   "updated_at": "2026-10-15T14:15:32.529141Z",
+   "recent_downloads": 1818308,
+   "default_version": "0.30.0",
+   "max_version": "0.30.0",
+   "description": "Proc Macro Attributes for `pyo3-async-runtimes`",
+   "exact_match": false
+  },
+  {
+   "name": "azure_core",
+   "updated_at": "2026-11-06T01:54:11.146050Z",
+   "recent_downloads": 11010179,
+   "default_version": "1.1.0",
+   "max_version": "1.2.0-beta.2",
+   "description": "Rust wrappers around Microsoft Azure REST APIs - Core crate",
+   "exact_match": false
+  },
+  {
+   "name": "switchy_async",
+   "updated_at": "2026-10-14T18:46:50.428374Z",
+   "recent_downloads": 26271,
+   "default_version": "0.5.0",
+   "max_version": "0.5.0",
+   "description": "Switchy Async runtime package",
+   "exact_match": false
+  },
+  {
+   "name": "executor-core",
+   "updated_at": "2026-11-09T23:08:30.000806Z",
+   "recent_downloads": 70492,
+   "default_version": "0.7.2",
+   "max_version": "0.7.2",
+   "description": "A zero-cost task executor abstraction layer for Rust async runtimes",
+   "exact_match": false
+  },
+  {
+   "name": "agnostic-lite",
+   "updated_at": "2026-07-11T11:38:47.197587Z",
+   "recent_downloads": 26093,
+   "default_version": "0.7.0",
+   "max_version": "0.7.0",
+   "description": "`agnostic-lite` is an agnostic abstraction layer for any async runtime.",
+   "exact_match": false
+  },
+  {
+   "name": "zruntime",
+   "updated_at": "2026-11-20T01:50:45.356209Z",
+   "recent_downloads": 1634302,
+   "default_version": "0.2.4",
+   "max_version": "0.2.4",
+   "description": "A simple single-threaded Rust async runtime",
+   "exact_match": false
+  },
+  {
+   "name": "sea-streamer-runtime",
+   "updated_at": "2026-03-01T14:11:15.521313Z",
+   "recent_downloads": 33712,
+   "default_version": "0.5.0",
+   "max_version": "1.0.0-rc.1",
+   "description": "🌊 SeaStreamer async runtime abstraction",
+   "exact_match": false
+  },
+  {
+   "name": "async-rs",
+   "updated_at": "2026-11-22T15:36:41.440533Z",
+   "recent_downloads": 1271762,
+   "default_version": "0.8.14",
+   "max_version": "0.8.14",
+   "description": "Async runtime abstraction",
+   "exact_match": false
+  },
+  {
+   "name": "sqlx",
+   "updated_at": "2026-11-18T01:37:20.911043Z",
+   "recent_downloads": 63312420,
+   "default_version": "0.9.1",
+   "max_version": "0.9.1",
+   "description": "🧰 The Rust SQL Toolkit. An async, pure Rust SQL crate featuring compile-time checked queries without a DSL. Supports PostgreSQL, MySQL, and SQLite.",
+   "exact_match": false
+  },
+  {
+   "name": "spawns-compat",
+   "updated_at": "2025-09-27T10:57:20.905865Z",
+   "recent_downloads": 113663,
+   "default_version": "0.2.2",
+   "max_version": "0.2.2",
+   "description": "Async runtime detections for thread context task spawner",
+   "exact_match": false
+  },
+  {
+   "name": "spawns-core",
+   "updated_at": "2025-09-27T10:50:42.173789Z",
+   "recent_downloads": 114865,
+   "default_version": "1.1.2",
+   "max_version": "1.1.2",
+   "description": "Async runtime agnostic thread context task spawner for Rust",
+   "exact_match": false
+  },
+  {
+   "name": "spawns",
+   "updated_at": "2025-09-27T11:15:05.094204Z",
+   "recent_downloads": 113733,
+   "default_version": "0.2.6",
+   "max_version": "0.2.6",
+   "description": "Async runtime agnostic thread context task spawner for Rust",
+   "exact_match": false
+  },
+  {
+   "name": "agnostic-io",
+   "updated_at": "2025-11-04T03:04:56.351269Z",
+   "recent_downloads": 21293,
+   "default_version": "0.2.0",
+   "max_version": "0.2.0",
+   "description": "`agnostic-io` defines I/O traits in agnostic style for any async runtime.",
+   "exact_match": false
+  },
+  {
+   "name": "agnostic-net",
+   "updated_at": "2026-07-11T11:39:49.877126Z",
+   "recent_downloads": 21257,
+   "default_version": "0.4.0",
+   "max_version": "0.4.0",
+   "description": "Agnostic abstraction layer of `std::net` for any async runtime.",
+   "exact_match": false
+  },
+  {
+   "name": "zeromq",
+   "updated_at": "2026-10-27T22:06:26.342536Z",
+   "recent_downloads": 1171679,
+   "default_version": "0.7.0",
+   "max_version": "0.7.0",
+   "description": "A native Rust implementation of ZeroMQ",
+   "exact_match": false
+  },
+  {
+   "name": "asupersync",
+   "updated_at": "2026-11-21T14:41:03.091515Z",
+   "recent_downloads": 147407,
+   "default_version": "0.7.0",
+   "max_version": "0.7.0",
+   "description": "Spec-first, cancel-correct, capability-secure async runtime for Rust.",
+   "exact_match": false
+  },
+  {
+   "name": "deadpool-runtime",
+   "updated_at": "2026-02-03T12:32:30.795538Z",
+   "recent_downloads": 55131172,
+   "default_version": "0.3.1",
+   "max_version": "0.3.1",
+   "description": "Dead simple async pool utilities for async runtimes",
+   "exact_match": false
+  },
+  {
+   "name": "graphile_worker_runtime",
+   "updated_at": "2026-11-10T20:45:04.094211Z",
+   "recent_downloads": 64442,
+   "default_version": "0.1.7",
+   "max_version": "0.1.7",
+   "description": "Async runtime compatibility package for graphile_worker",
+   "exact_match": false
+  },
+  {
+   "name": "zbus",
+   "updated_at": "2026-11-20T22:32:30.156210Z",
+   "recent_downloads": 46834278,
+   "default_version": "6.5.0",
+   "max_version": "6.5.0",
+   "description": "API for D-Bus communication and its wire format",
+   "exact_match": false
+  }
+ ],
+ "meta": {
+  "total": 16986,
+  "next_page": null,
+  "prev_page": null
+ }
+}

@@ -5,9 +5,9 @@ import json
 import math
 import re
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Callable
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from curl_cffi.requests.exceptions import RequestException
@@ -186,7 +186,11 @@ async def _json(rt, url, params=None, *, method="GET", json_body=None, headers=N
         if wall:
             raise wall from e
         raise ApiError(f"http 200 but not json ({resp.headers.get('content-type', 'no content type')})") from e
-    if not isinstance(out, dict) and not (listing and isinstance(out, list)):
+    if listing:
+        if not isinstance(out, (dict, list)):
+            raise ApiError(f"answered a json {type(out).__name__}, not an object")
+        return out
+    if not isinstance(out, dict):
         raise ApiError(f"answered a json {type(out).__name__}, not an object")
     return out
 
@@ -235,7 +239,11 @@ async def _vetted_json(rt, url, lang, *, spaced=True, listing=False):
     # which failed as a weltsuche bug (review 2026-11-25)
     except (ValueError, RecursionError) as e:
         raise ApiError(f"http 200 but not json ({resp.headers.get('content-type') or 'no content type'})") from e
-    if not isinstance(out, dict) and not (listing and isinstance(out, list)):
+    if listing:
+        if not isinstance(out, (dict, list)):
+            raise ApiError(f"answered a json {type(out).__name__}, not an object")
+        return out
+    if not isinstance(out, dict):
         raise ApiError(f"answered a json {type(out).__name__}, not an object")
     return out
 

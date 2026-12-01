@@ -13,6 +13,10 @@ an engine module exports:
     HIDDEN_MATCHES bool, optional: a json api that matches a query through
                 synonyms or fields its hits do not show (pubchem, uniprot);
                 its hits are not judged for decoys, which results pages serve
+    RECORDS     bool, optional: its hits are a database's records (a compound,
+                a protein, a drug label) found by a name or by fields they do
+                not show; for a query of two words or more the merge weighs
+                each by the share of the query's words it shows (search.merge)
     PARAMS      dict, optional, the filters it takes: name -> choices or kind
                 (common.check_params); then search() takes them as `params`
     UNAPPLIED   dict, optional, name -> the choices of PARAMS it takes but
@@ -22,11 +26,21 @@ an engine module exports:
     ONION       bool, optional: an onion engine, asked through tor (onion.py).
                 its query passes the csam filter first, its hits the abuse
                 list and the filter; nothing of it is cached
-    async def search(http, query, lang, region, n[, params]) -> list[dict]
+    fallback_domain function(region) -> str or list, optional: its site, which
+                web engines search with site: when its own search fails
+                (_fallback); FALLBACK_LACKS, optional, says what those hits
+                lack (default "the engine's live data")
+    async def search(http, query, lang, region, n[, params][, end]) -> list[dict]
+                `end`, when it takes one: the time.monotonic() by which run
+                stops waiting for it (SEARCH_ENGINE_DEADLINE_S of the
+                config the search runs under)
 
 each raw hit is {"title", "url", "snippet"}; `run` turns them into
 models.Hit. what the modules share (errors, `settle`, `api_json`) is in
-common.py.
+common.py. an answer in which no hit mentions the query is a decoy when the
+module read it off a results page, which it hands to common.settle: what a
+site serves a client it distrusts. from an api it is an answer off the
+query's topic, which found nothing.
 
 besides the modules, config.SITE_ENGINES names site engines: one site, or a
 group of sites, searched through a web engine's index with `site:`
@@ -47,6 +61,7 @@ the module's `parse`, before the `site:` fallback of the shop engines.
 """
 
 import asyncio
+import contextlib
 import functools
 import inspect
 import logging
@@ -58,18 +73,21 @@ from urllib.parse import parse_qs, urljoin, urlsplit, urlunsplit
 from curl_cffi.requests.exceptions import RequestException, TooManyRedirects
 from pydantic import ValidationError
 
-from .. import browser, net, onion, tor
+from .. import browser, net, onion, state, tor
 from ..models import EngineStatus, Hit
 from ..text import excerpt, visible_text
 from . import (ahmia, airbnb, amazon, arxiv, baidu, bing, brave, codeberg, crates, crossref, csdn, darksearch, daum,
                duckduckgo, ebay, geizhals, github, github_code, gitlab, google, grepapp, hackernews, habr, idealo,
                juejin, kleinanzeigen,
-               marginalia, naver, naver_blog, notevil, npm, openalex, pubmed, qiita, semanticscholar, seznam, so360,
-               stackexchange, startpage, v2ex, velog, wikipedia, yahoo, yandex, zenn)
+               marginalia, naver, naver_blog, notevil, npm, openalex, pubmed, qiita, reddit, semanticscholar, seznam,
+               so360, stackexchange, startpage, v2ex, velog, wikipedia, yahoo, yandex, zenn)
 from . import bailii, chembl, clinicaltrials, courtlistener, ema, eurlex, europepmc, ncbi_gene, openfda, pubchem
+from . import clinpgx, dgidb, faers, iuphar, opentargets, rxclass, rxnorm
+from . import cyberleninka, datacite, dblp, hal, inspire, jstage, scielo, zbmath
 from . import rechtsinformationen, uniprot
-from . import bilibili, bing_images, bing_news, google_news, openlibrary, youtube
-from .common import NeedsLogin, ParseError, QueryError, check_params, clean_hits, looks_relevant
+from . import bilibili, bing_images, bing_news, dnb, gdelt, google_news, internetarchive, openlibrary, openlibrary_inside
+from . import gitflic, openverse, tagesschau, wikicommons, youtube
+from .common import NeedsLogin, ParseError, QueryError, check_params, clean_hits, looks_relevant, settle
 
 log = logging.getLogger("weltsuche.engines")
 
@@ -77,12 +95,15 @@ log = logging.getLogger("weltsuche.engines")
 MODULES = {m.NAME: m for m in (
     duckduckgo, bing, brave, startpage, google, yahoo, marginalia, baidu, so360, yandex, naver, naver_blog, daum,
     seznam, wikipedia,
-    github, github_code, grepapp, codeberg, gitlab, npm, crates,
-    hackernews, stackexchange, qiita, zenn, juejin, csdn, v2ex, habr, velog,
-    pubmed, arxiv, openalex, crossref, semanticscholar,
-    europepmc, clinicaltrials, openfda, ema, uniprot, ncbi_gene, chembl, pubchem,
+    github, github_code, grepapp, codeberg, gitlab, gitflic, npm, crates,
+    hackernews, reddit, stackexchange, qiita, zenn, juejin, csdn, v2ex, habr, velog,
+    pubmed, arxiv, openalex, crossref, semanticscholar, dblp, inspire, zbmath, datacite, hal, jstage, cyberleninka,
+    scielo,
+    europepmc, clinicaltrials, openfda, ema, uniprot, ncbi_gene, chembl, pubchem, iuphar, opentargets, dgidb, clinpgx,
+    faers, rxnorm, rxclass,
     courtlistener, eurlex, bailii, rechtsinformationen,
-    google_news, bing_news, youtube, bilibili, bing_images, openlibrary,
+    google_news, bing_news, gdelt, tagesschau, youtube, bilibili, bing_images, openverse, wikicommons,
+    openlibrary, openlibrary_inside, internetarchive, dnb,
     amazon, ebay, kleinanzeigen, geizhals, idealo, airbnb,
     ahmia, darksearch, notevil,
 )}
@@ -93,9 +114,21 @@ def is_onion(name):
     return getattr(MODULES.get(name), "ONION", False)
 
 
+def reads_results_pages(mod):
+    """whether an engine module reads results pages: it hands them to
+    common.settle, where an api engine reads its json or xml itself."""
+    return getattr(mod, "settle", None) is settle
+
+
 def names(config):
     """every engine name: the modules, and the site engines `config` names."""
     return [*MODULES, *config.SITE_ENGINES]
+
+
+def left_out():
+    """{engine: why} of the engines a module leaves out of every set
+    (LEFT_OUT: they cannot answer this client now), for engines_status."""
+    return {name: mod.LEFT_OUT for name, mod in MODULES.items() if getattr(mod, "LEFT_OUT", "")}
 
 
 class SiteIgnored(QueryError):
@@ -165,29 +198,68 @@ async def _site_search(carrier, domains, http, query, lang, region, n, params=No
 
 async def _take_turn(breakers, bucket, gap, end, what):
     """wait for the next slot of a spacing bucket of weltsuche's own, `gap`
-    seconds after the one before it, claimed across processes in state.json.
-    the engine's own request slot (ENGINE_GAP_S and the jitter) still
-    follows. the bucket is no engine, so no breaker opens on it. a slot past
-    `end` (time.monotonic) is not claimed: net.Resting, with `what` (the
-    queue and its setting) in its words."""
+    seconds (or a state.Pacing) after the one before it, claimed across
+    processes in state.db. the engine's own request slot (ENGINE_GAP_S and
+    the jitter) still follows. the bucket is no engine, so no breaker opens
+    on it. a slot past `end` (time.monotonic) is not claimed: net.Resting,
+    with `what` (the queue) and the gap it keeps in its words."""
     # what is left of the run, not a whole SEARCH_ENGINE_DEADLINE_S from now:
     # nine site: runs of three parallel searches queued up to 120 s ahead,
     # answered as timed out and still sent later, and a fallback carrier
     # claimed slots past the search's answer (reviews 2026-11-25)
+    net.mark("queued")
     limit = end - time.monotonic()
     wait = await breakers.reserve(bucket, gap, limit) if limit > 0 else None
     if wait is None:
-        raise net.Resting(f"not sent: {what} go out {gap:.0f}s apart, and the queue has no turn within the "
-                          f"{max(0.0, limit):.0f}s left of SEARCH_ENGINE_DEADLINE_S; the other engines carry the "
-                          f"query, or call again later with fewer searches")
-    await asyncio.sleep(wait)
+        raise net.Resting(f"not sent: {what} go out {await _apart(breakers, bucket, gap)}, and the queue has no "
+                          f"turn within the {max(0.0, limit):.0f}s left of SEARCH_ENGINE_DEADLINE_S; the other "
+                          f"engines carry the query, or call again later with fewer searches")
+    slot = time.time() + wait
+    try:
+        await asyncio.sleep(wait)
+    except asyncio.CancelledError:
+        # a run that gave up waiting (its search's deadline, _run) gives its
+        # turn back: kept, the engine's later searches queued behind a request
+        # that never went out (2026-11-30)
+        await breakers.release(bucket, slot, gap)
+        raise
 
 
-async def _spaced(breakers, config, breaker, site_query, end, engine=None):
-    """the turns a request of `breaker` waits for besides its own slot, up
-    to `end` (time.monotonic): the site: bucket for a site: query, the
-    ENGINE_GAPS bucket of the breaker, or of `engine` when its breaker has
-    no gap of its own."""
+async def _apart(breakers, bucket, gap):
+    """how far apart the turns of `bucket` go, for a message: "15s apart",
+    or what pacing made of its floor."""
+    if not isinstance(gap, state.Pacing):
+        return f"{gap:.0f}s apart"
+    pace = await breakers.pace(bucket)
+    if pace is None or pace.gap_s <= gap.floor:
+        return f"{gap.floor:.0f}s apart"
+    return f"{pace.gap_s:.0f}s apart (paced up from {gap.floor:.0f}s after {strikes(pace.strikes)})"
+
+
+def strikes(n):
+    """"1 rate limit or block", "3 rate limits or blocks"."""
+    return f"{n} rate limit or block" if n == 1 else f"{n} rate limits or blocks"
+
+
+def _pacing(config, mod, breaker, engine):
+    """the state.Pacing of `breaker`'s searches: their floor is the engine's
+    ENGINE_GAPS (by the breaker, or by `engine` for a breaker of its own),
+    at least the gap its requests keep (its own GAP_S, else ENGINE_GAP_S).
+    None for an engine whose GAP_S is a table per login (github's): its api
+    publishes its quota in the headers net reads (net.quota_rest)."""
+    own = getattr(mod, "GAP_S", None)
+    if own is not None and not isinstance(own, (int, float)):
+        return None
+    floor = max(config.ENGINE_GAPS.get(breaker) or config.ENGINE_GAPS.get(engine) or 0.0,
+                float(config.ENGINE_GAP_S if own is None else own))
+    return state.Pacing(floor, float(config.PACING_MAX_GAP_S), int(config.PACING_EASE_AFTER))
+
+
+async def _spaced(breakers, config, mod, breaker, site_query, end, engine=None):
+    """the turns a request of `breaker` (an engine of the module `mod`)
+    waits for besides its own slot, up to `end` (time.monotonic): the site:
+    bucket for a site: query, then the turn of its searches, paced
+    (_pacing), or kept ENGINE_GAPS apart for an engine that is not paced."""
     # site: queries are spaced wider on a carrier: a burst of eight at
     # ENGINE_GAP_S drew startpage's captcha and duckduckgo's anomaly page
     # (2026-09-29)
@@ -195,18 +267,97 @@ async def _spaced(breakers, config, breaker, site_query, end, engine=None):
         await _take_turn(breakers, f"{breaker} site:", config.SITE_GAP_S, end,
                          f"the site: queries of {breaker} (SITE_GAP_S)")
     # brave answered 429 after four to eight searches 5 s apart
-    # (2026-10-12), and after two or three 45-90 s apart (2026-11-24).
+    # (2026-10-12), and after two or three 45-90 s apart (2026-11-24): a
+    # fixed gap is a floor, and each rate limit or block doubles it.
     # by the engine's name too: amazon's breaker is one per store
     # (amazon:amazon.de), and ENGINE_GAPS["amazon"] spaced none of them (review 2026-11-27)
+    pacing = _pacing(config, mod, breaker, engine)
+    if pacing is not None:
+        await _take_turn(breakers, state.turns(breaker), pacing, end, f"the searches of {breaker}")
+        return
     gap = config.ENGINE_GAPS.get(breaker) or config.ENGINE_GAPS.get(engine)
     if gap:
-        await _take_turn(breakers, f"{breaker} searches", gap, end, f"the searches of {breaker} (ENGINE_GAPS)")
+        await _take_turn(breakers, state.turns(breaker), gap, end, f"the searches of {breaker} (ENGINE_GAPS)")
+
+
+def _rest_s(config, e):
+    """the rest of a rate limit or a server error: the server's own number,
+    a Retry-After of 0 included, up to the longest rest weltsuche takes for
+    a block."""
+    return min(e.retry_after if e.retry_after is not None else config.BREAKER_RATE_LIMIT_S, config.BREAKER_BLOCK_S)
+
+
+def _limit_reason(e):
+    """the breaker's reason for a RateLimited: a rate limit paces the
+    engine's turns (state.RATE_LIMITED), a server error says nothing about
+    its pace."""
+    return str(e) if isinstance(e, net.Unavailable) else f"{state.RATE_LIMITED}{e}"
+
+
+# the rows of strikes and decoys of each Breakers in this process, by its id:
+# (the Breakers, kept so that its id names no other object, {breaker: (the
+# strikes in a row, when its last rest ends in time.monotonic, that rest's
+# seconds)}, {breaker: the decoys in a row}). a real answer ends both rows
+# (answered). per process: the breaker in state.db keeps the longest rest
+# any process opened, so one process's longer rest holds for all
+_ROWS = {}
+
+
+def _rows(breakers):
+    """(the strike rows, the decoy rows) of `breakers` (_ROWS)."""
+    held = _ROWS.get(id(breakers))
+    if held is None or held[0] is not breakers:
+        held = _ROWS[id(breakers)] = (breakers, {}, {})
+    return held[1], held[2]
+
+
+async def strike(breakers, config, breaker, seconds, reason):
+    """rest `breaker` `seconds` for a rate limit or a block, doubled for each
+    strike in a row before it, up to BREAKER_MAX_REST_S (a longer rest the
+    server named stays as it is). a strike more than its rest's own length
+    after the last rest ended starts a new row. returns the seconds it rests.
+    fixed rests let google draw a 403 every 300 s and brave a 429 every
+    600 s for hours, each request keeping their limit alive (log of
+    2026-11-27 to 11-30)."""
+    streaks, _ = _rows(breakers)
+    now = time.monotonic()
+    count, until, last = streaks.get(breaker, (0, 0.0, 0.0))
+    if now > until + last:
+        count = 0
+    grown = seconds if not count else max(seconds, min(seconds * 2 ** count, config.BREAKER_MAX_REST_S))
+    grown = type(seconds)(grown)
+    streaks[breaker] = (count + 1, now + grown, grown)
+    await breakers.open(breaker, grown, reason)
+    return grown
+
+
+def answered(breakers, breaker):
+    """`breaker` gave a real answer: its row of strikes and of decoys ends."""
+    for row in _rows(breakers):
+        row.pop(breaker, None)
+
+
+async def _rest_limit(breakers, config, breaker, e):
+    """(the seconds `breaker` rests for the RateLimited `e`, its words): a
+    rate limit is a strike (strike), a server error a plain pause."""
+    seconds = _rest_s(config, e)
+    if isinstance(e, net.Unavailable):
+        # a server error says nothing about this client: the rest of a passing
+        # fault, not a rate limit's. one 502 among twelve 200s rested zbmath
+        # 600 s (2026-11-30)
+        if e.retry_after is None:
+            seconds = min(config.BREAKER_NETWORK_S, config.BREAKER_BLOCK_S)
+        await breakers.open(breaker, seconds, _limit_reason(e))
+        return seconds, "server error"
+    return await strike(breakers, config, breaker, seconds, _limit_reason(e)), "rate limited"
 
 
 # carriers for the fallback of an engine whose own site refuses this client:
 # the same query, `site:` the engine's domain, through web engines that index
-# it. tried in this order, the first one with hits wins
-FALLBACK_CARRIERS = ("duckduckgo", "bing", "brave", "startpage", "yahoo")
+# it. tried in this order, the first one with hits wins. google first: it
+# held site: on 10 of 10 hits at about 0.3 s a search (2026-11-30); bing,
+# which serves decoys to clients it distrusts, last
+FALLBACK_CARRIERS = ("google", "duckduckgo", "startpage", "yahoo", "brave", "bing")
 
 
 def _bare(raw):
@@ -273,11 +424,17 @@ async def _fallback(mod, http, breakers, config, query, lang, region, n, end=Non
         try:
             # a fallback is a burst of site: queries too, and brave's gap holds
             # for them: they went out at ENGINE_GAP_S (review 2026-11-24)
-            await _spaced(breakers, config, carrier, True, end)
+            await _spaced(breakers, config, carrier_mod, carrier, True, end)
             raw = await _site_search(carrier_mod, domains, http, query, lang, region, max(n * 2, 10), params)
         except net.Blocked as e:
-            await breakers.open(carrier, config.BREAKER_BLOCK_S, f"blocked: {e}")
+            await strike(breakers, config, carrier, config.BREAKER_BLOCK_S, f"{state.BLOCKED}{e}")
             tried.append(f"{carrier}: blocked")
+            continue
+        except net.RateLimited as e:
+            # a carrier's 429 rests and paces it as in run(): noted only, the
+            # next fallback asked it again at once
+            seconds, what = await _rest_limit(breakers, config, carrier, e)
+            tried.append(f"{carrier}: {what}, resting {seconds}s")
             continue
         except SiteIgnored:
             tried.append(f"{carrier}: ignored site:")
@@ -316,11 +473,14 @@ _BLOCKS = ("blocked", "challenge", "captcha", "anubis", "http 403", "refused", "
 def block_rest(reason):
     """whether a breaker's reason is a block (a challenge, a captcha, a 403
     under every profile): only then is the real browser tried. reasons start
-    with "blocked: " since 2026-11-24; older ones are read by their words."""
+    with "blocked: " since 2026-11-24; older ones are read by their words.
+    a rate limit's start with "rate limited: " since 2026-11-28 (pacing), and
+    are read by the words after it, as before."""
     r = (reason or "").lower().strip()
     while r.startswith("resting "):
         # "resting 3500s: blocked: ..." as net.Resting words it
         r = r.split(": ", 1)[1] if ": " in r else ""
+    r = r.removeprefix(state.RATE_LIMITED)
     if r.startswith("blocked"):
         return True
     if r.startswith(_PAUSES):
@@ -358,7 +518,7 @@ def browser_parser(mod, page_url):
     needs an argument the browser path cannot know. `base` (amazon's and
     ebay's store, which their links are built on) is the rendered page's
     origin; any other argument keeps its default (airbnb's `stay`, naver's
-    `target`)."""
+    `targets`)."""
     parse = getattr(mod, "parse", None)
     if parse is None:
         return None
@@ -383,9 +543,9 @@ async def _browser_search(*args, **kwargs):
     engine's fallback must not take the search down."""
     try:
         return await _browser_try(*args, **kwargs)
-    except Exception as e:  # noqa: BLE001 - logged with its traceback, named in the note
+    except Exception as e:  # logged with its traceback, named in the note
         log.warning("engines: the browser fallback failed", exc_info=True)
-        return None, f"browser: internal error, a weltsuche bug (the traceback is in weltsuche.log): {net.describe(e)}"
+        return None, f"browser: {net.bug(e, 'internal error,')}"
 
 
 async def _browser_try(mod, http, breakers, config, query, lang, region, n, params, bucket, budget,
@@ -408,6 +568,12 @@ async def _browser_try(mod, http, breakers, config, query, lang, region, n, para
         url = make_url(query, lang, region, params)
     except QueryError as e:
         return None, f"browser: {e}"
+    if http._lock(bucket).locked():
+        # as search._browser_step passes over a page rendered for another
+        # search: 127 of 140 startpage runs that timed out had queued here
+        # behind one render after another during its captcha rest (log of
+        # 2026-11-27 to 11-30)
+        return None, "browser: busy rendering this engine's page for another search; not waited for"
     rt = SimpleNamespace(config=config, http=http, breakers=breakers)
     queued = time.monotonic()
     try:
@@ -429,7 +595,7 @@ async def _browser_try(mod, http, breakers, config, query, lang, region, n, para
     if rendered.wall:
         # the browser's turn rests too, shorter than a block: its identity
         # is not the curl client's, and a captcha for this ip may pass
-        await breakers.open(bucket, config.BREAKER_RATE_LIMIT_S, f"blocked: the browser met {rendered.wall}")
+        await breakers.open(bucket, config.BREAKER_RATE_LIMIT_S, f"{state.BLOCKED}the browser met {rendered.wall}")
         return None, f"browser: still a wall in the browser ({rendered.wall}), its turn rests {config.BREAKER_RATE_LIMIT_S}s"
     if rendered.status >= 400:
         return None, f"browser: http {rendered.status} from {rendered.final_url[:100]}"
@@ -534,6 +700,38 @@ async def _cached(cache, key, ttl):
         return None
 
 
+# how often a run past its deadline that has not reached a queue yet (a
+# browser harvest, tor starting) is looked at again by _unsent_cut
+UNSENT_RECHECK_S = 1.0
+
+
+@contextlib.contextmanager
+def _unsent_cut(end):
+    """cancel the current task at `end` (time.monotonic) while its run
+    (net.PROGRESS) waits in a queue and has sent nothing; `.done` says it was
+    cut. a run still starting then is looked at again every
+    UNSENT_RECHECK_S; one that sent a request is left alone."""
+    loop = asyncio.get_running_loop()
+    task = asyncio.current_task()
+    progress = net.PROGRESS.get()
+    cut = SimpleNamespace(done=False, handle=None)
+
+    def check():
+        if progress.phase == "queued":
+            cut.done = True
+            task.cancel()
+        elif progress.phase == "starting":
+            cut.handle = loop.call_later(UNSENT_RECHECK_S, check)
+
+    cut.handle = loop.call_later(max(0.0, end - time.monotonic()), check)
+    progress.on_sent = lambda: cut.handle.cancel()
+    try:
+        yield cut
+    finally:
+        cut.handle.cancel()
+        progress.on_sent = None
+
+
 async def run(name, http, breakers, cache, config, query, lang, region, n, params=None):
     """run one engine with breaker, spacing, cache and classification.
     returns (hits, EngineStatus); the status is what the model is shown.
@@ -541,9 +739,13 @@ async def run(name, http, breakers, cache, config, query, lang, region, n, param
     an engine reads its answers itself (check=False), and net.Http rotated
     only for check=True callers, so one walled fingerprint rested the engine."""
     token = net.ROTATE_ON_WALL.set(True)
+    # search._flight sets the run's own; a caller that did not gets one here
+    own = net.PROGRESS.set(net.Progress()) if net.PROGRESS.get() is None else None
     try:
         return await _run(name, http, breakers, cache, config, query, lang, region, n, params)
     finally:
+        if own is not None:
+            net.PROGRESS.reset(own)
         net.ROTATE_ON_WALL.reset(token)
 
 
@@ -570,15 +772,19 @@ async def _run(name, http, breakers, cache, config, query, lang, region, n, para
         def browser_keep(url):
             return _on_site(_target(url), domains)
         # and when the carrier rests or fails, the same site: query through
-        # the other web engines: reddit's carrier duckduckgo rested after an
-        # anomaly page, and the forums set came back empty while three other
-        # engines answered (2026-11-24)
+        # the other web engines: reddit's carrier duckduckgo (reddit was a site
+        # engine then) rested after an anomaly page, and the forums set came
+        # back empty while three other engines answered (2026-11-24)
         fallback_mod = SimpleNamespace(fallback_domain=lambda region: domains, FALLBACK_SKIP=(carrier,))
         # its filters are the carrier's (time), which applies them
         param_mod = mods[carrier]
     elif name in mods:
         # an engine that shares a site with another (naver_blog) rests with it
         ask, breaker, via = mods[name].search, breaker_of(mods[name], name, region), ""
+        if "end" in inspect.signature(ask).parameters:
+            # the run's own end: reddit split SEARCH_ENGINE_DEADLINE_S of
+            # http.config, longer than a search search_many started late has (2026-11-30)
+            ask = functools.partial(ask, end=end)
         browser_mod, browser_query, browser_keep = mods[name], query, None
         fallback_mod = param_mod = mods[name]
     else:
@@ -591,6 +797,13 @@ async def _run(name, http, breakers, cache, config, query, lang, region, n, para
         return [], EngineStatus(engine=name, ok=False, count=0, note=f"the engine rejected the query, rephrase or use another engine: {e}")
     if site:
         fallback_mod.FALLBACK_PARAMS = dict(used)
+    elif "time" in used and getattr(fallback_mod, "fallback_domain", None):
+        # a module's time goes to its site: fallback as a site engine's does
+        # (reddit's): dropped, an unfiltered answer read as filtered
+        fallback_mod = SimpleNamespace(fallback_domain=fallback_mod.fallback_domain,
+                                       FALLBACK_KEEP=getattr(fallback_mod, "FALLBACK_KEEP", ()),
+                                       FALLBACK_SKIP=getattr(fallback_mod, "FALLBACK_SKIP", ()),
+                                       FALLBACK_PARAMS={"time": used["time"]})
     # the safe-search level is weltsuche's setting, no caller's filter, so it
     # goes in past check_params, on the browser path too
     if hasattr(param_mod, "SAFE"):
@@ -606,14 +819,19 @@ async def _run(name, http, breakers, cache, config, query, lang, region, n, para
     if cached is not None:
         return cached, EngineStatus(engine=name, ok=True, count=len(cached), cached=True, note=unused_note)
 
-    def failed(note):
-        return [], EngineStatus(engine=name, ok=False, count=0, note=note + via)
+    # an engine left out of the sets says why each time it fails (LEFT_OUT)
+    left_out = getattr(mods.get(name), "LEFT_OUT", "")
 
-    async def rescued(note, blocked=False):
+    def failed(note):
+        return [], EngineStatus(engine=name, ok=False, count=0,
+                                note=note + via + (f"; {left_out}" if left_out else ""))
+
+    async def rescued(note, blocked=False, weak=False):
         """the engine did not answer. when its client is blocked: its results
         page in the real browser (browser_url); then its site through web
         engines, when it has a fallback; otherwise the failure as it is,
-        with what each of these said."""
+        with what each of these said. `weak`: it answered with weak matches
+        only, and without fallback hits that is an empty answer."""
         steps = []
         if blocked:
             reserve = BROWSER_MARGIN_S + (SITE_FALLBACK_S if getattr(fallback_mod, "fallback_domain", None) else 0)
@@ -631,17 +849,29 @@ async def _run(name, http, breakers, cache, config, query, lang, region, n, para
                 steps.append(why)
         try:
             hits, how, tried = await _fallback(fallback_mod, http, breakers, config, query, lang, region, n, end)
-        except Exception as e:  # noqa: BLE001 - run() calls this from its error handlers; one engine's fallback must not take the search down
+        except Exception as e:  # run() calls this from its error handlers; one engine's fallback must not take the search down
             log.warning("engines: the site: fallback of %s failed", name, exc_info=True)
-            hits, how, tried = None, "", [f"internal error, a weltsuche bug (the traceback is in weltsuche.log): {net.describe(e)}"]
+            hits, how, tried = None, "", [net.bug(e, "internal error,")]
+        if hits and site:
+            what = f"its carrier {site[0]} did not answer ({clip(note, 160)}); these are {how} results"
+        elif hits:
+            # what the hits lack is the module's (reddit's scores, a shop's
+            # prices), and the filters its fallback did not carry are named:
+            # a shop's price_max was dropped in silence (2026-11-30)
+            carried = getattr(fallback_mod, "FALLBACK_PARAMS", None) or {}
+            dropped = [f"{k}={v}" for k, v in used.items() if k != "safe" and k not in carried]
+            lacks = getattr(param_mod, "FALLBACK_LACKS", "the engine's live data")
+            what = (f"own search {'gave only weak matches' if weak else 'unavailable'} ({clip(note, 160)}); these are "
+                    f"{how} results: titles and snippets as the web engines indexed them, without {lacks}"
+                    + (f"; not applied there: {', '.join(dropped)}" if dropped else "") + "; fetch a hit for its page")
         if hits:
-            what = (f"its carrier {site[0]} did not answer ({clip(note, 160)}); these are {how} results"
-                    if site else f"own search unavailable ({clip(note, 160)}); these are {how} results: titles and "
-                                 f"snippets only, no live prices or filters; fetch a hit for its page")
             return hits, EngineStatus(engine=name, ok=True, count=len(hits),
                                       note=what + "".join(f"; {s}" for s in [*tried, *steps]))
         if tried:
             steps.append(f"fallback: {', '.join(tried)}")
+        if weak:
+            return [], EngineStatus(engine=name, ok=True, count=0,
+                                    note="; ".join(x for x in (note + via, *steps, unused_note) if x))
         return failed(note + "".join(f"; {s}" for s in steps))
 
     is_open, reason, left = await breakers.status(breaker)
@@ -650,23 +880,39 @@ async def _run(name, http, breakers, cache, config, query, lang, region, n, para
 
     started = time.monotonic()
     try:
-        await _spaced(breakers, config, breaker, bool(site) or bool(_SITE_OPERATOR.search(query)), end, name)
-        hits = clean_hits(await ask(http, query, lang, region, n), n)
+        # a run still queued at its deadline is not sent: one whose search
+        # had answered without it went out later anyway, holding its turn and
+        # the turns behind it (57 such answers, log of 2026-11-27 to 11-30)
+        with _unsent_cut(end) as cut:
+            try:
+                await _spaced(breakers, config, param_mod, breaker,
+                              bool(site) or bool(_SITE_OPERATOR.search(query)), end, name)
+                result = await ask(http, query, lang, region, n)
+            except asyncio.CancelledError:
+                if not cut.done:
+                    raise
+                asyncio.current_task().uncancel()
+                raise net.Resting(f"not sent: its turn in the queue of {breaker} did not come within "
+                                  f"SEARCH_ENGINE_DEADLINE_S, and the search answered without it; the turn was "
+                                  f"given back") from None
+        # engines that detect a spelling correction set .corrected on the list;
+        # others return a plain list and getattr gives ""
+        corrected = getattr(result, "corrected", "")
+        # an engine whose answer lost a part says so in .note (crates: one of
+        # its two lists failed); such hits are not cached, the next search asks again
+        partial = getattr(result, "note", "")
+        hits = clean_hits(result, n)
     except net.Resting as e:
         # a sibling request of this search ran into a block meanwhile
         return await rescued(str(e), blocked=block_rest(str(e)))
     except net.RateLimited as e:
-        # the server's own number, a Retry-After of 0 included, up to the
-        # longest rest weltsuche takes for a block
-        seconds = min(e.retry_after if e.retry_after is not None else config.BREAKER_RATE_LIMIT_S, config.BREAKER_BLOCK_S)
-        await breakers.open(breaker, seconds, str(e))
-        what = "server error" if isinstance(e, net.Unavailable) else "rate limited"
+        seconds, what = await _rest_limit(breakers, config, breaker, e)
         # every failure below goes through rescued(): a site engine's other
         # carriers and a shop's site: fallback answer for a pause too
         return await rescued(f"{what}, resting {seconds}s, retry after that: {e}")
     except net.Blocked as e:
-        await breakers.open(breaker, config.BREAKER_BLOCK_S, f"blocked: {e}")
-        return await rescued(f"blocked under every browser profile, resting {config.BREAKER_BLOCK_S}s: {e}", blocked=True)
+        seconds = await strike(breakers, config, breaker, config.BREAKER_BLOCK_S, f"{state.BLOCKED}{e}")
+        return await rescued(f"blocked under every browser profile, resting {seconds}s: {e}", blocked=True)
     except TooManyRedirects as e:
         # an engine that sends a client round in circles is not answering it;
         # asking again at once only repeats the circle (startpage did, after
@@ -704,9 +950,9 @@ async def _run(name, http, breakers, cache, config, query, lang, region, n, para
         # every search and is over before a passing fault matters
         await breakers.open(breaker, config.BREAKER_NETWORK_S, net.describe(e))
         return await rescued(f"network error, resting {config.BREAKER_NETWORK_S}s, retry after that: {net.describe(e)}")
-    except Exception as e:  # noqa: BLE001 - one engine failing must not take the search down
+    except Exception as e:  # one engine failing must not take the search down
         log.warning("engine %s failed for %r", name, query, exc_info=True)
-        return await rescued(f"internal error, a weltsuche bug (the traceback is in weltsuche.log): {net.describe(e)}")
+        return await rescued(net.bug(e, "internal error,"))
 
     # an onion engine's query is not written to weltsuche.log
     log.info("engine %s: %d hits in %.1fs for %r [%s/%s]", name, len(hits), time.monotonic() - started,
@@ -724,7 +970,7 @@ async def _run(name, http, breakers, cache, config, query, lang, region, n, para
     # show serves no decoys: pubchem answered "paracetamol" with the record
     # titled Acetaminophen, uniprot "achondroplasia" with FGFR3, and both
     # were dropped as decoys (review 2026-11-27)
-    if not getattr(param_mod, "HIDDEN_MATCHES", False) and not looks_relevant(query, hits):
+    if not getattr(param_mod, "HIDDEN_MATCHES", False) and not looks_relevant(query, hits, corrected):
         if getattr(param_mod, "LOOSE_MATCHES", False):
             # a shop that answers any query with its nearest products (idealo
             # gave ZzzQuil gummies for "qxzqwvlkjh zzyq", 2026-11-25) found
@@ -732,18 +978,43 @@ async def _run(name, http, breakers, cache, config, query, lang, region, n, para
             # it was listed as "no answer" with the site: hint a wall gets (review 2026-11-27)
             note = (f"weak matches: {len(hits)} results, none mentions the query; the engine answered with its "
                     f"nearest matches, which are left out")
-            log.info("engine %s: %s", name, note)
-            return [], EngineStatus(engine=name, ok=True, count=0, note="; ".join(x for x in (note + via, unused_note) if x))
-        note = f"decoy: {len(hits)} results, none mentions the query; engine is not trusting this client"
-        log.warning("engine %s: %s", name, note)
-        return failed(note)
+            if getattr(fallback_mod, "fallback_domain", None):
+                # its site through the web engines, as reddit's empty answer
+                # gets: its weak matches came back empty without it (2026-11-30)
+                answered(breakers, breaker)
+                log.info("engine %s: %s", name, note)
+                return await rescued(note, weak=True)
+        elif not reads_results_pages(param_mod):
+            # an api's answer off the query found nothing, as weak matches do:
+            # inspire's two papers for "zero density estimate Riemann zeta
+            # function" were named distrust of this client (2026-11-28). no rest,
+            # as for a decoy: its next query may match
+            note = f"off topic: {len(hits)} results, none mentions the query; left out"
+        else:
+            note = f"decoy: {len(hits)} results, none mentions the query; engine is not trusting this client"
+            # a decoy is a refusal as a 403 is, and bing served 702 of them on
+            # 2026-11-29 without a rest, each after its queue (about 25 s)
+            _, decoys = _rows(breakers)
+            decoys[breaker] = decoys.get(breaker, 0) + 1
+            if decoys[breaker] >= config.DECOY_STRIKES:
+                seconds = await strike(breakers, config, breaker, config.BREAKER_RATE_LIMIT_S,
+                                       f"{state.BLOCKED}{decoys.pop(breaker)} decoys in a row (DECOY_STRIKES)")
+                note += f"; {config.DECOY_STRIKES} in a row, resting {seconds}s"
+            log.warning("engine %s: %s", name, note)
+            return failed(note)
+        answered(breakers, breaker)
+        log.info("engine %s: %s", name, note)
+        return [], EngineStatus(engine=name, ok=True, count=0, note="; ".join(x for x in (note + via, unused_note) if x))
+    answered(breakers, breaker)
     if not hits:
         # not cached on purpose: an empty page is as often a hiccup as a real
         # "nothing found", and remembering a hiccup for a day would mute the
         # engine for every later session
         return hits, EngineStatus(engine=name, ok=True, count=0, note="; ".join(n for n in (EMPTY_NOTE, unused_note) if n))
-    await cache.put(key, [h.model_dump() for h in hits])
-    return hits, EngineStatus(engine=name, ok=True, count=len(hits), note=unused_note)
+    if not partial:
+        await cache.put(key, [h.model_dump() for h in hits])
+    return hits, EngineStatus(engine=name, ok=True, count=len(hits),
+                              note="; ".join(x for x in (partial, unused_note) if x))
 
 
 async def browser_run(name, http, breakers, config, query, lang, region, n, params, budget):

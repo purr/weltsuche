@@ -162,4 +162,6 @@ async def search(http, query, lang, region, n, params=None):
         query = f"{query} pushed:>={since_date(params['time']).isoformat()}"
     data = await api(http, NAME, "/search/repositories", {"q": query, "per_page": n})
     with answer_shape():
-        return hits_of(NAME, data.get("items") or [], to_hit)
+        # read strictly: an empty answer has its items list too (seen 2026-11-28), so
+        # one without it is drift, not "no results"
+        return hits_of(NAME, data["items"], to_hit)

@@ -1,0 +1,306 @@
+{
+ "drugMemberGroup": {
+  "drugMember": [
+   {
+    "minConcept": {
+     "rxcui": "10633",
+     "name": "tolazamide",
+     "tty": "IN"
+    },
+    "nodeAttr": [
+     {
+      "attrName": "SourceId",
+      "attrValue": "10633"
+     },
+     {
+      "attrName": "SourceName",
+      "attrValue": "tolazamide"
+     },
+     {
+      "attrName": "Relation",
+      "attrValue": "DIRECT"
+     },
+     {
+      "attrName": "SourceUrl",
+      "attrValue": "https://rxnav.nlm.nih.gov/id/rxnorm/10633"
+     }
+    ]
+   },
+   {
+    "minConcept": {
+     "rxcui": "10635",
+     "name": "tolbutamide",
+     "tty": "IN"
+    },
+    "nodeAttr": [
+     {
+      "attrName": "SourceId",
+      "attrValue": "10635"
+     },
+     {
+      "attrName": "SourceName",
+      "attrValue": "tolbutamide"
+     },
+     {
+      "attrName": "Relation",
+      "attrValue": "DIRECT"
+     },
+     {
+      "attrName": "SourceUrl",
+      "attrValue": "https://rxnav.nlm.nih.gov/id/rxnorm/10635"
+     }
+    ]
+   },
+   {
+    "minConcept": {
+     "rxcui": "1100699",
+     "name": "linagliptin",
+     "tty": "IN"
+    },
+    "nodeAttr": [
+     {
+      "attrName": "SourceId",
+      "attrValue": "1100699"
+     },
+     {
+      "attrName": "SourceName",
+      "attrValue": "linagliptin"
+     },
+     {
+      "attrName": "Relation",
+      "attrValue": "DIRECT"
+     },
+     {
+      "attrName": "SourceUrl",
+      "attrValue": "https://rxnav.nlm.nih.gov/id/rxnorm/1100699"
+     }
+    ]
+   },
+   {
+    "minConcept": {
+     "rxcui": "1368001",
+     "name": "alogliptin",
+     "tty": "IN"
+    },
+    "nodeAttr": [
+     {
+      "attrName": "SourceId",
+      "attrValue": "1368001"
+     },
+     {
+      "attrName": "SourceName",
+      "attrValue": "alogliptin"
+     },
+     {
+      "attrName": "Relation",
+      "attrValue": "DIRECT"
+     },
+     {
+      "attrName": "SourceUrl",
+      "attrValue": "https://rxnav.nlm.nih.gov/id/rxnorm/1368001"
+     }
+    ]
+   },
+   {
+    "minConcept": {
+     "rxcui": "1373458",
+     "name": "canagliflozin",
+     "tty": "IN"
+    },
+    "nodeAttr": [
+     {
+      "attrName": "SourceId",
+      "attrValue": "1373458"
+     },
+     {
+      "attrName": "SourceName",
+      "attrValue": "canagliflozin"
+     },
+     {
+      "attrName": "Relation",
+      "attrValue": "DIRECT"
+     },
+     {
+      "attrName": "SourceUrl",
+      "attrValue": "https://rxnav.nlm.nih.gov/id/rxnorm/1373458"
+     }
+    ]
+   },
+   {
+    "minConcept": {
+     "rxcui": "139953",
+     "name": "pramlintide",
+     "tty": "IN"
+    },
+    "nodeAttr": [
+     {
+      "attrName": "SourceId",
+      "attrValue": "139953"
+     },
+     {
+      "attrName": "SourceName",
+      "attrValue": "pramlintide"
+     },
+     {
+      "attrName": "Relation",
+      "attrValue": "DIRECT"
+     },
+     {
+      "attrName": "SourceUrl",
+      "attrValue": "https://rxnav.nlm.nih.gov/id/rxnorm/139953"
+     }
+    ]
+   },
+   {
+    "minConcept": {
+     "rxcui": "141626",
+     "name": "colesevelam",
+     "tty": "IN"
+    },
+    "nodeAttr": [
+     {
+      "attrName": "SourceId",
+      "attrValue": "141626"
+     },
+     {
+      "attrName": "SourceName",
+      "attrValue": "colesevelam"
+     },
+     {
+      "attrName": "Relation",
+      "attrValue": "DIRECT"
+     },
+     {
+      "attrName": "SourceUrl",
+      "attrValue": "https://rxnav.nlm.nih.gov/id/rxnorm/141626"
+     }
+    ]
+   },
+   {
+    "minConcept": {
+     "rxcui": "1440051",
+     "name": "lixisenatide",
+     "tty": "IN"
+    },
+    "nodeAttr": [
+     {
+      "attrName": "SourceId",
+      "attrValue": "1440051"
+     },
+     {
+      "attrName": "SourceName",
+      "attrValue": "lixisenatide"
+     },
+     {
+      "attrName": "Relation",
+      "attrValue": "DIRECT"
+     },
+     {
+      "attrName": "SourceUrl",
+      "attrValue": "https://rxnav.nlm.nih.gov/id/rxnorm/1440051"
+     }
+    ]
+   },
+   {
+    "minConcept": {
+     "rxcui": "1488564",
+     "name": "dapagliflozin",
+     "tty": "IN"
+    },
+    "nodeAttr": [
+     {
+      "attrName": "SourceId",
+      "attrValue": "1488564"
+     },
+     {
+      "attrName": "SourceName",
+      "attrValue": "dapagliflozin"
+     },
+     {
+      "attrName": "Relation",
+      "attrValue": "DIRECT"
+     },
+     {
+      "attrName": "SourceUrl",
+      "attrValue": "https://rxnav.nlm.nih.gov/id/rxnorm/1488564"
+     }
+    ]
+   },
+   {
+    "minConcept": {
+     "rxcui": "1534763",
+     "name": "albiglutide",
+     "tty": "IN"
+    },
+    "nodeAttr": [
+     {
+      "attrName": "SourceId",
+      "attrValue": "1534763"
+     },
+     {
+      "attrName": "SourceName",
+      "attrValue": "albiglutide"
+     },
+     {
+      "attrName": "Relation",
+      "attrValue": "DIRECT"
+     },
+     {
+      "attrName": "SourceUrl",
+      "attrValue": "https://rxnav.nlm.nih.gov/id/rxnorm/1534763"
+     }
+    ]
+   },
+   {
+    "minConcept": {
+     "rxcui": "1545653",
+     "name": "empagliflozin",
+     "tty": "IN"
+    },
+    "nodeAttr": [
+     {
+      "attrName": "SourceId",
+      "attrValue": "1545653"
+     },
+     {
+      "attrName": "SourceName",
+      "attrValue": "empagliflozin"
+     },
+     {
+      "attrName": "Relation",
+      "attrValue": "DIRECT"
+     },
+     {
+      "attrName": "SourceUrl",
+      "attrValue": "https://rxnav.nlm.nih.gov/id/rxnorm/1545653"
+     }
+    ]
+   },
+   {
+    "minConcept": {
+     "rxcui": "1551291",
+     "name": "dulaglutide",
+     "tty": "IN"
+    },
+    "nodeAttr": [
+     {
+      "attrName": "SourceId",
+      "attrValue": "1551291"
+     },
+     {
+      "attrName": "SourceName",
+      "attrValue": "dulaglutide"
+     },
+     {
+      "attrName": "Relation",
+      "attrValue": "DIRECT"
+     },
+     {
+      "attrName": "SourceUrl",
+      "attrValue": "https://rxnav.nlm.nih.gov/id/rxnorm/1551291"
+     }
+    ]
+   }
+  ]
+ }
+}

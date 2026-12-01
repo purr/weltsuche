@@ -1,0 +1,49 @@
+{
+ "items": [
+  {
+   "tags": [
+    "python",
+    "list",
+    "web-scraping",
+    "exception",
+    "python-asyncio"
+   ],
+   "is_accepted": false,
+   "answer_count": 0,
+   "question_id": 51746930,
+   "item_type": "question",
+   "score": 0,
+   "excerpt": "I have some code, which makes some API calls with <span class=\"highlight\">asyncio</span> and aiohttp. &hellip; Is it possible to no <span class=\"highlight\">gather</span> the returned <span class=\"highlight\">exceptions</span>, so it returns only the results which worked? Or do I need to clean up the list manually afterwards? &hellip; ",
+   "title": "Asyncio exception handling, possible to not gather exceptions?"
+  },
+  {
+   "tags": [
+    "python",
+    "asynchronous",
+    "exception",
+    "async-await"
+   ],
+   "is_accepted": false,
+   "answer_count": 1,
+   "question_id": 65579733,
+   "item_type": "question",
+   "score": 5,
+   "excerpt": "coroutines that we send to the event loop\ntask_list = [task1(), task2(), task3()]\nres = asyncio.gather(*task_list, return_exceptions=True)\n\nRegarding documentation\n\nIf return_exceptions is True, <span class=\"highlight\">exceptions</span> &hellip; ",
+   "title": "Catch exception in asyncio gather"
+  },
+  {
+   "tags": [
+    "python",
+    "python-3.x"
+   ],
+   "is_accepted": false,
+   "answer_count": 2,
+   "question_id": 54987361,
+   "item_type": "question",
+   "score": 53,
+   "excerpt": "exception when return_exceptions is False, all other awaitable are cancelled (or to be more precise, in case the terminology is not clear to me, the other awaitables do not finish their job):\n\nimport <span class=\"highlight\">asyncio</span> &hellip; not be finished\n             factorial(&#39;B&#39;, 10, raise_exception=True),\n             factorial(&#39;C&#39;, 2)]\n\n    try:\n        results = await asyncio.gather(*tasks)\n        print(&#39;Results:&#39;, results)\n    <span class=\"highlight\">except</span> &hellip; ",
+   "title": "Python asyncio: handling exceptions in gather() - documentation unclear?"
+  }
+ ],
+ "has_more": true
+}

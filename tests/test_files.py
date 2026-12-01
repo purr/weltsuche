@@ -36,7 +36,10 @@ def test_script_lang_and_operators():
 
 
 def test_plan_spends_each_engines_budget_on_the_best_dorks_first():
-    budget, available = BUDGET, set(BUDGET)
+    # an engine without a budget gets no dork; google's budget cut to 1 caps it at one
+    budget, available = {**BUDGET, "google": 1}, set(BUDGET)
+    planned, _ = files_mod.plan("0445110183 DLLA", ["pdf", "xls"], ["en", "ru"], [], {**BUDGET, "google": 0}, available)
+    assert not any("google" in p.engines for p in planned)
     planned, skipped = files_mod.plan("0445110183 DLLA", ["pdf", "xls"], ["en", "ru"], [], budget, available)
     per = {}
     for p in planned:
@@ -58,13 +61,25 @@ def test_plan_hands_a_resting_engines_place_to_the_next_one_up():
     budget, available = {**BUDGET, "bing": 2}, set(BUDGET)
     calm, _ = files_mod.plan("DLLA 150", ["pdf"], ["en"], [], budget, available)
     by = {p.variant: p for p in calm}
-    assert by["index-of"].text == 'intitle:"index of" DLLA pdf' and by["index-of"].engines == ["startpage"]
+    assert by["index-of"].text == 'intitle:"index of" DLLA pdf' and by["index-of"].engines == ["startpage", "google"]
     assert by["index-text"].text == '"index of" "parent directory" DLLA pdf'
     assert by["index-text"].engines == ["yahoo", "duckduckgo"]
     stormy, _ = files_mod.plan("DLLA 150", ["pdf"], ["en"], [], budget, available, {"yahoo"})
     text = next(p for p in stormy if p.variant == "index-text")
     # the resting one keeps its dork (its fallbacks may answer), bing takes its place
     assert text.engines == ["yahoo", "duckduckgo", "bing"]
+
+
+def test_planning_reads_an_engines_breaker_for_the_region_it_searches():
+    # amazon rests per store; read as one amazon breaker, which no rest opens,
+    # a walled amazon.de was planned as up (2026-11-28)
+    class Breakers:
+        async def status(self, name):
+            return (True, "blocked: aws waf", 900) if name == "amazon:amazon.de" else (False, "", 0)
+
+    rt = SimpleNamespace(breakers=Breakers())
+    assert asyncio.run(files_mod._resting(rt, ["amazon", "bing"], "de")) == {"amazon"}
+    assert asyncio.run(files_mod._resting(rt, ["amazon", "bing"], "us")) == set()
 
 
 def test_classify_hits():
@@ -675,7 +690,7 @@ def test_find_files_reads_a_docx_hit(monkeypatch):
     monkeypatch.setattr(fetch_mod, "fetch", fetch)
     reply = files_mod.FilesReply(query="0445110183", files=[
         files_mod.FoundFile(url="https://h.example.net/specs/0445110183.docx", filetype="docx"),
-        files_mod.FoundFile(url="https://h.example.net/specs/0445110183.xls", filetype="xls")])
+        files_mod.FoundFile(url="https://h.example.net/specs/0445110183.dwg", filetype="dwg")])
 
     async def main():
         until = asyncio.get_running_loop().time() + 5
@@ -685,19 +700,18 @@ def test_find_files_reads_a_docx_hit(monkeypatch):
     assert asked == [("https://h.example.net/specs/0445110183.docx", "0445110183")]
     assert [pg.text for pg in out.pages] == ["DLLA 150P1076"]
     note = next(n for n in out.notes if n.startswith("not read:"))
-    assert "not xls" in note and "docx" in note.split(", not ")[0]
+    assert "not dwg" in note and "docx" in note.split(", not ")[0]
 
 
 def test_probe_names_the_file_of_an_encoded_content_disposition():
-    class Resp:
-        status_code = 200
-        url = "https://h.example.net/export?id=5"
-        headers = {"content-type": "application/octet-stream",
-                   "content-disposition": "attachment; filename*=UTF-8''report.csv", "content-length": "120"}
+    resp = SimpleNamespace(status_code=200, url="https://h.example.net/export?id=5",
+                           headers={"content-type": "application/octet-stream",
+                                    "content-disposition": "attachment; filename*=UTF-8''report.csv",
+                                    "content-length": "120"})
 
     class Http:
         async def navigate(self, name, url, **kw):
-            return Resp(), b"", False
+            return resp, b"", False
 
     p = asyncio.run(files_mod.probe(SimpleNamespace(http=Http()), "https://h.example.net/export?id=5"))
     assert (p.filename, p.size, p.status) == ("report.csv", 120, 200)

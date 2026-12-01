@@ -7,11 +7,22 @@ import json
 
 from selectolax.parser import HTMLParser
 
-from .common import ParseError, plain, settle
+from .common import ParseError, answer_shape, hits_of, plain, settle
 
 NAME = "qiita"
 HOME = "https://qiita.com/"
 URL = "https://qiita.com/search"
+
+
+def to_hit(item):
+    tags = ", ".join(t.get("name", "") for t in item.get("tags") or [])
+    facts = [plain(item.get("snippet"))[:200], f"{item.get('likesCount', 0)} likes",
+             (item.get("createdAt") or "")[:10], f"tags: {tags}" if tags else ""]
+    # the address read strictly: an item without its author or uuid was a hit
+    # linking qiita.com//items/None (test 2026-11-28)
+    return {"title": plain(item.get("title")),
+            "url": f"https://qiita.com/{item['author']['urlName']}/items/{item['uuid']}",
+            "snippet": " · ".join(f for f in facts if f)}
 
 
 def parse(html):
@@ -22,21 +33,19 @@ def parse(html):
         return []
     try:
         payload = json.loads(node.text())
-    except ValueError as e:
+    # RecursionError: a payload nested deeper than json reads went past settle
+    # as a weltsuche bug, as it did in decode_json (test 2026-11-28)
+    except (ValueError, RecursionError) as e:
         raise ParseError(f"the search payload is not json: {e}") from e
     if not isinstance(payload, dict):
         # a list or null raised AttributeError, a weltsuche bug in the status (review 2026-11-25)
         raise ParseError(f"the search payload is a json {type(payload).__name__}, not an object")
-    items = (payload.get("searchResult") or {}).get("items") or []
-    hits = []
-    for item in items:
-        user = (item.get("author") or {}).get("urlName", "")
-        tags = ", ".join(t.get("name", "") for t in item.get("tags") or [])
-        facts = [plain(item.get("snippet"))[:200], f"{item.get('likesCount', 0)} likes",
-                 (item.get("createdAt") or "")[:10], f"tags: {tags}" if tags else ""]
-        hits.append({"title": plain(item.get("title")), "url": f"https://qiita.com/{user}/items/{item.get('uuid')}",
-                     "snippet": " · ".join(f for f in facts if f)})
-    return hits
+    # through hits_of: an item of another shape raised AttributeError past
+    # settle, a weltsuche bug (test 2026-11-28). read strictly: an empty page
+    # has its searchResult.items too (seen 2026-11-28), so a payload without
+    # them is drift, not "no results"
+    with answer_shape():
+        return hits_of(NAME, payload["searchResult"]["items"], to_hit)
 
 
 async def search(http, query, lang, region, n):

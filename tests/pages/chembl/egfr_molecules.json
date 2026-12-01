@@ -1,0 +1,57 @@
+{
+ "molecules": [
+  {
+   "first_approval": null,
+   "max_phase": "3.0",
+   "molecule_chembl_id": "CHEMBL2107861",
+   "molecule_properties": null,
+   "molecule_type": "Antibody",
+   "pref_name": "ZALUTUMUMAB"
+  },
+  {
+   "first_approval": null,
+   "max_phase": "2.0",
+   "molecule_chembl_id": "CHEMBL3707294",
+   "molecule_properties": null,
+   "molecule_type": "Antibody",
+   "pref_name": "DEPATUXIZUMAB"
+  },
+  {
+   "first_approval": null,
+   "max_phase": null,
+   "molecule_chembl_id": "CHEMBL4068839",
+   "molecule_properties": {
+    "full_molformula": "C25H24ClN7O2",
+    "full_mwt": "489.97"
+   },
+   "molecule_type": "Small molecule",
+   "pref_name": null
+  },
+  {
+   "first_approval": null,
+   "max_phase": "1.0",
+   "molecule_chembl_id": "CHEMBL5315000",
+   "molecule_properties": null,
+   "molecule_type": "Unknown",
+   "pref_name": "TAK-186"
+  },
+  {
+   "first_approval": null,
+   "max_phase": "2.0",
+   "molecule_chembl_id": "CHEMBL3989970",
+   "molecule_properties": {
+    "full_molformula": "C18H22FN9O2",
+    "full_mwt": "415.43"
+   },
+   "molecule_type": "Small molecule",
+   "pref_name": "MAVELERTINIB"
+  }
+ ],
+ "page_meta": {
+  "limit": 5,
+  "next": "/chembl/api/data/molecule/search.json?limit=5&offset=5&q=EGFR&only=molecule_chembl_id%2Cpref_name%2Cmax_phase%2Cmolecule_type%2Cfirst_approval%2Cmolecule_properties",
+  "offset": 0,
+  "previous": null,
+  "total_count": 50
+ }
+}

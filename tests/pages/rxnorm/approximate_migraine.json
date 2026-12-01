@@ -1,0 +1,130 @@
+{
+ "approximateGroup": {
+  "inputTerm": null,
+  "candidate": [
+   {
+    "rxcui": "2049171",
+    "rxaui": "10279657",
+    "score": "6.386022958660126",
+    "rank": "1",
+    "source": "MMSL"
+   },
+   {
+    "rxcui": "217024",
+    "rxaui": "1178040",
+    "score": "6.386022958660126",
+    "rank": "1",
+    "source": "MMSL"
+   },
+   {
+    "rxcui": "284651",
+    "rxaui": "1358797",
+    "score": "6.386022958660126",
+    "rank": "1",
+    "source": "MMSL"
+   },
+   {
+    "rxcui": "669320",
+    "rxaui": "2603687",
+    "score": "6.386022958660126",
+    "rank": "1",
+    "source": "MMSL"
+   },
+   {
+    "rxcui": "2586870",
+    "rxaui": "12713961",
+    "score": "5.443722876422311",
+    "rank": "5",
+    "source": "MMSL"
+   },
+   {
+    "rxcui": "2689861",
+    "rxaui": "12904989",
+    "score": "5.443722876422311",
+    "rank": "5",
+    "source": "MMSL"
+   },
+   {
+    "rxcui": "261579",
+    "rxaui": "1312746",
+    "score": "5.443722876422311",
+    "rank": "5",
+    "source": "MMSL"
+   },
+   {
+    "rxcui": "217020",
+    "rxaui": "2622957",
+    "score": "5.443722876422311",
+    "rank": "5",
+    "source": "MMSL"
+   },
+   {
+    "rxcui": "2693914",
+    "rxaui": "5036355",
+    "score": "5.443722876422311",
+    "rank": "5",
+    "source": "MMSL"
+   },
+   {
+    "rxcui": "218382",
+    "rxaui": "1180525",
+    "score": "5.295973777770996",
+    "rank": "10",
+    "source": "MMSL"
+   },
+   {
+    "rxcui": "218382",
+    "rxaui": "1180526",
+    "score": "5.295973777770996",
+    "rank": "10",
+    "name": "Migratine",
+    "source": "RXNORM"
+   },
+   {
+    "rxcui": "1865299",
+    "rxaui": "8724690",
+    "score": "5.096581065177918",
+    "rank": "12",
+    "source": "GS"
+   },
+   {
+    "rxcui": "1178713",
+    "rxaui": "3840721",
+    "score": "5.034261013984681",
+    "rank": "13",
+    "name": "Migratine Pill",
+    "source": "RXNORM"
+   },
+   {
+    "rxcui": "1178712",
+    "rxaui": "3840720",
+    "score": "4.810564491102816",
+    "rank": "14",
+    "name": "Migratine Oral Product",
+    "source": "RXNORM"
+   },
+   {
+    "rxcui": "1865299",
+    "rxaui": "8712676",
+    "score": "4.722645026447297",
+    "rank": "15",
+    "name": "Migraine Pack KIT",
+    "source": "MTHSPL"
+   },
+   {
+    "rxcui": "209468",
+    "rxaui": "2657826",
+    "score": "4.250380523802567",
+    "rank": "16",
+    "source": "GS"
+   },
+   {
+    "rxcui": "209468",
+    "rxaui": "2657899",
+    "score": "4.250380523802567",
+    "rank": "16",
+    "source": "GS"
+   }
+  ]
+ }
+}

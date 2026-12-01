@@ -8,9 +8,9 @@ import logging
 import pytest
 
 from tests.helpers import config
-from weltsuche import app, proc, settings
+from weltsuche import app, ocr, proc, settings, state
 from weltsuche import search as search_mod
-from weltsuche.models import SearchReply
+from weltsuche.models import Hit, SearchReply
 
 
 @pytest.fixture
@@ -154,6 +154,61 @@ def test_call_refuses_an_argument_the_tool_does_not_take(tmp_path, bare_root, no
     # a refused call exits as failed: it printed its error and exited 0 (review 2026-11-25)
     assert app.run(["--data", str(tmp_path), "call", "search", '{"query": "x", "engine": "bing"}']) == app.FAILED
     assert "engine" in json.loads(capsys.readouterr().out)["error"]
+
+
+def test_ocr_models_that_download_are_kept_in_the_data_folder(tmp_path, monkeypatch, bare_root, no_cap):
+    bare_root()
+
+    async def done(args, config, data_dir):
+        return app.OK
+    monkeypatch.setattr(app, "_command", done)
+    monkeypatch.setattr(ocr, "_FOLDER", None)
+    assert app.run(["--data", str(tmp_path), "status"]) == app.OK
+    assert ocr._FOLDER == tmp_path / "ocr"
+
+
+def test_check_warns_where_ocr_cannot_run(tmp_path, monkeypatch, capsys):
+    # a warning, not one of the problems that fail the check: everything but scans still works
+    def missing():
+        raise ocr.OcrError("ocr is not available on macos on intel: onnxruntime builds no wheel for it")
+    monkeypatch.setattr(ocr, "status", missing)
+    _, path, _ = settings.load(tmp_path)
+    app.check(config(), path, [], tmp_path)
+    line = next(line for line in capsys.readouterr().out.splitlines() if " ocr " in line)
+    assert line.split(None, 1) == ["!", "ocr                ocr is not available on macos on intel: onnxruntime builds no "
+                                        "wheel for it"]
+
+
+def test_check_names_the_ocr_engine(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(ocr, "_FOLDER", tmp_path / "ocr")
+    _, path, _ = settings.load(tmp_path)
+    app.check(config(), path, [], tmp_path)
+    line = next(line for line in capsys.readouterr().out.splitlines() if " ocr " in line)
+    assert line.split(None, 1)[0] == "✓"
+    assert "pp-ocrv6 small (chinese, english, japanese, latin scripts); east slavic downloads on first use (8 mb), " \
+           "korean downloads on first use (13 mb)" in line and "telemetry off" in line
+
+
+def test_status_names_an_engine_paced_wider_than_its_floor(tmp_path, bare_root, no_cap, capsys):
+    bare_root()
+    b = state.Breakers(tmp_path / "state.json")
+    b._reserve(state.turns("brave"), state.Pacing(15.0, 300.0, 10))
+    b._open("brave", 0, "rate limited: http 429 from https://search.brave.com/search")
+    b._close()
+    assert app.run(["--data", str(tmp_path), "status"]) == app.OK
+    line = next(line for line in capsys.readouterr().out.splitlines() if "brave paced" in line)
+    assert line.split(None, 3)[3] == ("searches 30s apart, up from 15s after 1 rate limit or block (0 searches "
+                                      "since); last: rate limited: http 429 from https://search.brave.com/search")
+
+
+def test_search_output_names_a_hits_doi_after_its_url(capsys):
+    hits = [Hit(title="a paper", url="https://e.org/article/1", snippet="the abstract", engines=["crossref", "openalex"],
+                doi="10.1000/XYZ.1"),
+            Hit(title="a page", url="https://e.org/page", snippet="text", engines=["bing"])]
+    app._print_search(SearchReply(query="q", lang="en", region="us", results=hits, engines=[], summary="2 results"))
+    lines = [line for line in capsys.readouterr().out.splitlines() if line.startswith((" 1.", " 2.", "    "))]
+    assert lines == [" 1. a paper", "    https://e.org/article/1  doi:10.1000/xyz.1", "    [crossref, openalex] the abstract",
+                     " 2. a page", "    https://e.org/page", "    [bing] text"]
 
 
 def test_top_error_reads_a_tools_error_reply():

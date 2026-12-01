@@ -1,0 +1,189 @@
+{
+ "crates": [
+  {
+   "name": "serde",
+   "updated_at": "2026-07-18T23:05:13.266456Z",
+   "recent_downloads": 469672539,
+   "default_version": "1.0.229",
+   "max_version": "1.0.229",
+   "description": "A generic serialization/deserialization framework",
+   "exact_match": true
+  },
+  {
+   "name": "serde-saphyr",
+   "updated_at": "2026-11-18T17:29:51.155259Z",
+   "recent_downloads": 18717426,
+   "default_version": "2.2.0",
+   "max_version": "3.0.0-rc.1",
+   "description": "YAML (de)serializer for Serde, emphasizing panic-free parsing, fast builds and good error reporting. Supports properties, include, tag and comment capture",
+   "exact_match": false
+  },
+  {
+   "name": "clickhouse",
+   "updated_at": "2026-10-13T08:26:54.451769Z",
+   "recent_downloads": 6391985,
+   "default_version": "0.15.3",
+   "max_version": "0.15.3",
+   "description": "Official Rust client for ClickHouse DB",
+   "exact_match": false
+  },
+  {
+   "name": "serde_yml",
+   "updated_at": "2026-05-27T22:51:08.150617Z",
+   "recent_downloads": 3792257,
+   "default_version": "0.0.13",
+   "max_version": "0.0.13",
+   "description": "DEPRECATED — `serde_yml` is unmaintained. This release is a thin compatibility shim that forwards every call to `noyalib` (a pure-Rust, `#![forbid(unsafe_code)]` YAML library). Please migrate to `noyalib`.\n",
+   "exact_match": false
+  },
+  {
+   "name": "serde_valid",
+   "updated_at": "2026-10-04T03:10:38.836129Z",
+   "recent_downloads": 1222320,
+   "default_version": "3.2.0",
+   "max_version": "3.2.0",
+   "description": "JSON Schema based validation tool using serde.",
+   "exact_match": false
+  },
+  {
+   "name": "serde_toon_format",
+   "updated_at": "2026-09-29T07:13:15.375524Z",
+   "recent_downloads": 295620,
+   "default_version": "0.2.0",
+   "max_version": "0.2.0",
+   "description": "Serde-compatible TOON v4.1 encoder/decoder",
+   "exact_match": false
+  },
+  {
+   "name": "serde_json",
+   "updated_at": "2026-10-11T15:31:46.076577Z",
+   "recent_downloads": 473005764,
+   "default_version": "1.0.154",
+   "max_version": "1.0.154",
+   "description": "A JSON serialization file format",
+   "exact_match": false
+  },
+  {
+   "name": "yaml_serde",
+   "updated_at": "2026-08-18T16:56:51.839798Z",
+   "recent_downloads": 6664698,
+   "default_version": "0.10.7",
+   "max_version": "0.10.7",
+   "description": "serde_yaml maintained by The YAML Organization",
+   "exact_match": false
+  },
+  {
+   "name": "serde_json_borrow",
+   "updated_at": "2025-09-30T11:27:45.334722Z",
+   "recent_downloads": 193268,
+   "default_version": "0.9.0",
+   "max_version": "0.9.0",
+   "description": "Provides JSON deserialization into a borrowed DOM",
+   "exact_match": false
+  },
+  {
+   "name": "rust_decimal",
+   "updated_at": "2026-09-02T00:43:11.457502Z",
+   "recent_downloads": 47586342,
+   "default_version": "1.43.0",
+   "max_version": "1.43.0",
+   "description": "Decimal number implementation written in pure Rust suitable for financial and fixed-precision calculations.",
+   "exact_match": false
+  },
+  {
+   "name": "rust_decimal_macros",
+   "updated_at": "2026-01-14T04:29:49.781840Z",
+   "recent_downloads": 7539526,
+   "default_version": "1.40.0",
+   "max_version": "1.40.0",
+   "description": "Shorthand macros to assist creating Decimal types.",
+   "exact_match": false
+  },
+  {
+   "name": "serde_yaml_bw",
+   "updated_at": "2026-09-07T16:47:48.408005Z",
+   "recent_downloads": 197255,
+   "default_version": "2.5.8",
+   "max_version": "2.5.8",
+   "description": "YAML support for Serde with an emphasis on panic-free parsing (including malformed YAML).",
+   "exact_match": false
+  },
+  {
+   "name": "serde_with",
+   "updated_at": "2026-11-19T22:06:28.954262Z",
+   "recent_downloads": 120510952,
+   "default_version": "3.25.0",
+   "max_version": "3.25.0",
+   "description": "Custom de/serialization functions for Rust's serde",
+   "exact_match": false
+  },
+  {
+   "name": "serde_with_macros",
+   "updated_at": "2026-11-19T22:06:23.628575Z",
+   "recent_downloads": 117626985,
+   "default_version": "3.25.0",
+   "max_version": "3.25.0",
+   "description": "proc-macro library for serde_with",
+   "exact_match": false
+  },
+  {
+   "name": "serde-reflection",
+   "updated_at": "2026-11-17T05:02:58.400112Z",
+   "recent_downloads": 546482,
+   "default_version": "0.7.0",
+   "max_version": "0.7.0",
+   "description": "Extract representations of Serde data formats",
+   "exact_match": false
+  },
+  {
+   "name": "ron",
+   "updated_at": "2026-10-28T08:18:43.442639Z",
+   "recent_downloads": 25118551,
+   "default_version": "0.12.3",
+   "max_version": "0.12.3",
+   "description": "Rusty Object Notation",
+   "exact_match": false
+  },
+  {
+   "name": "serde-wasm-bindgen",
+   "updated_at": "2024-02-27T21:32:21.678632Z",
+   "recent_downloads": 20178340,
+   "default_version": "0.6.5",
+   "max_version": "0.6.5",
+   "description": "Native Serde adapter for wasm-bindgen",
+   "exact_match": false
+  },
+  {
+   "name": "toml-span",
+   "updated_at": "2026-10-02T10:22:02.034304Z",
+   "recent_downloads": 7155266,
+   "default_version": "0.7.2",
+   "max_version": "0.7.2",
+   "description": "Toml parser and deserializer that preserves span information",
+   "exact_match": false
+  },
+  {
+   "name": "serde_html_form",
+   "updated_at": "2026-11-27T13:53:07.866442Z",
+   "recent_downloads": 10925203,
+   "default_version": "0.4.2",
+   "max_version": "0.4.2",
+   "description": "(De-)serialization support for the `application/x-www-form-urlencoded` format",
+   "exact_match": false
+  },
+  {
+   "name": "serde_yaml_ng",
+   "updated_at": "2024-05-26T19:57:45.710414Z",
+   "recent_downloads": 18875433,
+   "default_version": "0.10.0",
+   "max_version": "0.10.0",
+   "description": "YAML data format for Serde",
+   "exact_match": false
+  }
+ ],
+ "meta": {
+  "total": 26706,
+  "next_page": null,
+  "prev_page": null
+ }
+}

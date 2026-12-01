@@ -35,6 +35,30 @@ _PRE = re.compile(f"{_PRE_OPEN}(\\d+){_PRE_CLOSE}")
 _DENSE = re.compile("[\u1100-\u11ff\u3000-\u30ff\u3130-\u318f\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af"
                     "\uf900-\ufaff\uff00-\uffef\U00020000-\U0003134f]")
 
+# the control characters xml 1.0 forbids: the c0 range but tab, line feed and
+# carriage return. fetch leaves them out of a feed before it parses it
+XML_CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+# those and DEL, which xml allows, so a feed keeps it: what text taken from an
+# answer loses (projects._s), and a site search's query
+CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+# invisible marks that copy-pasted arabic or hebrew text and some editors
+# carry: direction marks, embeddings and isolates, the zero-width space, the
+# word joiner, the bom. no engine indexes them, and in front of an operator
+# they hid it ("\u200fsite:aljazeera.net" was one word, found 2026-11-24), so
+# the dork tokenizer reads them as spaces; the titles and snippets of engines
+# and site searches lose them (5 of 6 daum snippets held runs of U+200B, a
+# so360 title one between two words, 2026-11-28). the zero-width (non-)joiners
+# are no marks: persian and indic words and emoji sequences are spelled with
+# them (projects._asked made two words of a persian one, found 2026-11-28)
+INVISIBLE_MARKS = frozenset(map(chr, [0x200B, 0x200E, 0x200F, *range(0x202A, 0x202F), 0x2060,
+                                      *range(0x2066, 0x206A), 0xFEFF]))
+# str.translate's table that takes the marks out of a title or snippet
+NO_MARKS = dict.fromkeys(map(ord, INVISIBLE_MARKS))
+# what a pasted query loses (projects._asked): the marks, the soft hyphen and
+# the invisible operators, which sit inside a word where no engine finds it
+INVISIBLE_CHARS = re.compile("[" + "".join(sorted(INVISIBLE_MARKS | {chr(0xAD), *map(chr, range(0x2061, 0x2065))})) + "]")
+
 _HEADER_CHARSET = re.compile(r"charset\s*=\s*[\"']?\s*([\w.:-]+)", re.I)
 _META_CHARSET = re.compile(rb"<meta[^>]+charset\s*=\s*[\"']?\s*([\w.:-]+)", re.I)
 
@@ -113,19 +137,54 @@ def _spaced(ch):
     return ch.isalnum() and ord(ch) < 0x2E80
 
 
-def _touching(node):
+def _touching(node, last, first):
     """whether the inline element `node` touches a following inline element
     with no whitespace between them where letters or digits meet:
     "<a>Home</a><a>About</a>" in minified markup is two words that css keeps
-    apart, not "HomeAbout". cjk never counts."""
+    apart, not "HomeAbout". cjk never counts. `last` and `first` are each
+    node's last and first character (_ends)."""
     nxt = node.next
     # lexbor names a comment "-comment" where modest said "_comment" (2026-11-24)
     while nxt is not None and nxt.is_comment_node:
         nxt = nxt.next
     if nxt is None or nxt.tag not in _INLINE_SET:
         return False
-    left, right = node.text(deep=True), nxt.text(deep=True)
-    return bool(left and right) and _spaced(left[-1]) and _spaced(right[0])
+    left, right = last.get(node.mem_id, ""), first.get(nxt.mem_id, "")
+    return bool(left and right) and _spaced(left) and _spaced(right)
+
+
+def _ends(body):
+    """the last and the first character of each node's text, by mem_id, in
+    one walk from the leaves up. _touching read text(deep=True) of both
+    neighbours, which made deeply nested inline tags quadratic (20,000 nested
+    spans took 31 s, 2026-11-24); its characters, not its letters, decide:
+    "foo.bar" across two links stays one word (2026-11-28)."""
+    last, first = {}, {}
+    stack = [(body, False)]
+    while stack:
+        node, below_done = stack.pop()
+        if not below_done:
+            stack.append((node, True))
+            child = node.last_child
+            while child is not None:
+                stack.append((child, False))
+                child = child.prev
+        elif node.is_text_node:
+            text = node.text_content or ""
+            if text:
+                last[node.mem_id], first[node.mem_id] = text[-1], text[0]
+        else:
+            child = node.last_child
+            while child is not None and child.mem_id not in last:
+                child = child.prev
+            if child is not None:
+                last[node.mem_id] = last[child.mem_id]
+            child = node.child
+            while child is not None and child.mem_id not in first:
+                child = child.next
+            if child is not None:
+                first[node.mem_id] = first[child.mem_id]
+    return last, first
 
 
 def outermost(nodes, scope):
@@ -186,6 +245,8 @@ def visible_text(html, _nested=False):
     for node in [n for n in body.css("pre") if not _inside_pre(n)]:
         pres.append(node.text(deep=True, separator="", strip=False).strip("\n"))
         node.replace_with(f"{_PRE_OPEN}{len(pres) - 1}{_PRE_CLOSE}")
+    # read before the pass below inserts its spaces, as text() read them
+    last, first = _ends(body)
     # one pass, no separator in the text below: a block is a line of its own
     # (before and after it: "intro<div>..." is two lines, as a browser shows
     # it), every other element that is not inline (a table cell, a button,
@@ -196,7 +257,7 @@ def visible_text(html, _nested=False):
     for node in body.css("*"):
         tag = node.tag
         if tag in _INLINE_SET:
-            if _touching(node):
+            if _touching(node, last, first):
                 node.insert_after(" ")
         elif tag in _BLOCK_SET:
             node.insert_before("\n")

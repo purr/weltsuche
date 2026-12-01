@@ -1,0 +1,153 @@
+{
+ "drugMemberGroup": {
+  "drugMember": [
+   {
+    "minConcept": {
+     "rxcui": "301542",
+     "name": "rosuvastatin",
+     "tty": "IN"
+    },
+    "nodeAttr": [
+     {
+      "attrName": "SourceId",
+      "attrValue": "413KH5ZJ73"
+     },
+     {
+      "attrName": "SourceName",
+      "attrValue": "ROSUVASTATIN"
+     },
+     {
+      "attrName": "Relation",
+      "attrValue": "DIRECT"
+     }
+    ]
+   },
+   {
+    "minConcept": {
+     "rxcui": "36567",
+     "name": "simvastatin",
+     "tty": "IN"
+    },
+    "nodeAttr": [
+     {
+      "attrName": "SourceId",
+      "attrValue": "AGG2FN16EV"
+     },
+     {
+      "attrName": "SourceName",
+      "attrValue": "SIMVASTATIN"
+     },
+     {
+      "attrName": "Relation",
+      "attrValue": "DIRECT"
+     }
+    ]
+   },
+   {
+    "minConcept": {
+     "rxcui": "41127",
+     "name": "fluvastatin",
+     "tty": "IN"
+    },
+    "nodeAttr": [
+     {
+      "attrName": "SourceId",
+      "attrValue": "4L066368AS"
+     },
+     {
+      "attrName": "SourceName",
+      "attrValue": "FLUVASTATIN"
+     },
+     {
+      "attrName": "Relation",
+      "attrValue": "DIRECT"
+     }
+    ]
+   },
+   {
+    "minConcept": {
+     "rxcui": "42463",
+     "name": "pravastatin",
+     "tty": "IN"
+    },
+    "nodeAttr": [
+     {
+      "attrName": "SourceId",
+      "attrValue": "KXO2KT9N0G"
+     },
+     {
+      "attrName": "SourceName",
+      "attrValue": "PRAVASTATIN"
+     },
+     {
+      "attrName": "Relation",
+      "attrValue": "DIRECT"
+     }
+    ]
+   },
+   {
+    "minConcept": {
+     "rxcui": "6472",
+     "name": "lovastatin",
+     "tty": "IN"
+    },
+    "nodeAttr": [
+     {
+      "attrName": "SourceId",
+      "attrValue": "9LHU78OQFD"
+     },
+     {
+      "attrName": "SourceName",
+      "attrValue": "LOVASTATIN"
+     },
+     {
+      "attrName": "Relation",
+      "attrValue": "DIRECT"
+     }
+    ]
+   },
+   {
+    "minConcept": {
+     "rxcui": "83367",
+     "name": "atorvastatin",
+     "tty": "IN"
+    },
+    "nodeAttr": [
+     {
+      "attrName": "SourceId",
+      "attrValue": "A0JWA85V8F"
+     },
+     {
+      "attrName": "SourceName",
+      "attrValue": "ATORVASTATIN"
+     },
+     {
+      "attrName": "Relation",
+      "attrValue": "DIRECT"
+     }
+    ]
+   },
+   {
+    "minConcept": {
+     "rxcui": "861634",
+     "name": "pitavastatin",
+     "tty": "IN"
+    },
+    "nodeAttr": [
+     {
+      "attrName": "SourceId",
+      "attrValue": "M5681Q5F9P"
+     },
+     {
+      "attrName": "SourceName",
+      "attrValue": "PITAVASTATIN"
+     },
+     {
+      "attrName": "Relation",
+      "attrValue": "DIRECT"
+     }
+    ]
+   }
+  ]
+ }
+}

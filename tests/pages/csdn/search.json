@@ -1,0 +1,29 @@
+{
+ "total": 227382,
+ "result_vos": [
+  {
+   "title": "<em>Python</em>爬虫之<em>异步</em>爬虫",
+   "description": "本文围绕<em>Python</em><em>异步</em>爬虫展开，先介绍协程基本原理，包括阻塞、非阻塞、同步、<em>异步</em>等概念，以及协程用法和实现。接着讲解aiohttp库的使用，如基本实例、URL参数设置、请求类型等。最后通过实战案例，展示如何用aiohttp<em>异步</em>爬取网站数据，包括列表页和详情页。",
+   "view": "1893",
+   "nickname": "恐龙让Lee",
+   "type": "blog",
+   "url": "https://blog.csdn.net/lerp020321/article/details/137212658?ops_request_misc=elastic_search_misc&request_id=00000000000000000000000000000000&biz_id=0&utm_medium=distribute.pc_search_result.none-task-blog-2~all~ElasticSearch~search_v2-1-137212658-null-null.541^v3^control&utm_term=python%20%E5%BC%82%E6%AD%A5"
+  },
+  {
+   "title": "<em>python</em><em>异步</em>处理请求_<em>Python</em> <em>异步</em>请求",
+   "description": "这篇博客介绍了<em>Python</em>中使用requests进行同步下载漫画图片的阻塞方式，然后通过asyncio和aiohttp实现<em>异步</em>下载，接着比较了线程方式的<em>异步</em>请求和使用concurrent.futures的线程池下载，实验结果显示线程方式<em>异步</em>下载速度最快。",
+   "view": "2008",
+   "nickname": "鹏程写作学院",
+   "type": "blog",
+   "url": "https://blog.csdn.net/weixin_32972053/article/details/112992562?ops_request_misc=elastic_search_misc&request_id=00000000000000000000000000000000&biz_id=0&utm_medium=distribute.pc_search_result.none-task-blog-2~all~ElasticSearch~search_v2-2-112992562-null-null.541^v3^control&utm_term=python%20%E5%BC%82%E6%AD%A5"
+  },
+  {
+   "title": "<em>python</em>实现自己的<em>异步</em>IO等<em>异步</em>操作",
+   "description": "博客介绍了如何在<em>Python</em>中实现协程和<em>异步</em>操作，通过引用廖雪峰的教程来理解协程的概念，并探讨了如何在实际中使用<em>异步</em>IO，特别是利用`loop.run_in_executor`在消息循环中执行自定义函数，例如在爬虫场景中替换为`requests.get`。",
+   "view": "3462",
+   "nickname": "Pcject",
+   "type": "blog",
+   "url": "https://blog.csdn.net/j_object/article/details/79626229?ops_request_misc=elastic_search_misc&request_id=00000000000000000000000000000000&biz_id=0&utm_medium=distribute.pc_search_result.none-task-blog-2~all~ElasticCommercialInsert~search_v2-3-79626229-null-null.541^v3^control&utm_term=python%20%E5%BC%82%E6%AD%A5"
+  }
+ ]
+}

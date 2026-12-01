@@ -1,0 +1,40 @@
+[
+ {
+  "description": "Android client application",
+  "path_with_namespace": "fdroid/fdroidclient",
+  "topics": [
+   "android",
+   "app store",
+   "fdroid",
+   "repository"
+  ],
+  "web_url": "https://gitlab.com/fdroid/fdroidclient",
+  "star_count": 2701,
+  "last_activity_at": "2026-11-28T09:44:44.780Z"
+ },
+ {
+  "description": "Data for the main F-Droid repository at https://f-droid.org\r\n",
+  "path_with_namespace": "fdroid/fdroiddata",
+  "topics": [
+   "android",
+   "apps",
+   "fdroid"
+  ],
+  "web_url": "https://gitlab.com/fdroid/fdroiddata",
+  "star_count": 1270,
+  "last_activity_at": "2026-11-28T11:48:24.801Z"
+ },
+ {
+  "description": "Tools for managing builds, indexes, updates, and deployments for F-Droid repositories.",
+  "path_with_namespace": "fdroid/fdroidserver",
+  "topics": [
+   "android",
+   "apk",
+   "fdroid",
+   "python"
+  ],
+  "web_url": "https://gitlab.com/fdroid/fdroidserver",
+  "star_count": 448,
+  "last_activity_at": "2026-11-26T15:01:26.831Z"
+ }
+]

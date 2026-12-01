@@ -16,10 +16,9 @@ from .. import jsonshape
 from .. import net, nextcalls
 from .. import search as search_mod
 from ..models import FetchReply, FetchRequest, reply_json
-from ..projects import CONTROL_CHARS
-from ..text import decode_html
-from .feeds import _parsed, rss_hits, usable
-from .forms import defaults, form_methods, pattern_methods
+from ..text import CONTROL_CHARS, decode_html
+from .feeds import _parsed, gitflic_hits, rss_hits, usable
+from .forms import defaults, form_methods, gitflic_method, pattern_methods
 from .htmlhits import NO_ECHO, challenge, home_links, html_hits, looks_scripted, thin_home
 from .indexes import docs_search, _parse_index, sphinx_search
 from .models import _COUNT_CAP, _NOT_THERE, SIGN_IN, _Drift, Method, Outcome, SiteHit, SiteSearchReply
@@ -47,8 +46,10 @@ RESULT_TTL_S = 6 * 3600
 DEGRADED_TTL_S = 15 * 60
 # the whole call, the pages read included. a slow site, slow engines and
 # read=3 made one call of 240 s (2026-11-24: 100 s own search, 60 s engines,
-# the pages after with no bound at all); a model waits idle for all of it
-CALL_DEADLINE_S = 110
+# the pages after with no bound at all); a model waits idle for all of it.
+# it is config.py's CALL_DEADLINE_S, the bound every tool call keeps: a
+# constant of its own here outlived a lower setting, and the server cut the
+# call with a bare error (review 2026-11-30)
 # the site's own search (discovery, its tries, browser renders) gets at most
 # this, and never so much that the web engines get less than WEB_MIN_S and
 # the pages (read>0) less than PAGES_MIN_S of the call
@@ -94,8 +95,22 @@ ALGOLIA_GAP_S = 1.0
 # the web engines alone
 FAMILIES = ("auto", "web", "opensearch", "discourse", "mediawiki", "wordpress", "woocommerce", "shopify", "phpbb",
             "vbulletin", "xenforo", "invision", "smf", "mybb", "discuz", "flarum", "nodebb", "lemmy", "mastodon",
-            "gitea", "gitlab", "ghost", "magento", "prestashop", "algolia", "readthedocs", "sphinx", "mkdocs",
+            "gitea", "gitlab", "gitflic", "ghost", "magento", "prestashop", "algolia", "readthedocs", "sphinx", "mkdocs",
             "mdbook", "jsonindex", "form", "pattern")
+
+# gitflic's own ui as gitflic.ru showed it (2026-11-28): its icon font on the
+# app's pages, the classes of its forms on the front page a guest gets
+_GITFLIC_UI = ("gf-icons-font", 'class="gf-icon ', "gf-counted-input", "gf-custom-checkbox")
+
+
+def _gitflic(html, origin):
+    """gitflic's project search, for a page of gitflic (gitflic.ru or a
+    server of its own): its name and a class of its own ui in the page. the
+    app's search form sends q to /search/project (2026-11-28)."""
+    low = html.lower()
+    if "gitflic" not in low or not any(m in low for m in _GITFLIC_UI):
+        return []
+    return [gitflic_method(origin + "/")]
 
 
 # parsed indexes this process holds, by url: a docs index is downloaded
@@ -144,7 +159,7 @@ class _Run:
         self.answered = False
         self._home = None
         now = asyncio.get_running_loop().time()
-        self.end = end if end is not None else now + CALL_DEADLINE_S
+        self.end = end if end is not None else now + _call_s(rt.config)
         reserve = PAGES_MIN_S if read else 0
         self.own_end = min(now + OWN_SEARCH_S, self.end - WEB_MIN_S - reserve)
         self.web_end = self.end - reserve
@@ -160,7 +175,8 @@ class _Run:
         """the runtime for one fetch: FETCH_DEADLINE_S no longer than the
         time left."""
         cap = float(self.rt.config.FETCH_DEADLINE_S)
-        return search_mod.with_limits(self.rt, FETCH_DEADLINE_S=min(cap, max(STEP_MIN_S, self.left(until) - 1)))
+        return search_mod.with_limits(self.rt, FETCH_DEADLINE_S=min(cap, max(STEP_MIN_S, self.left(until) - 1)),
+                                      why=_call_left(self.rt.config))
 
     def home(self):
         if self._home is None:
@@ -169,6 +185,19 @@ class _Run:
 
 
 TIME_UP = "not asked: the time of the site's own search was up"
+
+
+def _call_s(config):
+    """the seconds one site_search call has, its pages included: what every
+    tool's work has (search.call_work_s), so its reply fits the call too
+    (review 2026-12-01)."""
+    return search_mod.call_work_s(config)
+
+
+def _call_left(config):
+    """the words fetch's and the engines' messages name a limit by that
+    this call lowered to the time it had left (search.with_limits' why)."""
+    return f"what was left of site_search's {_call_s(config):g}s"
 
 
 def _unasked(url, why=TIME_UP):
@@ -265,7 +294,8 @@ async def _attempt(run, m):
             return await _try_algolia(run, m)
         if m.kind in ("sphinx", "mkdocs", "mdbook", "jsonindex", "ghost"):
             return await _try_index(run, m)
-        count = min(run.n, _COUNT_CAP.get(m.kind, run.n))
+        cap = _COUNT_CAP.get(m.kind)
+        count = run.n if cap is None else min(run.n, cap)
         offsets = tuple(m.extra.get("offsets") or (1, 1))
         url = fill(m.url, run.query, count, m.encoding, run.lang, offsets)
         human = fill(m.human, run.query, count, m.encoding, run.lang, offsets) if m.human else (url if m.kind == "html" else "")
@@ -302,6 +332,10 @@ async def _attempt(run, m):
                     reason=f"not an rss or atom feed ({page.content_type or 'no content type'})", search_url=human,
                     definitive=True)
             return Outcome(ok=True, hits=hits, search_url=human or url, notes=notes)
+        if m.kind == "gitflic":
+            # its api answers fetch's accept with xml, not json (2026-11-28)
+            hits, total = await asyncio.to_thread(gitflic_hits, page.text, _final(page, url))
+            return Outcome(ok=True, hits=hits, total=total, search_url=human, notes=notes)
         try:
             data = await asyncio.to_thread(_json, page.text)
         except ValueError as e:
@@ -321,9 +355,9 @@ async def _attempt(run, m):
         return Outcome(ok=True, hits=hits, total=total, notes=notes + more, suggestions=suggestions, search_url=human)
     except _Drift as e:
         return Outcome(reason=f"answered, but not as {m.family} does: {e}", definitive=True)
-    except Exception as e:  # noqa: BLE001 - one method's bug must not end the search; logged with its traceback
+    except Exception as e:  # one method's bug must not end the search; logged with its traceback
         log.exception("site_search: %s on %s", m.label, run.t.home)
-        return Outcome(reason=f"internal {type(e).__name__}: {e} (a weltsuche bug; the traceback is in weltsuche.log)")
+        return Outcome(reason=net.bug(e))
 
 
 def _takes(fn, name):
@@ -717,12 +751,13 @@ async def _discover(run):
         """one pure step of discovery in a thread; a fault is a line in tried."""
         try:
             return await asyncio.to_thread(fn, *args)
-        except Exception as e:  # noqa: BLE001 - logged; discovery goes on with the other steps
+        except Exception as e:  # logged; discovery goes on with the other steps
             log.exception("site_search: %s of %s", what, run.home_url)
-            run.tried.append(f"{what}: internal {type(e).__name__}: {e} (a weltsuche bug; the traceback is in weltsuche.log)")
+            run.tried.append(f"{what}: {net.bug(e)}")
             return None
 
     methods += await step("the homepage's platform", detect, html, run.home_url, run.origin, run.charset) or []
+    methods += await step("the homepage's gitflic markers", _gitflic, html, run.origin) or []
     descriptors = await step("the homepage's opensearch links", opensearch_links, html, run.home_url) or []
     if len(descriptors) > 2:
         run.tried.append(f"opensearch: {len(descriptors)} descriptors announced, the first 2 read")
@@ -849,21 +884,21 @@ async def _web(run, why):
     SEARCH_ENGINE_DEADLINE_S, and answers or says it ran out of time."""
     left = run.left(run.web_end)
     if left < STEP_MIN_S:
-        return Outcome(reason=f"the web engines were not asked: the call's {CALL_DEADLINE_S}s were up")
+        return Outcome(reason=f"the web engines were not asked: the call's {_call_s(run.rt.config):g}s were up")
     sites = [run.t.host]
     if not _same_registrable(run.home_url, run.t.origin) and _host(run.home_url):
         sites.append(_host(run.home_url))  # where the site redirects: the engines know it there
     cap = float(run.rt.config.SEARCH_ENGINE_DEADLINE_S)
-    rt = search_mod.with_limits(run.rt, SEARCH_ENGINE_DEADLINE_S=min(cap, max(STEP_MIN_S, left - 2)))
+    rt = search_mod.with_limits(run.rt, SEARCH_ENGINE_DEADLINE_S=min(cap, max(STEP_MIN_S, left - 2)), why=_call_left(run.rt.config))
     try:
         async with asyncio.timeout(left):
             reply = await search_mod.search(rt, run.query, run.lang, None, list(FALLBACK_ENGINES), run.n, None,
                                             sites=sites)
     except TimeoutError:
         return Outcome(reason=f"the web engines did not answer within the {left:.0f}s left of the call")
-    except Exception as e:  # noqa: BLE001 - the fallback's bug must not lose what was tried; logged
+    except Exception as e:  # the fallback's bug must not lose what was tried; logged
         log.exception("site_search: web fallback for %s", run.t.home)
-        return Outcome(reason=f"web engines: internal {type(e).__name__}: {e}")
+        return Outcome(reason=f"web engines: {net.bug(e)}")
     hits = [SiteHit(title=h.title or h.url, url=h.url, snippet=h.snippet) for h in reply.results]
     prefix = urlsplit(run.t.home_dir).path
     if prefix not in ("", "/"):
@@ -902,9 +937,9 @@ async def _suggestions(run):
         if len(found) > SUGGESTIONS_MAX:
             run.tried.append(f"suggestions: {len(found)} given, the first {SUGGESTIONS_MAX} kept")
         return found[:SUGGESTIONS_MAX]
-    except Exception as e:  # noqa: BLE001 - suggestions are a nicety; the reply stands without them; logged
+    except Exception as e:  # suggestions are a nicety; the reply stands without them; logged
         log.exception("site_search: suggestions of %s", run.t.home)
-        run.tried.append(f"suggestions: internal {type(e).__name__}: {e} (a weltsuche bug; the traceback is in weltsuche.log)")
+        run.tried.append(f"suggestions: {net.bug(e)}")
         return []
 
 
@@ -939,21 +974,23 @@ async def _search(run, family):
     except TimeoutError:
         run.passing = True
         run.tried.append(f"the site's own search: stopped after {own_s:.0f}s (discovery and tries together; the rest of "
-                         f"the call's {CALL_DEADLINE_S}s is for the web engines and the pages)")
+                         f"the call's {_call_s(run.rt.config):g}s is for the web engines and the pages)")
     # the site's own search answered, found or not: a web answer after it
     # is the answer, not a stand-in for a search that failed
     run.answered = own is not None and own.ok
     if own is not None and own.ok and own.hits:
         return _reply(run, own, method)
+    # an outcome that answered (ok) comes with the method that gave it (_own)
+    label = method.label if method is not None else ""
     if family != "auto":
         # a method the caller chose answers for itself, found or not
         if own is not None and own.ok:
             reply = _reply(run, own, method)
             return reply.model_copy(update={"suggestions": reply.suggestions or await _suggestions(run),
-                                            "notes": [*reply.notes, f"{method.label} found nothing; method='auto' also asks the web engines"]})
+                                            "notes": [*reply.notes, f"{label} found nothing; method='auto' also asks the web engines"]})
         return _reply(run, own, method, error=f"method={family} did not answer (see tried); method='auto' tries every way")
     if own is not None and own.ok:
-        why = f"{method.label} found nothing"
+        why = f"{label} found nothing"
     elif own is not None and own.pause:
         why = "the site asked for a pause"
     elif own is not None and own.dead:
@@ -970,7 +1007,7 @@ async def _search(run, family):
         reply = _reply(run, web, how=f"site: fallback (web engines; {why})")
     else:
         run.tried.append(web.reason)
-        error = (f"nothing found: {method.label} answered with no results, and the web engines found nothing on {run.t.host}"
+        error = (f"nothing found: {label} answered with no results, and the web engines found nothing on {run.t.host}"
                  if own is not None and own.ok else
                  f"no search of {run.t.host} answered: the site's own search could not be used and the web engines found "
                  f"nothing (see tried)")
@@ -996,14 +1033,15 @@ async def _pages(rt, reply, read, focus, lang, end):
         return [], []
     left = end - asyncio.get_running_loop().time()
     if left < STEP_MIN_S:
-        return [], [f"the top {len(urls)} results were not read: the call's {CALL_DEADLINE_S}s were up (fetch_many reads them)"]
+        return [], [f"the top {len(urls)} results were not read: the call's {_call_s(rt.config):g}s were up (fetch_many reads them)"]
     room = REPLY_MAX_CHARS - len(reply_json(reply)) - PAGE_ENVELOPE_CHARS * len(urls)
     share = max(PAGE_MIN_CHARS, min(6000, min(PAGES_BUDGET_CHARS, room) // len(urls)))
     wanted = reply.query if (focus or "").lower() == "auto" else focus
-    requests = [FetchRequest(url=u, lang=lang, max_chars=share, focus=wanted or None) for u in urls]
+    requests = [FetchRequest.model_validate({"url": u, "lang": lang, "max_chars": share, "focus": wanted or None})
+                for u in urls]
     cap = float(rt.config.FETCH_DEADLINE_S)
     bounded = search_mod.with_limits(rt, FETCH_MANY_DEADLINE_S=max(1.0, left - 2),
-                                     FETCH_DEADLINE_S=min(cap, max(STEP_MIN_S, left - 2)))
+                                     FETCH_DEADLINE_S=min(cap, max(STEP_MIN_S, left - 2)), why=_call_left(rt.config))
     try:
         async with asyncio.timeout(left):
             pages = await fetch_mod.fetch_many(bounded, requests)
@@ -1013,7 +1051,7 @@ async def _pages(rt, reply, read, focus, lang, end):
     late = {id(p) for p in pages if (p.error or "").startswith(("not finished within", "not started within"))}
     if not late:
         return pages, []
-    why = f"not read within the {left:.0f}s left of site_search's {CALL_DEADLINE_S}s; fetch it on its own"
+    why = f"not read within the {left:.0f}s left of site_search's {_call_s(rt.config):g}s; fetch it on its own"
     return ([p.model_copy(update={"error": why}) if id(p) in late else p for p in pages],
             [f"{len(late)} of the {len(urls)} pages were not read in time (see their error)"])
 
@@ -1058,7 +1096,8 @@ def _cached_reply(raw):
     if not isinstance(raw, dict) or not isinstance(raw.get("reply"), dict):
         return None
     try:
-        if time.time() - float(raw.get("stored")) > float(raw.get("ttl")):
+        # float("") of a missing value raises as float(None) of a null one: no reply either way
+        if time.time() - float(raw.get("stored", "")) > float(raw.get("ttl", "")):
             return None
         return SiteSearchReply.model_validate(raw["reply"]).model_copy(update={"cached": True})
     except (TypeError, ValueError):
@@ -1084,7 +1123,7 @@ async def site_search(rt, site, query, lang=None, max_results=20, read=0, focus=
 
 async def _site_search(rt, site, query, lang, max_results, read, focus, fresh, method):
     loop = asyncio.get_running_loop()
-    end = loop.time() + CALL_DEADLINE_S
+    end = loop.time() + _call_s(rt.config)
     notes = []
     query = " ".join(CONTROL_CHARS.sub(" ", _text_arg(query)).split())
     if len(query) > QUERY_MAX_CHARS:
@@ -1117,7 +1156,7 @@ async def _site_search(rt, site, query, lang, max_results, read, focus, fresh, m
     fresh = _flag(fresh)
     focus = _text_arg(focus).strip() or None
     try:
-        async with asyncio.timeout(min(VET_S, CALL_DEADLINE_S)):
+        async with asyncio.timeout(min(VET_S, _call_s(rt.config))):
             await net.vet_url(t.home)
     except net.UnsafeUrl as e:
         return SiteSearchReply(site=t.home, query=query, error=f"refused: {e}", notes=notes)
@@ -1142,12 +1181,11 @@ async def _site_search(rt, site, query, lang, max_results, read, focus, fresh, m
             async with asyncio.timeout_at(end):
                 reply = await _search(run, family)
         except TimeoutError:
-            reply = _reply(run, error=f"timed out after {CALL_DEADLINE_S}s (see tried for what was done); worth one "
+            reply = _reply(run, error=f"timed out after {_call_s(rt.config):g}s (see tried for what was done); worth one "
                                       f"retry, or method='web' for the web engines alone")
         except Exception as e:  # the reply names the failure; the log keeps the traceback
             log.exception("site_search: %s %r", t.home, query)
-            reply = _reply(run, error=f"internal {type(e).__name__}: {e} (a weltsuche bug; the traceback is in weltsuche.log "
-                                      f"in the data folder)")
+            reply = _reply(run, error=net.bug(e))
         if reply.results and not reply.error:
             # the web engines standing in for a site search that failed for
             # a reason that may pass: kept briefly, so the site is asked again
@@ -1162,7 +1200,7 @@ async def _site_search(rt, site, query, lang, max_results, read, focus, fresh, m
         try:
             pages, page_notes = await _pages(rt, reply, read, focus, lang, end)
             reply = reply.model_copy(update={"pages": pages, "notes": [*reply.notes, *page_notes]})
-        except Exception as e:  # noqa: BLE001 - the results stand without the pages; logged
+        except Exception as e:  # the results stand without the pages; logged
             log.exception("site_search: reading the results of %s", t.home)
-            reply = reply.model_copy(update={"notes": [*reply.notes, f"reading the results failed: internal {type(e).__name__}: {e}"]})
+            reply = reply.model_copy(update={"notes": [*reply.notes, f"reading the results failed: {net.bug(e)}"]})
     return reply

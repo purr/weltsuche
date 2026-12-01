@@ -48,6 +48,7 @@ from . import net
 # called, so either can be imported first
 from . import search as search_mod
 from .models import Hit
+from .text import INVISIBLE_MARKS
 
 log = logging.getLogger("weltsuche.dorks")
 
@@ -81,22 +82,15 @@ QUOTES = "\"“”„‟"
 # the colon after an operator's name: chinese and japanese input methods
 # type the full-width one (site：zhihu.com), which hid the operator
 COLONS = ":："
-# invisible marks that copy-pasted arabic or hebrew text and some editors
-# carry: direction marks and embeddings, the zero-width space, the word
-# joiner, the bom. no engine indexes them, and in front of an operator they
-# hid it ("‏site:aljazeera.net" was one word, found 2026-11-24), so the
-# tokenizer reads them as spaces. the zero-width (non-)joiners stay: persian
-# and indic words are spelled with them.
-_INVISIBLE = frozenset("​‎‏‪‫‬‭‮⁠⁦⁧⁨⁩﻿")
 
 
 def _space(c):
-    return c.isspace() or c in _INVISIBLE
+    return c.isspace() or c in INVISIBLE_MARKS
 
 
 def _squash(text):
     """`text` with its runs of spaces and invisible marks as one space."""
-    return " ".join("".join(" " if c in _INVISIBLE else c for c in text).split())
+    return " ".join("".join(" " if c in INVISIBLE_MARKS else c for c in text).split())
 
 
 def _as_text(value):
@@ -419,8 +413,10 @@ MATRIX = {
     "startpage": {"site:": "works 1.00", "-site:": "works 1.00", "filetype:": "works 0.90", "ext:": "partial 0.60",
                   "intitle:": "works 1.00 (control 0.20)",
                   "*": "unknown: its captcha after 7 operator queries 30 s apart; google's documented set applies"},
-    "google": {"site:": "works 1.00",
-               "*": "unknown: http 403 after one or two searches 150 s apart (google throttles this route per ip)"},
+    # google through its search element, measured 2026-11-30, 5 s apart, no refusal
+    "google": {"site:": "works 1.00", "-site:": "works 1.00", "filetype:": "works 1.00", "ext:": "works 1.00",
+               "intitle:": "works 1.00 (control 0.60)", "inurl:": "ignored 0.30 (control 0.40)",
+               "*": "unknown: not measured; google's documented set applies"},
     "duckduckgo": {"site:": "works 1.00", "-site:": "works 1.00", "filetype:": "works 1.00",
                    "ext:": "breaks: an empty page", "intitle:": "breaks: the term vanished (0.00, control 0.40)",
                    "inurl:": "ignored 0.30 (control 0.30)", "intext:": "accepted: the word stayed (0.90)",
@@ -1345,10 +1341,10 @@ def rewrite(query, engine, today=None):
         return Rewrite(engine=engine, query=query)
     try:
         return _rewrite(query, engine, d, today)
-    except Exception as e:  # noqa: BLE001 - a rewrite fault must not cost the search; the query goes as typed
+    except Exception as e:  # a rewrite fault must not cost the search; the query goes as typed
+        log.warning("dorks: the rewrite for %s failed", engine, exc_info=True)
         return Rewrite(engine=engine, query=query,
-                       notes=[f"operators sent as typed: the rewrite for {engine} failed, a weltsuche bug "
-                              f"({type(e).__name__}: {e})"])
+                       notes=[f"operators sent as typed: the rewrite for {engine} failed: {net.bug(e)}"])
 
 
 def _without_and(tokens, d):
@@ -1680,8 +1676,9 @@ def describe(query, engines=None):
         f = filters(text)
         return DorkReply(query=text, operators=infos, engines=per,
                          filters={k: v for k, v in f.items() if v}, notes=notes)
-    except Exception as e:  # noqa: BLE001 - a tool answer never raises; the cause goes to the model
-        return DorkReply(query=text, error=f"internal error, a weltsuche bug: {type(e).__name__}: {e}")
+    except Exception as e:  # a tool answer never raises; the cause goes to the model
+        log.warning("dorks failed", exc_info=True)
+        return DorkReply(query=text, error=net.bug(e, "internal error,"))
 
 
 # -- presets ----------------------------------------------------------------------------
@@ -2153,9 +2150,9 @@ def plan(name, query, lang=None, types=None, limit=None):
                         notes=notes)
     except PresetError as e:
         return DorkPlan(preset=_as_text(name), query=_as_text(query), error=str(e))
-    except Exception as e:  # noqa: BLE001 - a tool answer never raises; the cause goes to the model
-        return DorkPlan(preset=_as_text(name), query=_as_text(query),
-                        error=f"internal error, a weltsuche bug: {type(e).__name__}: {e}")
+    except Exception as e:  # a tool answer never raises; the cause goes to the model
+        log.warning("dork plan failed", exc_info=True)
+        return DorkPlan(preset=_as_text(name), query=_as_text(query), error=net.bug(e, "internal error,"))
 
 
 # -- running a preset -----------------------------------------------------------------
@@ -2251,7 +2248,7 @@ async def dork_search(rt, name, query, lang=None, types=None, limit=None, region
         if p.error:
             return DorkSearchReply(preset=p.preset, query=p.query, lang=p.lang, error=p.error)
         config = rt.config
-        code, _region = search_mod.parse_lang(config, lang, region)
+        code, searched_region = search_mod.parse_lang(config, lang, region)
         notes = list(p.notes)
         picked = search_mod.pick_engines(config, code, _names(engines) or None)
         usable = [e for e in picked if e in DIALECTS]
@@ -2265,7 +2262,10 @@ async def dork_search(rt, name, query, lang=None, types=None, limit=None, region
                          "nothing; name it in engines to ask it anyway")
         free = []
         for e in usable:
-            is_open, reason, left = await rt.breakers.status(getattr(engines_mod.MODULES.get(e), "BREAKER", e))
+            # the breaker of a search in this region, one per store for amazon: amazon's own
+            # breaker, which no rest opens, read as up while the store rested (2026-11-28)
+            breaker = engines_mod.breaker_of(engines_mod.MODULES.get(e), e, searched_region)
+            is_open, reason, left = await rt.breakers.status(breaker)
             if is_open:
                 notes.append(f"{e} left out of the set: resting {left}s ({str(reason)[:120]})")
             else:
@@ -2322,22 +2322,22 @@ async def dork_search(rt, name, query, lang=None, types=None, limit=None, region
                 continue
             if t.exception() is not None:
                 log.warning("dork_search: %s on %s failed", q, e, exc_info=t.exception())
-                runs.append(DorkRun(query=q, engine=e, note=f"internal error, a weltsuche bug: "
-                                                            f"{net.describe(t.exception())}"))
+                runs.append(DorkRun(query=q, engine=e, note=net.bug(t.exception(), "internal error,")))
                 continue
             run, hits = t.result()
             runs.append(run)
             per_engine.append((e, hits))
         weights = {n: getattr(mod, "WEIGHT", 1.0) for n, mod in engines_mod.MODULES.items()}
-        distinct = len({search_mod.normalize_url(h.url) for _, hits in per_engine for h in hits})
-        merged = search_mod.merge(per_engine, n_results, weights)
-        if distinct > len(merged):
-            notes.append(f"{distinct} distinct hits, the best {len(merged)} returned (max_results={n_results})")
+        # counted as merge joins them: by address, doi.org and dx.doi.org links of one doi read as
+        # two hits, and a set with one paper said "2 distinct hits, the best 1 returned" (2026-11-28)
+        found = search_mod.merge(per_engine, sum(len(hits) for _, hits in per_engine), weights)
+        merged = found[:n_results]
+        if len(found) > len(merged):
+            notes.append(f"{len(found)} distinct hits, the best {len(merged)} returned (max_results={n_results})")
         if pending:
             notes.append(f"{len(pending)} of {len(pairs)} runs did not answer within {budget:.0f} s")
         return DorkSearchReply(preset=p.preset, query=p.query, lang=p.lang, queries=p.queries, results=merged,
                                runs=runs, notes=notes)
-    except Exception as e:  # noqa: BLE001 - a tool answer never raises; the cause goes to the model
+    except Exception as e:  # a tool answer never raises; the cause goes to the model
         log.warning("dork_search failed", exc_info=True)
-        return DorkSearchReply(preset=_as_text(name), query=_as_text(query),
-                               error=f"internal error, a weltsuche bug: {type(e).__name__}: {e}")
+        return DorkSearchReply(preset=_as_text(name), query=_as_text(query), error=net.bug(e, "internal error,"))

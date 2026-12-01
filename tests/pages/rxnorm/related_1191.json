@@ -1,0 +1,234 @@
+{
+ "relatedGroup": {
+  "rxcui": null,
+  "conceptGroup": [
+   {
+    "tty": "BN",
+    "conceptProperties": [
+     {
+      "rxcui": "17315",
+      "name": "Alka-Seltzer",
+      "synonym": "",
+      "tty": "BN",
+      "language": "ENG",
+      "suppress": "N",
+      "umlscui": ""
+     },
+     {
+      "rxcui": "202546",
+      "name": "Aspergum",
+      "synonym": "",
+      "tty": "BN",
+      "language": "ENG",
+      "suppress": "N",
+      "umlscui": ""
+     },
+     {
+      "rxcui": "202554",
+      "name": "Ecotrin",
+      "synonym": "",
+      "tty": "BN",
+      "language": "ENG",
+      "suppress": "N",
+      "umlscui": ""
+     },
+     {
+      "rxcui": "215256",
+      "name": "Anacin",
+      "synonym": "",
+      "tty": "BN",
+      "language": "ENG",
+      "suppress": "N",
+      "umlscui": ""
+     },
+     {
+      "rxcui": "215568",
+      "name": "Bayer Aspirin",
+      "synonym": "",
+      "tty": "BN",
+      "language": "ENG",
+      "suppress": "N",
+      "umlscui": ""
+     },
+     {
+      "rxcui": "215770",
+      "name": "Bufferin",
+      "synonym": "",
+      "tty": "BN",
+      "language": "ENG",
+      "suppress": "N",
+      "umlscui": ""
+     },
+     {
+      "rxcui": "2563423",
+      "name": "Vazalore",
+      "synonym": "",
+      "tty": "BN",
+      "language": "ENG",
+      "suppress": "N",
+      "umlscui": ""
+     },
+     {
+      "rxcui": "2723563",
+      "name": "Exaprin Plus",
+      "synonym": "",
+      "tty": "BN",
+      "language": "ENG",
+      "suppress": "N",
+      "umlscui": ""
+     }
+    ]
+   },
+   {
+    "tty": "DF",
+    "conceptProperties": [
+     {
+      "rxcui": "10312",
+      "name": "Delayed Release Oral Tablet",
+      "synonym": "",
+      "tty": "DF",
+      "language": "ENG",
+      "suppress": "N",
+      "umlscui": ""
+     },
+     {
+      "rxcui": "1535727",
+      "name": "Effervescent Oral Tablet",
+      "synonym": "",
+      "tty": "DF",
+      "language": "ENG",
+      "suppress": "N",
+      "umlscui": ""
+     },
+     {
+      "rxcui": "1540453",
+      "name": "Granules for Oral Solution",
+      "synonym": "",
+      "tty": "DF",
+      "language": "ENG",
+      "suppress": "N",
+      "umlscui": ""
+     },
+     {
+      "rxcui": "316942",
+      "name": "Disintegrating Oral Tablet",
+      "synonym": "",
+      "tty": "DF",
+      "language": "ENG",
+      "suppress": "N",
+      "umlscui": ""
+     },
+     {
+      "rxcui": "316943",
+      "name": "Extended Release Oral Capsule",
+      "synonym": "",
+      "tty": "DF",
+      "language": "ENG",
+      "suppress": "N",
+      "umlscui": ""
+     },
+     {
+      "rxcui": "91058",
+      "name": "Chewable Tablet",
+      "synonym": "",
+      "tty": "DF",
+      "language": "ENG",
+      "suppress": "N",
+      "umlscui": ""
+     }
+    ]
+   },
+   {
+    "tty": "IN",
+    "conceptProperties": [
+     {
+      "rxcui": "1191",
+      "name": "aspirin",
+      "synonym": "",
+      "tty": "IN",
+      "language": "ENG",
+      "suppress": "N",
+      "umlscui": ""
+     }
+    ]
+   },
+   {
+    "tty": "MIN",
+    "conceptProperties": [
+     {
+      "rxcui": "135095",
+      "name": "aspirin / codeine",
+      "synonym": "",
+      "tty": "MIN",
+      "language": "ENG",
+      "suppress": "N",
+      "umlscui": ""
+     },
+     {
+      "rxcui": "1811630",
+      "name": "aspirin / omeprazole",
+      "synonym": "",
+      "tty": "MIN",
+      "language": "ENG",
+      "suppress": "N",
+      "umlscui": ""
+     },
+     {
+      "rxcui": "214160",
+      "name": "aspirin / butalbital / caffeine / codeine",
+      "synonym": "",
+      "tty": "MIN",
+      "language": "ENG",
+      "suppress": "N",
+      "umlscui": ""
+     },
+     {
+      "rxcui": "214249",
+      "name": "aspirin / butalbital",
+      "synonym": "",
+      "tty": "MIN",
+      "language": "ENG",
+      "suppress": "N",
+      "umlscui": ""
+     },
+     {
+      "rxcui": "214250",
+      "name": "aspirin / caffeine",
+      "synonym": "",
+      "tty": "MIN",
+      "language": "ENG",
+      "suppress": "N",
+      "umlscui": ""
+     },
+     {
+      "rxcui": "214251",
+      "name": "aspirin / carisoprodol",
+      "synonym": "",
+      "tty": "MIN",
+      "language": "ENG",
+      "suppress": "N",
+      "umlscui": ""
+     },
+     {
+      "rxcui": "214253",
+      "name": "aspirin / hydrocodone",
+      "synonym": "",
+      "tty": "MIN",
+      "language": "ENG",
+      "suppress": "N",
+      "umlscui": ""
+     },
+     {
+      "rxcui": "2394058",
+      "name": "aspirin / menthol",
+      "synonym": "",
+      "tty": "MIN",
+      "language": "ENG",
+      "suppress": "N",
+      "umlscui": ""
+     }
+    ]
+   }
+  ]
+ }
+}

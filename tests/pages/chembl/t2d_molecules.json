@@ -1,0 +1,121 @@
+{
+ "molecules": [
+  {
+   "first_approval": 2019,
+   "max_phase": "4.0",
+   "molecule_chembl_id": "CHEMBL4297862",
+   "molecule_properties": null,
+   "molecule_type": "Protein",
+   "pref_name": "BOTULINUM TOXIN TYPE A"
+  },
+  {
+   "first_approval": 2019,
+   "max_phase": "4.0",
+   "molecule_chembl_id": "CHEMBL4594264",
+   "molecule_properties": null,
+   "molecule_type": "Small molecule",
+   "pref_name": "AIR POLYMER-TYPE A"
+  },
+  {
+   "first_approval": 2021,
+   "max_phase": "4.0",
+   "molecule_chembl_id": "CHEMBL6068381",
+   "molecule_properties": null,
+   "molecule_type": "Vaccine component",
+   "pref_name": "ADENOVIRUS TYPE 26 ENCODING SARS-COV-2 SPIKE GLYCOPROTEIN"
+  },
+  {
+   "first_approval": null,
+   "max_phase": "1.0",
+   "molecule_chembl_id": "CHEMBL4297921",
+   "molecule_properties": null,
+   "molecule_type": "Small molecule",
+   "pref_name": "CARBOMER HOMOPOLYMER TYPE B (ALLYL PENTAERYTHRITOL CROSSLINKED)"
+  },
+  {
+   "first_approval": 2020,
+   "max_phase": "4.0",
+   "molecule_chembl_id": "CHEMBL6068378",
+   "molecule_properties": null,
+   "molecule_type": "Vaccine component",
+   "pref_name": "ADENOVIRUS TYPE 26 ENCODING EBOLA VIRUS GLYCOPROTEIN"
+  },
+  {
+   "first_approval": null,
+   "max_phase": null,
+   "molecule_chembl_id": "CHEMBL4081490",
+   "molecule_properties": {
+    "alogp": null,
+    "aromatic_rings": null,
+    "full_molformula": "C66H105NO10",
+    "full_mwt": "1072.56",
+    "hba": null,
+    "hbd": null,
+    "heavy_atoms": null,
+    "mw_freebase": "1072.56",
+    "np_likeness_score": null,
+    "num_ro5_violations": null,
+    "psa": null,
+    "qed_weighted": null,
+    "ro3_pass": null,
+    "rtb": null
+   },
+   "molecule_type": "Small molecule",
+   "pref_name": null
+  },
+  {
+   "first_approval": null,
+   "max_phase": "-1.0",
+   "molecule_chembl_id": "CHEMBL5315096",
+   "molecule_properties": null,
+   "molecule_type": "Unknown",
+   "pref_name": "CANINE PARAINFLUENZA TYPE-2 VIRUS, STRAIN CPIV-2 BIO 15 (LIVE ATTENUATED)"
+  },
+  {
+   "first_approval": null,
+   "max_phase": "-1.0",
+   "molecule_chembl_id": "CHEMBL5315105",
+   "molecule_properties": null,
+   "molecule_type": "Unknown",
+   "pref_name": "LIVE AROA GENE DELETED ESCHERICHIA COLI, TYPE 078, STRAIN EC34195"
+  },
+  {
+   "first_approval": null,
+   "max_phase": "3.0",
+   "molecule_chembl_id": "CHEMBL4298071",
+   "molecule_properties": null,
+   "molecule_type": "Vaccine component",
+   "pref_name": "HAEMOPHILUS INFLUENZAE TYPE B CAPSULAR POLYSACCHARIDE MENINGOCOCCAL OUTER MEMBRANE PROTEIN CONJUGATE ANTIGEN"
+  },
+  {
+   "first_approval": null,
+   "max_phase": null,
+   "molecule_chembl_id": "CHEMBL5774357",
+   "molecule_properties": {
+    "alogp": null,
+    "aromatic_rings": null,
+    "full_molformula": "C93H157N27O28S3",
+    "full_mwt": "2197.64",
+    "hba": null,
+    "hbd": null,
+    "heavy_atoms": null,
+    "mw_freebase": "2197.64",
+    "np_likeness_score": null,
+    "num_ro5_violations": null,
+    "psa": null,
+    "qed_weighted": null,
+    "ro3_pass": null,
+    "rtb": null
+   },
+   "molecule_type": null,
+   "pref_name": null
+  }
+ ],
+ "page_meta": {
+  "limit": 10,
+  "next": "/chembl/api/data/molecule/search.json?limit=10&offset=10&q=type+2+diabetes&only=molecule_chembl_id%2Cpref_name%2Cmax_phase%2Cmolecule_type%2Cfirst_approval%2Cmolecule_properties",
+  "offset": 0,
+  "previous": null,
+  "total_count": 10000
+ }
+}

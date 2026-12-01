@@ -1,0 +1,16 @@
+{
+ "mechanisms": [
+  {
+   "mechanism_of_action": "Epidermal growth factor receptor erbB1 antagonist",
+   "molecule_chembl_id": "CHEMBL2107861",
+   "parent_molecule_chembl_id": "CHEMBL2107861"
+  }
+ ],
+ "page_meta": {
+  "limit": 6,
+  "next": null,
+  "offset": 0,
+  "previous": null,
+  "total_count": 1
+ }
+}

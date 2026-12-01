@@ -12,15 +12,18 @@ language, dorks, and page reading that does not take no for an answer.
   call. the default for any question that needs sources.
 - `search` / `search_many`: results only, across many engines at once
   (google through startpage and on its own, duckduckgo, brave, bing, yahoo,
-  baidu, so.com, yandex, naver, daum, seznam, marginalia, wikipedia ...),
-  merged and ranked.
+  baidu, so.com, yandex, naver, daum, seznam, wikipedia ...), merged and
+  ranked. marginalia is in no set: ask it by name (in a set once
+  `MARGINALIA_API_KEY` holds a key of your own).
 - `fetch` / `fetch_many`: pages as text, pdfs included, walled sites through
   their apis and frontends (reddit with comments, x, youtube with transcript,
   instagram, tiktok, threads, bluesky, telegram, stack exchange, github).
-  a paywalled publisher page or a doi link comes back as the paper's open
-  copy, a google news link as the publisher's page.
+  a paywalled publisher page or a doi link comes back as the paper's text
+  from `paper`'s routes, a pubmed page as its record and then its open pmc
+  full text, a google news link as the publisher's page.
 - `paper`: a doi, pmid, pmcid, arxiv id or article url in, the metadata and
-  the legally open full text out, with every route tried.
+  the full text out (the open routes first, then sci-hub's mirrors, libgen
+  and anna's archive), with every route tried.
 - `links`: a page's links (filtered by a regex), or a site's whole sitemap.
 - `flights`: google flights, real prices and times, one call.
 - `find_files`: documents on web servers (manuals, datasheets, catalogues,
@@ -45,13 +48,46 @@ language, dorks, and page reading that does not take no for an answer.
   calls in one cookie jar. `inspect` opens the page in the real browser and
   lists those api calls, each with a ready `replay` for `http_request`
   (cookies and tokens go in as `{cookie:NAME}` and `{withheld:NAME}`,
-  filled in by http_request, never shown).
+  filled in by http_request, never shown). every inspect is kept:
+  `inspect(capture="id#n", part=...)` reads a call back,
+  `http_request(from_capture="id#n")` sends it again.
 - `engines_status`: what rests, why, until when.
 
 use WebSearch, WebFetch, the github cli and the session's other tools next to
 it: whichever reaches the answer, and sites with no engine here (`site:`, or
 `fetch` the site's own search page). write every query natively in its
 language; the tools never translate.
+
+## fast answers: the rules
+
+every call answers within about 110 s and then returns what it has, with
+`next` calls for the rest. claude code moves a call past 120 s to the
+background, where most results were never read (2026-11-30). so:
+
+- a fact or a quick check: `search` (or `search_many`, one entry per
+  language) first, then `fetch_many` only on the hits whose snippets fit.
+  this is the fastest way to an answer.
+- `research` for a broad survey across languages: at most 4 queries and
+  `read` 4 per call. more queries or reads run into the 110 s and come back
+  unfinished (5+ queries took 124 s at the median, 3 or fewer 52 s). for
+  more, a second call with what the first taught.
+- only fetch urls seen in a result, a page or a reply. a guessed address (a
+  product id, a doi, a path) is a 404 in most cases: 147 of them were.
+- the summary says every web engine failed or rests: never send the same
+  search again (it fails the same way). switch at once to WebSearch, a
+  domain set (`science`, `dev`, `forums`, `news`, `shopping`, `legal`), or
+  `fetch` a known source.
+- prices: always `engines: ["shopping"]` (or one shop by name) with
+  `region`, `sort` and `price_min`/`price_max`, never a fetch of a shop's
+  search page (`amazon.de/s?k=`): the engines parse the offers, the page is
+  a wall or a script shell. answer with a list of offers and prices.
+- `site_search` only after a `search` with `sites: [...]` came back thin: a
+  site's own search takes 10 to 70 s the first time and failed a third of
+  the time.
+- fetch_many reads one page per site at a time: pages of one site wait for
+  each other (17 s at the median, against 4 s for mixed sites).
+- subagents and parallel calls share the engines' quotas: one `research`
+  per round, domain engines before the web set.
 
 ## spend few calls, few tokens
 
@@ -65,7 +101,8 @@ language; the tools never translate.
   without focus, research gives a page that fits its share whole and a
   longer one (a 40-page pdf) as its passages for the query that found it,
   less the words its title carries when those passages fill the share (a
-  query its title carries whole: its opening passage first).
+  query its title carries whole: its opening passage first; a thread its
+  opening post, a stack exchange question its best answers).
 - small `max_chars` to skim, `read=0` when snippets are enough.
 - batch: every list-shaped tool runs its entries in parallel.
 
@@ -75,7 +112,7 @@ language; the tools never translate.
 |---|---|---|
 | quick | a fact, price, spec, date, "does x exist" | one `search` (or WebSearch); read a page only if snippets disagree |
 | normal | how something works, one product, one error | `research` in english + the language where it lives, read 3-4 |
-| deep | comparisons, buying, travel, "what do people say", medicine, obscure things | `research` in 3-5 languages and engine sets (`deep`, `forums`, `dev`, `science`), read 6-10, then follow `links` and dorks |
+| deep | comparisons, buying, travel, "what do people say", medicine, obscure things | `research` in up to 4 languages and engine sets (`deep`, `forums`, `dev`, `science`), read 4; a second round with what it taught; then `links` and dorks |
 
 escalate when a pass is thin, contradictory or one-sided. obscure and barely
 indexed things are expected to be found: go deep before saying "not found".
@@ -86,16 +123,17 @@ indexed things are expected to be found: go deep before saying "not found".
 |---|---|
 | this repository, installed libraries | Grep, Read, the library's source; no web search |
 | docs, products, news, opinions | `research` in the languages below; `engines: ["deep"]` asks every web engine |
-| forums, what people report | `["forums"]` (reddit, hacker news), `sites: ["reddit.com"]`, naver blog (ko), 5ch (ja), tieba (zh). self-reports are unverified experience: say so, count how many report the same, weigh it against `["science"]` |
+| forums, what people report | `["forums"]` (reddit's own search, recent posts first, and hacker news), `sites: ["reddit.com"]` for a thread famous on the web, naver blog (ko), 5ch (ja), tieba (zh). self-reports are unverified experience: say so, count how many report the same, weigh it against `["science"]` |
 | a set or site engine of the user's own config | its name in `engines`, like a built-in set; `engines_status` lists every engine and set |
 | a library, tool or project | `find_projects` (an idea, or `like` for alternatives); `["code"]` and `["packages"]` searches for more |
 | where code or an error message appears | `["codesearch"]` (github_code, and grepapp for an exact string with no login), the message "in quotes"; `gh search code "..." --repo O/R` for repo or path limits |
 | what developers write | `["dev"]` per language: hacker news, stack overflow, juejin, csdn, v2ex, qiita, zenn, velog, habr |
 | onion services | `["onion"]` (ahmia, darksearch, notevil) through tor, and `fetch` on the `.onion` address itself. the first call downloads tor (the reply says so); "tor is starting" means call again in about 15 s. an onion service often times out: try again later before calling it gone |
-| papers | `["science"]`: pubmed, arxiv, openalex, crossref; `semanticscholar` by name; `paper` reads one paper's open full text |
-| medicine: drugs, trials, labels, genes, proteins, compounds | `["medical"]`: pubmed, europepmc, clinicaltrials, openfda, ema, uniprot, ncbi_gene, chembl, pubchem (`weltsuche-science`) |
+| papers | `["science"]`: pubmed, arxiv, openalex, crossref, europepmc, dblp, inspire, zbmath, plus jstage (ja), cyberleninka (ru), hal (fr), scielo (es, pt); `semanticscholar` and `datacite` by name; `paper` reads one paper's full text |
+| medicine: drugs, trials, labels, genes, proteins, compounds | `["medical"]`: pubmed, europepmc, clinicaltrials, openfda, ema, uniprot, ncbi_gene, chembl, pubchem, iuphar, opentargets, clinpgx, rxclass (`weltsuche-science`) |
+| one compound or target: affinities, interactions, pharmacogenomics, adverse events | `["pharmacology"]`: chembl, pubchem, iuphar, opentargets, dgidb, clinpgx, openfda, faers, ema, rxnorm, rxclass (`weltsuche-science`) |
 | case law, legislation | `["legal"]`: courtlistener, eurlex, bailii, rechtsinformationen; written in the court's language (`weltsuche-legal`) |
-| news, videos, images, books | `["news"]` (google news, bing news) with `time`, `["video"]` (youtube, bilibili for zh), `["images"]` (bing images), `["books"]` (open library) |
+| news, videos, images, books | `["news"]` (google news, bing news; tagesschau for de; gdelt by name) with `time`, `["video"]` (youtube, bilibili for zh), `["images"]` (bing images, openverse, wikimedia commons, with licences), `["books"]` (open library, the text inside its scans, the internet archive; the dnb for de) (`weltsuche-news`) |
 | products, prices, used, stays | `["shopping"]` (amazon, ebay; de adds kleinanzeigen, geizhals, idealo; fr, it, es add idealo) or `airbnb` with `params`; ebay's `sold: true` gives what things sold for. while ebay rests, `site:ebay.de` (the region's site). `fetch` a product, ad or room link for its facts; more in playbooks.md |
 | flights | `flights` (playbooks.md) |
 | documents on servers: manuals, datasheets, tables, internal pdfs | `find_files` with the part number or title and `langs` of the countries that make or use it; `crawl` a directory it found |
@@ -103,7 +141,7 @@ indexed things are expected to be found: go deep before saying "not found".
 | how people phrase it, the model names of a range | `suggest` per language and region, before searching that language |
 | places, opening hours, travel times | `places`, `place_details`, `route`, `distance_matrix` |
 | inside one repository or package | `repo` (overview, tree, files by glob, read, grep); on github the cli is faster: `gh api -H "Accept: application/vnd.github.raw" repos/O/R/contents/PATH`, `gh issue list -R O/R --search "..."`, `gh release list -R O/R` |
-| a page that loads its data from an api | `inspect` the page to see its api calls, then `http_request` with a call's `replay`; or `find` the api's url in the page source |
+| a page that loads its data from an api | `inspect` the page to see its api calls (`search` types into its search box first, `wait_for` waits for a response whose url matches), then `http_request` with a call's `replay` or `from_capture`; or `find` the api's url in the page source |
 
 topic playbooks (travel, shops, science, social media, china/korea/japan,
 code, news): [playbooks.md](playbooks.md). operators per engine:
@@ -126,8 +164,11 @@ week, month, year) as arguments. `sites` and `exclude_sites` become each web
 engine's operators, and they hold on every hit whose address is known,
 whichever engine listed it, as does a `site:` typed into the query: an
 engine that ignored them has its off-site hits left out, and its status says
-so (`google ignored site: for 1 of them`). only an engine's unresolved
-redirect links (google's `/url?`, brave's `/go/v1/`) pass on its word.
+so (`google ignored site: for 1 of them`). the summary counts them over
+every step (`site: ignored by google`), and an engine that ignored them on
+every hit counts as failed, so the search escalates. only an engine's
+unresolved redirect links (brave's `/go/v1/`) pass on its word. `fetch` on
+such a brave link reads the page it leads to.
 `filetype` is checked on every engine's hits. `time` goes only to
 engines with a date filter: `summary` names those without one (wikipedia,
 marginalia, so360, daum, seznam), an engine's status a value it could not
@@ -147,7 +188,7 @@ plain queries with no site in them in the same call as the narrowed ones.
 
 1. frame the question in one line; pick depth, languages, engine sets.
 2. one `research` call: a query per language (and per engine set if
-   needed), `read` 4-10, `focus="auto"`.
+   needed), at most 4 queries, `read` 4, `focus="auto"`.
 3. search again with what the first round taught: the field's own words
    (a community's slang and abbreviations, a compound's code name, a model
    number), the sites the results kept pointing at, the language the best
@@ -173,6 +214,7 @@ reason. a shop engine that refuses this client answers through web engines
 | the reply says | do |
 |---|---|
 | engine `resting Ns` | the others carry the query; a site engine's fallback still answers |
+| every web engine failed or rests | do not repeat the search: WebSearch, a domain set, or another source now |
 | `escalation: <why>` and `escalation <step>: ...` in the summary | every engine asked failed, so the deep set, a results page in the real browser and public searxng instances were tried; or the engines of the global index failed or found nothing while the language's own engines answered, and then only the global index was asked, its hits merged with the others. each step's note says what it found |
 | `next` in a failed or empty reply | concrete calls worth making, never one already tried: take the first that fits |
 | `raw` on an engine, `raw_excerpt` on a page | the first 300 characters of a page nothing could be parsed from: read it to see what the site showed (a wall, a notice, a changed layout) |
@@ -181,10 +223,12 @@ reason. a shop engine that refuses this client answers through web engines
 | `nothing found by x` | rephrase, other words, another language |
 | fetch `error` with `tried` | read `tried`: every route failed for a reason. try `route="browser"` if it was not tried, another url for the same content (mobile site, amp, print view, an api), the archive, or a search for the title |
 | fetch `error` starting `gone:` | the page was removed or moved (a 404, a link sent to the front page, a page saying so); the archives were tried, so search its title for a copy or its new place |
+| a 404 or `gone:` on an address you built yourself (a product id, an asin, a doi, an api path) | the guess was wrong, not the site: never guess an id; take it from a search hit, the site's own search or a listing, then fetch that |
 | a note `the link led to a page of another site` | check it is the page asked for; if not, the page is gone: `route="wayback"` |
 | `timed out` | once more with `rescue=false` or a single `route`; else another source |
-| `not finished within the call's Ns` | fetch that url alone |
+| `not finished within the call's Ns` | fetch that url alone, or take the `next` call |
 | `not started within Ns` (search_many, research) | fewer queries in one call, or the rest in a second call |
+| `stopped after Ns (CALL_DEADLINE_S ...)` | the call asked for too much at once: split it |
 | `partial: true` | incomplete for a passing reason; fetch again if the gap matters |
 | an archived copy (`notes`) | say its date when you cite it |
 | `needs a github login` | the user runs `gh auth login` once |
@@ -196,8 +240,13 @@ engine is normal, and weltsuche spaces its own requests: do not hammer.
 
 ## pdfs
 
-`filetype:pdf` finds them; `fetch` reads the text layer (300 pages), `focus`
-picks a fact. "no text layer" means a scan: download it into the scratchpad
-(`curl -L -o`) and read it with the Read tool, which sees the pages: up to 10
-pages whole, longer pdfs in ranges of up to 20 pages. or find an html version
-or another copy.
+`filetype:pdf` finds them; `fetch` reads the text layer, pdfium's text where
+that layer is broken, and a scanned page by ocr (at most 60 pages by ocr in
+one fetch), for 35 s a fetch: a longer pdf comes back with the pages read so
+far, and the next fetch of the url reads on from there. `focus` picks a
+fact. images (png, jpeg, tiff ...), djvu, old office files (doc, xls, ppt),
+hwp, hwpx and iwork documents are read the same way. "no text layer, and ocr read
+none" means the page holds no text ocr can see: download it into the
+scratchpad (`curl -L -o`) and read it with the Read tool, which sees the
+pages: up to 10 pages whole, longer pdfs in ranges of up to 20 pages. or find
+an html version or another copy.

@@ -11,14 +11,16 @@ from .naver import HOME, URL
 # search does not fire two requests at search.naver.com at once, and a block
 # one of them meets rests both
 from .naver import NAME as BREAKER
-from .naver import parse as _parse
 from .naver import period
 
 NAME = "naver_blog"
 # the web tab's filters: the blog tab takes the same search options
 PARAMS = naver.PARAMS
 
-parse = functools.partial(_parse, target=".nblg")
+# the tab lists other services' blog posts (tistory) too, their links marked
+# .cblg where naver's own are .nblg: read by .nblg alone, 2 of 30 posts were
+# lost (seen live 2026-11-28)
+parse = functools.partial(naver.parse, targets=(".nblg", ".cblg"))
 
 
 async def search(http, query, lang, region, n, params=None):

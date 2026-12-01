@@ -46,11 +46,13 @@ import hashlib
 import json
 import logging
 import re
-import threading
+import subprocess
+import sys
 import time
 from urllib.parse import urlsplit
 
 from . import net
+from . import proc as proc_mod
 
 log = logging.getLogger("weltsuche.anubis")
 
@@ -62,8 +64,9 @@ API = "/.within.website/x/cmd/anubis/api/"
 _paid = {}
 
 #: startpage has served 4 and 5. 6 averages 17 million hashes, some 50 seconds
-#: at the 0.35 million a second python managed here, bearable now and then; 7
-#: would be many minutes and is not meant to be paid by a client like this one.
+#: at the 0.35 million a second python managed here in a thread (the child
+#: process of _solved hashes faster), bearable now and then; 7 would be many
+#: minutes and is not meant to be paid by a client like this one.
 MAX_DIFFICULTY = 6
 
 #: the longest wait a challenge without a proof of work (metarefresh,
@@ -116,25 +119,80 @@ def _embedded(html, element_id):
     return json.loads(m.group(1)) if m else None
 
 
-class Stopped(Exception):
-    """a toll's search was told to stop; nobody waits for its answer."""
+# the anubis "fast" rule, sha256(data + str(nonce)) with `difficulty` leading
+# hex zeros, as a child python process works it out (_solved), the standard
+# library only: the job as json on stdin, [nonce, hex digest] or null as json
+# on stdout. the challenge's hash state is copied for each nonce, not hashed
+# again, and the zeros are compared as bytes: 1.7 times the hashes a second
+# of hexdigest().startswith (measured 2026-11-28). the budget is 8 times the
+# expected search; the miss chance is e^-8
+_SOLVER = """
+import hashlib, json, sys
+job = json.loads(sys.stdin.read())
+whole, half = divmod(job["difficulty"], 2)
+zeros = bytes(whole)
+copy = hashlib.sha256(job["data"].encode()).copy
+found = None
+for nonce in range(16 ** job["difficulty"] * 8):
+    h = copy()
+    h.update(b"%d" % nonce)
+    digest = h.digest()
+    if digest[:whole] == zeros and (not half or digest[whole] < 16):
+        found = [nonce, h.hexdigest()]
+        break
+sys.stdout.write(json.dumps(found))
+"""
 
 
-def solve(data, difficulty, stop):
-    """the anubis "fast" rule: sha256(data + str(nonce)) with `difficulty`
-    leading hex zeros. cpu-bound, run it in a thread. `stop` (a
-    threading.Event) ends the search with Stopped within 65,536 nonces: the
-    thread outlives a read that was given up (a route that lost the race, a
-    deadline), and at difficulty 6 went on hashing for minutes."""
-    prefix = "0" * difficulty
-    blob = data.encode()
-    for nonce in range(16 ** difficulty * 8):  # 8x the expected search; the miss chance is e^-8
-        if not nonce % 65536 and stop.is_set():
-            raise Stopped
-        digest = hashlib.sha256(blob + str(nonce).encode()).hexdigest()
-        if digest.startswith(prefix):
-            return nonce, digest
-    raise net.Blocked("anubis: no nonce found within the search budget")
+async def _solved(data, difficulty):
+    """(nonce, hex digest) of the "fast" rule for `data`, worked out in a
+    child python process (_SOLVER), whose search holds that process's gil:
+    in a worker thread it held the server's. measured back to back at
+    difficulty 6 on 2026-11-28, the event loop's own work took 1.6 to 3.1
+    times as long during the thread's search and 1.0 to 1.2 times during
+    the child's, its 10 ms sleeps came back up to 215 to 694 ms late
+    against 104 to 191 ms, and the child's search was the faster one. the
+    child is killed when the wait for it ends (a deadline, a read given up)
+    and ends with the server (proc.child_options). net.Blocked when it finds
+    no nonce within its budget or cannot run."""
+    try:
+        tie = proc_mod.child_options()
+    except OSError as e:
+        # untied it still ends: at the end of its budget, or by the kill below while the server runs
+        log.warning("anubis: the proof-of-work process is not tied to the server's life (%s)", e)
+        tie = {}
+    try:
+        child = await asyncio.create_subprocess_exec(
+            sys.executable, "-I", "-c", _SOLVER, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            # no console window when the server runs without one
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), **tie)
+    except (OSError, NotImplementedError, ValueError) as e:
+        raise net.Blocked(f"anubis: no child process to work out the proof of work in "
+                          f"({type(e).__name__}: {e})") from e
+    try:
+        out, err = await child.communicate(json.dumps({"data": data, "difficulty": difficulty}).encode())
+    except BaseException:
+        # the wait was given up: the search ends with it. read to the end, which closes the pipes
+        # a cancelled read leaves open (and their transport warned as unclosed, 2026-11-28)
+        if child.returncode is None:
+            try:
+                child.kill()
+            except ProcessLookupError:
+                pass  # it ended by itself in the meantime
+        try:
+            async with asyncio.timeout(5):
+                await child.communicate()
+        except TimeoutError:
+            log.warning("anubis: the proof-of-work process (pid %s) did not end within 5 s of its kill", child.pid)
+        raise
+    if child.returncode:
+        last = (err.decode("utf-8", "replace").strip().splitlines() or ["no message"])[-1][:200]
+        raise net.Blocked(f"anubis: the proof-of-work process failed (exit {child.returncode}): {last}")
+    found = json.loads(out)
+    if found is None:
+        raise net.Blocked("anubis: no nonce found within the search budget")
+    return found[0], found[1]
 
 
 # the base prefix is a path on the page's own origin. anything else in it
@@ -231,12 +289,7 @@ async def _pay(http, name, page_url, html, lang, origin):
 
     started = time.monotonic()
     if algorithm in ("fast", "slow"):
-        stop = threading.Event()
-        try:
-            nonce, digest = await asyncio.to_thread(solve, data, difficulty, stop)
-        finally:
-            # a cancelled await leaves the thread running; this ends its search
-            stop.set()
+        nonce, digest = await _solved(data, difficulty)
         elapsed_ms = int((time.monotonic() - started) * 1000)
         params = {"response": digest, "nonce": nonce, "redir": page_url, "elapsedTime": elapsed_ms}
         work = f"{nonce + 1} hashes in {elapsed_ms}ms"

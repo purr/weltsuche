@@ -1,10 +1,17 @@
-"""offline tests of state.py: breakers, spacing and the cache on disk.
+"""offline tests of state.py: breakers, spacing and pacing in state.db, the
+cache on disk, and the lock between processes.
 run: uv run --frozen pytest -q tests/test_state.py"""
 
 import asyncio
 import os
+import sqlite3
+import subprocess
+import sys
 import threading
 import time
+from types import SimpleNamespace
+
+import pytest
 
 from tests.helpers import run
 from weltsuche import state
@@ -48,49 +55,229 @@ def test_a_store_past_a_tenth_of_the_cap_trims(tmp_path):
     assert cache._path("new").name in names and cache._path("k0").name not in names
 
 
-# -- breakers ----------------------------------------------------------------------------
+# -- the lock between processes ------------------------------------------------------------
 
-def test_a_shorter_rest_never_cuts_a_longer_one_short(tmp_path):
-    b = state.Breakers(tmp_path / "state.json")
-    run(b.open("bing", 3600, "blocked: captcha"))
-    run(b.open("bing", 120, "network error"))
-    run(b.open("bing", 0, "http 429, retry after 0"))
-    is_open, reason, left = run(b.status("bing"))
-    assert (is_open, reason, left > 3500) == (True, "blocked: captcha", True)
-    run(b.open("yahoo", 60, "http 429"))
-    run(b.open("yahoo", 3600, "blocked: wall"))
-    assert run(b.status("yahoo"))[:2] == (True, "blocked: wall")
-
-
-def test_a_breaker_reads_open_while_another_holds_the_lock(tmp_path):
-    path = tmp_path / "state.json"
-    b = state.Breakers(path)
-    run(b.open("bing", 3600, "blocked: captcha"))
-    held, release = threading.Event(), threading.Event()
+def test_a_lock_let_go_is_taken_within_milliseconds(tmp_path):
+    # msvcrt's LK_LOCK slept a whole second between tries: under three
+    # processes 31 of 600 slots waited a second or more (2026-11-28)
+    path = tmp_path / "cookies.json"
+    held, waits = threading.Event(), []
 
     def hold():
         with state.file_lock(path):
             held.set()
-            release.wait(30)
+            time.sleep(0.05)
 
     holder = threading.Thread(target=hold)
     holder.start()
+    held.wait(5)
+    started = time.monotonic()
+    with state.file_lock(path):
+        waits.append(time.monotonic() - started)
+    holder.join()
+    assert 0.03 < waits[0] < 0.5
+
+
+# -- breakers ----------------------------------------------------------------------------
+
+@pytest.fixture
+def breakers(tmp_path):
+    b = state.Breakers(tmp_path / "state.json")
+    yield b
+    run(b.close())
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """state.py's wall clock, set by the test: now[0] seconds."""
+    now = [1_000_000.0]
+    monkeypatch.setattr(state, "time", SimpleNamespace(time=lambda: now[0], monotonic=time.monotonic, sleep=time.sleep))
+    return now
+
+
+def test_the_store_is_state_db_beside_where_runtime_names_state_json(tmp_path, breakers):
+    run(breakers.open("bing", 60, "blocked: captcha"))
+    assert breakers.path == tmp_path / "state.db" and (tmp_path / "state.db").is_file()
+    assert not (tmp_path / "state.json").exists()
+
+
+def test_a_shorter_rest_never_cuts_a_longer_one_short(breakers):
+    run(breakers.open("bing", 3600, "blocked: captcha"))
+    run(breakers.open("bing", 120, "network error"))
+    run(breakers.open("bing", 0, "http 429, retry after 0"))
+    is_open, reason, left = run(breakers.status("bing"))
+    assert (is_open, reason, left > 3500) == (True, "blocked: captcha", True)
+    run(breakers.open("yahoo", 60, "http 429"))
+    run(breakers.open("yahoo", 3600, "blocked: wall"))
+    assert run(breakers.status("yahoo"))[:2] == (True, "blocked: wall")
+
+
+def test_a_breaker_reads_open_while_another_process_writes(tmp_path, breakers):
+    run(breakers.open("bing", 3600, "blocked: captcha"))
+    # another process inside a write transaction, holding sqlite's writer lock
+    other = sqlite3.connect(tmp_path / "state.db", isolation_level=None)
+    other.execute("begin immediate")
     try:
-        held.wait(5)
         started = time.monotonic()
-        is_open, reason, _ = run(b.status("bing"))
+        is_open, reason, _ = run(breakers.status("bing"))
         took = time.monotonic() - started
-        everything = run(b.all())
+        everything = run(breakers.all())
     finally:
-        release.set()
-        holder.join()
+        other.execute("rollback")
+        other.close()
     assert (is_open, reason, took < 2) == (True, "blocked: captcha", True)
     assert everything["bing"].open is True
 
 
+def test_state_of_another_version_is_discarded(tmp_path):
+    old = sqlite3.connect(tmp_path / "state.db", isolation_level=None)
+    old.execute("create table buckets(name text primary key, open_until real, reason text, last_request real)")
+    old.execute("insert into buckets values('bing', 9e12, 'blocked: captcha', 0)")
+    old.execute("pragma user_version = 1")
+    old.close()
+    b = state.Breakers(tmp_path / "state.json")
+    try:
+        assert run(b.status("bing")) == (False, "", 0)
+        run(b.open("bing", 60, "blocked: wall"))
+        assert run(b.status("bing"))[:2] == (True, "blocked: wall")
+    finally:
+        run(b.close())
+    check = sqlite3.connect(tmp_path / "state.db")
+    assert check.execute("pragma user_version").fetchone()[0] == state.STATE_VERSION == 2
+    check.close()
+
+
+def test_a_damaged_store_is_set_aside_and_started_afresh(tmp_path):
+    (tmp_path / "state.db").write_bytes(b"not a database, " * 512)
+    b = state.Breakers(tmp_path / "state.json")
+    try:
+        # the first use finds it unreadable and goes ahead without it
+        assert run(b.status("bing")) == (False, "", 0)
+        run(b.open("bing", 60, "blocked: captcha"))
+        assert run(b.status("bing"))[:2] == (True, "blocked: captcha")
+    finally:
+        run(b.close())
+    assert (tmp_path / "state.db.broken").read_bytes().startswith(b"not a database")
+
+
 # -- the site: queue ---------------------------------------------------------------------
 
-def test_a_site_query_slot_past_the_deadline_is_not_claimed(tmp_path):
-    b = state.Breakers(tmp_path / "state.json")
-    waits = [b._reserve("startpage site:", 15, 60) for _ in range(7)]
+def test_a_site_query_slot_past_the_deadline_is_not_claimed(breakers):
+    waits = [breakers._reserve("startpage site:", 15, 60) for _ in range(7)]
     assert [None if w is None else round(w) for w in waits] == [0, 15, 30, 45, 60, None, None]
+
+
+# -- pacing ------------------------------------------------------------------------------
+
+BRAVE = state.Pacing(15.0, 300.0, 3)
+LIMIT = "rate limited: http 429 from https://search.brave.com/search"
+
+
+def _turns(b, clock, gaps, pacing=BRAVE, name="brave"):
+    """the waits of a turn after each of `gaps` seconds."""
+    out = []
+    for gap in gaps:
+        clock[0] += gap
+        out.append(b._reserve(state.turns(name), pacing))
+    return out
+
+
+def test_each_strike_doubles_the_gap_and_a_run_of_turns_halves_it(breakers, clock):
+    assert _turns(breakers, clock, [0, 0]) == [0.0, 15.0]
+    clock[0] += 15  # the second turn's moment
+    breakers._open("brave", 600, LIMIT)
+    assert breakers._pace("brave searches") == state.Pace(30.0, 15.0, 1, 0, LIMIT)
+    # after the rest, the searches go 30 s apart; three turns without a strike halve it
+    assert _turns(breakers, clock, [600, 0, 30, 30]) == [0.0, 30.0, 30.0, 15.0]
+    assert breakers._paces() == {}
+    assert breakers._pace("brave searches") == state.Pace(15.0, 15.0, 0, 0, "")
+
+
+def test_a_block_strikes_a_server_error_or_a_network_fault_does_not(breakers, clock):
+    _turns(breakers, clock, [0])
+    breakers._open("brave", 60, "http 503 from https://search.brave.com/search")
+    breakers._open("brave", 120, "Timeout: no data for 25s (TIMEOUT_S)")
+    assert breakers._paces() == {}
+    breakers._open("brave", 3600, "blocked: challenge page from https://search.brave.com/search (captcha)")
+    assert breakers._paces()["brave"].gap_s == 30.0
+
+
+def test_the_gap_stops_at_the_ceiling_and_one_ease_brings_it_under(breakers, clock):
+    _turns(breakers, clock, [0])
+    for _ in range(9):
+        breakers._open("brave", 0, LIMIT)
+    pace = breakers._pace("brave searches")
+    assert (pace.gap_s, pace.strikes) == (300.0, 9)
+    # 15 s doubled five times is 480 s, cut to 300 s; one ease is 240 s, not 300 s again
+    assert _turns(breakers, clock, [400, 0, 300]) == [0.0, 300.0, 300.0]
+    assert breakers._pace("brave searches").gap_s == 240.0
+
+
+def test_the_floor_holds_under_a_lower_ceiling(breakers, clock):
+    pacing = state.Pacing(600.0, 300.0, 3)
+    assert _turns(breakers, clock, [0, 0], pacing) == [0.0, 600.0]
+    clock[0] += 600
+    breakers._open("brave", 0, LIMIT)
+    assert _turns(breakers, clock, [10], pacing) == [590.0]
+
+
+def test_a_turn_past_the_limit_counts_toward_no_ease(breakers, clock):
+    _turns(breakers, clock, [0])
+    breakers._open("brave", 0, LIMIT)
+    assert breakers._reserve("brave searches", BRAVE, 10) is None
+    assert breakers._pace("brave searches").streak == 0
+
+
+def test_a_bucket_without_paced_turns_is_not_paced(breakers, clock):
+    # a host fetch reads, a frontend instance: rested, never paced
+    breakers._open("fetch:example.com", 60, LIMIT)
+    assert breakers._paces() == {} and breakers._pace("fetch:example.com searches") is None
+    assert [breakers._reserve("fetch:example.com", 5.0) for _ in range(2)] == [0.0, 5.0]
+
+
+def test_two_processes_pace_one_engine_together(tmp_path, clock):
+    # two Breakers on one file are two processes' views: each reads the
+    # store anew on every call
+    one, two = state.Breakers(tmp_path / "state.json"), state.Breakers(tmp_path / "state.json")
+    try:
+        assert _turns(one, clock, [0]) == [0.0]
+        two._open("brave", 0, LIMIT)
+        assert _turns(one, clock, [1]) == [29.0]
+        # turns of either process count toward the ease
+        clock[0] += 29
+        assert _turns(two, clock, [30, 30]) == [0.0, 0.0]
+        assert one._pace("brave searches").gap_s == 15.0
+    finally:
+        run(one.close())
+        run(two.close())
+
+
+def test_a_strike_in_another_process_paces_this_one(tmp_path, breakers, clock):
+    assert breakers._reserve("brave searches", BRAVE) == 0.0
+    code = ("import sys; from weltsuche import state; b = state.Breakers(sys.argv[1]); "
+            f"b._open('brave', 0, {LIMIT!r}); b._close()")
+    subprocess.run([sys.executable, "-c", code, str(tmp_path / "state.json")], check=True, timeout=60,
+                   cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    assert breakers._reserve("brave searches", BRAVE) == 30.0
+
+
+def test_a_slot_given_back_is_claimed_again_unless_a_later_one_was(breakers, clock):
+    assert run(breakers.reserve("b", 10.0)) == 0.0
+    assert run(breakers.reserve("b", 10.0)) == 10.0
+    run(breakers.release("b", clock[0] + 10.0, 10.0))
+    # the next claim takes the slot given back, not the one after it
+    assert run(breakers.reserve("b", 10.0)) == 10.0
+    assert run(breakers.reserve("b", 10.0)) == 20.0
+    # a slot with a later one claimed after it stays taken: the later run waits for its own
+    run(breakers.release("b", clock[0] + 10.0, 10.0))
+    assert run(breakers.reserve("b", 10.0)) == 30.0
+
+
+def test_a_paced_slot_given_back_steps_back_by_its_paced_gap(breakers, clock):
+    pacing = state.Pacing(5.0, 300.0, 10)
+    run(breakers.reserve(state.turns("e"), pacing))
+    run(breakers.open("e", 60, "rate limited: http 429"))
+    # one strike: the turns go 10 s apart
+    assert run(breakers.reserve(state.turns("e"), pacing)) == 10.0
+    run(breakers.release(state.turns("e"), clock[0] + 10.0, pacing))
+    assert run(breakers.reserve(state.turns("e"), pacing)) == 10.0

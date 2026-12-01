@@ -6,11 +6,15 @@ from urllib.parse import urlencode
 
 from selectolax.parser import HTMLParser
 
+from .. import net
 from .common import SINCE_DAYS, ParseError, settle, text
 
 NAME = "baidu"
 HOME = "https://www.baidu.com/"
 URL = "https://www.baidu.com/s"
+# a resolver that misses www.baidu.com asks dns.google: the system's resolver timed
+# out on it after 11 s while dns.google answered (2026-11-30)
+net.DOH_NAMES.add("baidu.com")
 
 # the time filter of baidu's search tools, `gpc`: a range of unix seconds
 # (searxng's baidu engine; a day of 蒙娜丽莎 was a tile maker's quarterly
@@ -73,15 +77,20 @@ def period(params):
     return {"gpc": f"stf={now - SINCE_DAYS[params['time']] * 86400},{now}|stftype=1"}
 
 
+def query_params(query, params, n=None):
+    """the query string of a search: with `n`, the one search() asks for n
+    results with; without, the one baidu's own search box opens."""
+    return {"wd": query, "ie": "utf-8", **({"rn": n, "tn": "baidu"} if n is not None else {}), **period(params)}
+
+
 async def search(http, query, lang, region, n, params=None):
     if not await http.has_cookie(NAME, "BAIDUID"):
         await http.get(NAME, HOME, lang="zh", check=False)
-    args = {"wd": query, "ie": "utf-8", "rn": n, "tn": "baidu", **period(params)}
-    resp = await http.get(NAME, URL, lang="zh", referer=HOME, params=args, check=False)
+    resp = await http.get(NAME, URL, lang="zh", referer=HOME, params=query_params(query, params, n), check=False)
     return settle(resp, parse, query)[:n]
 
 
 def browser_url(query, lang, region, params=None):
     """the results page as baidu's own search box opens it, for the real
     browser when this client is blocked (engines.run)."""
-    return f"{URL}?{urlencode({'wd': query, 'ie': 'utf-8', **period(params)})}"
+    return f"{URL}?{urlencode(query_params(query, params))}"

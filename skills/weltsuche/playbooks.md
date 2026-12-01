@@ -55,8 +55,10 @@ to a plain client. measured 2026-11-24; sites change.
   it has no product for with near matches, which are left out with a
   "weak matches" note: it found nothing. no engine: kakaku.com (ja),
   smzdm.com (zh), danawa.com (ko), pricespy.
-- live price of one product: `fetch` its page with `fresh=true`; when that is
-  walled, the rescue chain tries the browser.
+- live price of one product: `fetch` its page (a link from a result, never
+  a built one) with `fresh=true`; when that is walled, the rescue chain
+  tries the browser. a shop's search page (`/s?k=`) is no way to prices:
+  the engines above parse the offers.
 - `sold=true` on ebay: what things really sold for.
 - amazon `price_asc` lists accessories first: give `price_min`.
 - kleinanzeigen's paid top ads come first in every order: skip them when
@@ -64,14 +66,19 @@ to a plain client. measured 2026-11-24; sites change.
 
 ## science and medicine
 
-- `research` with `engines: ["science"]` (pubmed, arxiv, openalex, crossref)
-  plus a web query; openalex gives citation counts and open-access links.
-  a drug, gene or condition: `["medical"]` (trials, us and eu labels,
-  proteins, compounds next to pubmed and europe pmc).
+- `research` with `engines: ["science"]` (pubmed, arxiv, openalex, crossref,
+  europe pmc, dblp, inspire, zbmath; the language's own journals for ja, ru,
+  fr, es and pt) plus a web query; openalex gives citation counts and
+  open-access links. a drug, gene or condition: `["medical"]` (trials, us
+  and eu labels, proteins, compounds, targets next to pubmed and europe
+  pmc); one compound or target: `["pharmacology"]` (affinities,
+  interactions, pharmacogenomics, adverse event reports). the literature on
+  a drug, angle by angle: the `weltsuche-science` skill.
 - full text: `paper` with the doi, pmid, pmcid, arxiv id or article url
-  tries every open route itself (article page, openalex, semantic scholar,
-  pmc, biorxiv/medrxiv, arxiv, core, an author's copy) and lists them in
-  `tried`. `focus` for the one number you need.
+  tries every route itself (article page, openalex, semantic scholar, pmc,
+  biorxiv/medrxiv, arxiv, core, then sci-hub's mirrors, libgen and anna's
+  archive, then an author's copy) and lists them in `tried`. `focus` for
+  the one number you need.
 - guidelines and labels: sources.md (medicine row). zh, ru, de, ja sources
   often carry trials and reports english search misses.
 
@@ -80,9 +87,13 @@ to a plain client. measured 2026-11-24; sites change.
 - reddit: `fetch` any thread: reddit itself first (the post page and up to
   2 more comment pages, in the thread's own sort; `?sort=top`, `new` or
   `old` in the url reads another order, and `focus` finds a comment far
-  down), then redlib frontends and the archives. `engines: ["reddit"]` or
-  `sites: ["reddit.com"]` to find threads. reddit's own `.json` endpoints
-  are closed since 2026-05.
+  down), then redlib frontends and the archives. `engines: ["reddit"]` is
+  reddit's own search of posts, read through redlib (recent posts first,
+  `time` day to year); `sites: ["reddit.com"]` on the web engines finds a
+  thread famous on the web; `fetch` on a
+  `reddit.com/search/?q=` url reads the posts through redlib's search page,
+  since reddit's own search page refuses this client. reddit's own `.json`
+  endpoints are closed since 2026-05.
 - x / twitter: `fetch` a post url (fxtwitter api, then nitter); a profile
   reads its recent posts. search x through `sites: ["x.com"]`.
 - youtube: `fetch` a video: title, description, the full transcript
@@ -132,9 +143,9 @@ to a plain client. measured 2026-11-24; sites change.
 ## news and fresh things
 
 - `engines: ["news"]` (google news and bing news of the language and
-  country) with `time: "day"` / `"week"` (bing news has no year filter);
-  `fresh=true` on fetches. a google news hit is a google redirect: `fetch`
-  reads it as the publisher's page.
+  country; tagesschau for de; gdelt by name) with `time: "day"` / `"week"`
+  (bing news has no year filter); `fresh=true` on fetches. a google news
+  hit is a google redirect: `fetch` reads it as the publisher's page.
 - several languages: the same story is covered differently per country.
 
 ## dated information
@@ -184,8 +195,8 @@ checked live 2026-11-25.
 2. `route="browser"` if the browser was not tried (javascript pages, walls).
    a page that loads its content from an api: `inspect` it, then replay the
    call with `http_request`.
-3. another url for the same content: the mobile site (`m.`), an amp or
-   print view, the site's api or rss, an embed, the archive
-   (`route="wayback"`), a mirror or a frontend.
+3. another url for the same content, found on the page or in a result:
+   the mobile site (`m.`), an amp or print view, the site's api or rss, an
+   embed, the archive (`route="wayback"`), a mirror or a frontend.
 4. search the page's title in quotes: someone quoted or mirrored it.
 5. tell the user what stayed out of reach and why.

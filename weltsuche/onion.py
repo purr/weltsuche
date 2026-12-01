@@ -658,7 +658,7 @@ def shape(url):
     try:
         parts = urlsplit(url)
         host = parts.hostname or ""
-        parts.port  # read for its ValueError: a malformed port is refused here, not failed on later
+        _ = parts.port  # read for its ValueError: a malformed port is refused here, not failed on later
     except ValueError:
         raise Refusal("refused: the address cannot be read: its host or port is malformed") from None
     if parts.scheme not in ("http", "https"):

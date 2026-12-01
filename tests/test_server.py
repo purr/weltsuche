@@ -6,6 +6,7 @@ import asyncio
 import importlib.util
 import json
 import re
+import time
 from pathlib import Path
 
 import pytest
@@ -18,6 +19,9 @@ from weltsuche import dorks as dorks_mod
 from weltsuche import engines as engines_mod
 from weltsuche import fetch as fetch_mod
 from weltsuche import files as files_mod
+from weltsuche import flights as flights_mod
+from weltsuche import inspect_tool as inspect_mod
+from weltsuche import links as links_mod
 from weltsuche import maps as maps_mod
 from weltsuche import papers as papers_mod
 from weltsuche import projects as projects_mod
@@ -25,7 +29,8 @@ from weltsuche import repo as repo_mod
 from weltsuche import request as request_mod
 from weltsuche import research as research_mod
 from weltsuche import search as search_mod
-from weltsuche import settings
+from weltsuche import server as server_mod
+from weltsuche import settings, state
 from weltsuche import sitesearch as sitesearch_mod
 from weltsuche import suggest as suggest_mod
 from weltsuche.files import FilesReply
@@ -55,7 +60,7 @@ def calls(monkeypatch):
         seen.append(("search", query, args, kwargs))
         return SearchReply(query=query, lang="en", region="us", results=[], engines=[], summary="0 results")
 
-    async def search_many(rt, queries):
+    async def search_many(rt, queries, deadline=None):
         seen.append(("search_many", [q.query for q in queries]))
         return [SearchReply(query=q.query, lang="en", region="us", results=[], engines=[], summary="0 results")
                 for q in queries]
@@ -64,7 +69,7 @@ def calls(monkeypatch):
         seen.append(("fetch", url, args))
         return FetchReply(url=url, text="ok", chars_total=2, chars_returned=2)
 
-    async def fetch_many(rt, requests):
+    async def fetch_many(rt, requests, cut_own=False):
         seen.append(("fetch_many", [r.url for r in requests]))
         return [FetchReply(url=r.url, text="ok") for r in requests]
 
@@ -110,7 +115,7 @@ def test_json_text_lists_and_nulls_are_read_as_sent(server, calls):
     assert list(got) == ["untrusted", "searches"] and got["untrusted"] == WARNING
     assert [s["query"] for s in got["searches"]] == ["a", "b"]
     got = call(server[1], "search", {"query": "x", "lang": None})
-    assert list(got)[0] == "untrusted" and got["query"] == "x"
+    assert next(iter(got)) == "untrusted" and got["query"] == "x"
     assert calls[0] == ("search_many", ["a", "b"]) and calls[1][0] == "search" and calls[1][2][0] is None
     # the search tool's own search goes on when every web engine failed; a tool's planned runs do not
     assert calls[1][3] == {"escalate": True}
@@ -129,6 +134,83 @@ def test_bounds_on_queries_focus_and_list_lengths(server, calls):
     got = call(mcp, "fetch_many", {"requests": [{"url": "https://e.org/1"}, {"url": "https://e.org/2", "focus": "f" * 200}]})
     assert list(got) == ["untrusted", "pages"] and [p["url"] for p in got["pages"]] == ["https://e.org/1", "https://e.org/2"]
     assert calls == [("research", "auto"), ("fetch_many", ["https://e.org/1", "https://e.org/2"])]
+
+
+def _unbounded(schema):
+    """the arguments of a tool's input schema, and the fields of the request
+    models its lists take (Query.lang), that take a string without a
+    maxLength (and no fixed values), a list without a maxItems, or a list of
+    strings without one (engines[])."""
+    def loose(props, prefix=""):
+        out = []
+        for name, prop in props.items():
+            for alt in prop.get("anyOf", [prop]):
+                if alt.get("type") == "string" and not {"maxLength", "enum", "const"} & set(alt):
+                    out.append(prefix + name)
+                if alt.get("type") == "array":
+                    items = alt.get("items", {})
+                    if "maxItems" not in alt:
+                        out.append(prefix + name)
+                    if items.get("type") == "string" and not {"maxLength", "enum", "const"} & set(items):
+                        out.append(f"{prefix}{name}[]")
+        return out
+
+    found = loose(schema["properties"])
+    for model, sub in schema.get("$defs", {}).items():
+        found += loose(sub.get("properties", {}), f"{model}.")
+    return set(found)
+
+
+def test_every_tool_bounds_its_string_and_list_arguments(server):
+    # a page's words can reach any argument (a search for a phrase a page holds, a captured url)
+    tools = {t.name: t for t in asyncio.run(server[1].list_tools())}
+    loose = {name: _unbounded(t.inputSchema) for name, t in tools.items()}
+    assert {name: found for name, found in loose.items() if found} == {}
+
+
+@pytest.mark.parametrize("tool, arguments, fault", [
+    ("inspect", {"url": "https://e.org/", "search": "s" * 201}, "search: String should have at most 200 characters"),
+    ("http_request", {"from_capture": "c" * 21}, "from_capture: String should have at most 20 characters"),
+    ("http_request", {"url": "https://e.org/", "storage_state": "C:/" + "s" * 1022},
+     "storage_state: String should have at most 1024 characters"),
+    ("links", {"url": "https://e.org/" + "a" * 16000}, "url: String should have at most 16000 characters"),
+    ("flights", {"origin": "FRA," * 76, "destination": "JFK", "date": "2030-01-01"},
+     "origin: String should have at most 300 characters"),
+    ("flights", {"origin": "FRA", "destination": "JFK", "date": "2030-01-01", "airlines": ["LH"] * 41},
+     "airlines: List should have at most 40 items"),
+    ("repo", {"url": "o/r", "action": "grep", "pattern": "x" * 10_001},
+     "pattern: String should have at most 10000 characters"),
+    ("find_files", {"query": "x", "filetypes": ["pdf", "doc", "xls", "ppt", "csv"]},
+     "filetypes: List should have at most 4 items"),
+    ("find_files", {"query": "x" * 301}, "query: String should have at most 300 characters"),
+    ("distance_matrix", {"origins": ["a"] * 11, "destinations": ["b"]}, "origins: List should have at most 10 items"),
+    ("route", {"origin": "a", "destination": "b", "via": ["c" * 4001]},
+     "via.0: String should have at most 4000 characters"),
+    ("find_projects", {"query": "x", "kinds": ["repos", "k" * 41]}, "kinds.1: String should have at most 40 characters"),
+    ("site_search", {"site": "e.org", "query": "q", "lang": "l" * 41}, "lang: String should have at most 40 characters"),
+    ("fetch", {"url": "https://e.org/" + "a" * 16000}, "url: String should have at most 16000 characters"),
+    ("search", {"query": "erdafitinib", "lang": "l" * 41}, "lang: String should have at most 40 characters"),
+    ("search", {"query": "erdafitinib", "sites": ["e.org"] * 41}, "sites: List should have at most 40 items"),
+], ids=["inspect", "http_request", "http_request-state", "links-url", "flights-origin", "flights-airlines", "repo-pattern",
+        "files-types", "files-query", "matrix-origins", "route-via", "projects-kinds", "sitesearch-lang",
+        "fetch-url", "search-lang", "search-sites"])
+def test_an_argument_past_its_bound_is_refused_by_name(server, monkeypatch, tool, arguments, fault):
+    # every tool these calls could reach is a fake: a bound that did not hold
+    # must not send the call out (flights, web engines, map services)
+    reached = []
+
+    async def reach(rt, *args, **kwargs):
+        reached.append(tool)
+        return _Echo(args=[], kwargs={})
+
+    for mod, fn in ((inspect_mod, "inspect"), (inspect_mod, "replay"), (request_mod, "http_request"),
+                    (links_mod, "links"), (flights_mod, "flights"), (repo_mod, "repo"), (files_mod, "find_files"),
+                    (maps_mod, "distance_matrix"), (maps_mod, "route"), (projects_mod, "find_projects"),
+                    (sitesearch_mod, "site_search"), (fetch_mod, "fetch"), (search_mod, "search"),
+                    (research_mod, "research")):
+        monkeypatch.setattr(mod, fn, reach)
+    got = call(server[1], tool, arguments)
+    assert (fault in got.get("error", ""), reached) == (True, [])
 
 
 def test_research_max_chars_and_the_other_focus_parameters_are_bounded(server, calls, monkeypatch):
@@ -173,10 +255,14 @@ def test_engines_status_lists_open_buckets_and_the_catalog_on_request(server):
         await rt.breakers.open("bing", 300, "captcha")
         await rt.breakers.open("amazon:amazon.de", 300, "blocked: aws waf")
         await rt.breakers.reserve("duckduckgo", 1)
+        await rt.breakers.reserve(state.turns("brave"), state.Pacing(15.0, 300.0, 10))
+        await rt.breakers.open("brave", 0, "rate limited: http 429 from https://search.brave.com/search")
 
     asyncio.run(rest())
     got = call(mcp, "engines_status", {})
     assert "untrusted" not in got and "params" not in got and "engines" not in got
+    assert got["paced"] == [{"name": "brave", "gap_s": 30, "floor_s": 15, "strikes": 1,
+                             "reason": "rate limited: http 429 from https://search.brave.com/search"}]
     by_name = {r["name"]: r for r in got["resting"]}
     assert set(by_name) == {"e.org", "bing", "amazon:amazon.de"}
     assert by_name["e.org"]["what"] == "host" and by_name["e.org"]["reason"] == "http 429"
@@ -305,6 +391,60 @@ def test_repo_and_http_request_tools_pass_their_arguments(tmp_path, monkeypatch)
     assert got["args"] == ["https://e.org/api"] and got["kwargs"]["json"] == {"a": [1]}
     assert got["kwargs"]["method"] == "POST" and got["kwargs"]["as_"] == "json"
     assert got["kwargs"]["max_chars"] == 20000
+    # method and session left out: request's defaults, or with from_capture the captured call's
+    got = json.loads(asyncio.run(mcp.call_tool("http_request", {"url": "https://e.org/api"}))[0].text)
+    assert (got["kwargs"]["method"], got["kwargs"]["session"]) == (None, None)
+
+
+def test_http_request_with_from_capture_sends_the_captured_call(tmp_path, monkeypatch):
+    async def echo(rt, *args, **kwargs):
+        return _Echo(args=list(args), kwargs=kwargs)
+
+    async def unsent(*a, **kw):
+        raise AssertionError("http_request was asked directly")
+
+    monkeypatch.setattr(inspect_mod, "replay", echo)
+    monkeypatch.setattr(request_mod, "http_request", unsent)
+    cfg, _, _ = settings.load(tmp_path)
+    mcp = build(Runtime(cfg, tmp_path))
+    got = json.loads(asyncio.run(mcp.call_tool("http_request", {"from_capture": "c1a2b3c4d#3", "params": {"page": 2},
+                                                                "json_body": {"q": "x"}}))[0].text)
+    assert got["args"] == ["c1a2b3c4d#3"]
+    assert (got["kwargs"]["params"], got["kwargs"]["json"], got["kwargs"]["url"], got["kwargs"]["method"]) == (
+        {"page": 2}, {"q": "x"}, None, None)
+    assert "response_id" not in got["kwargs"]
+
+
+def test_storage_state_goes_to_the_request_and_wants_a_session_with_from_capture(tmp_path, monkeypatch):
+    sent = []
+
+    async def echo(rt, *args, **kwargs):
+        sent.append(kwargs)
+        return _Echo(args=list(args), kwargs=kwargs)
+
+    monkeypatch.setattr(inspect_mod, "replay", echo)
+    monkeypatch.setattr(request_mod, "http_request", echo)
+    cfg, _, _ = settings.load(tmp_path)
+    cfg.LOGIN_IMPORT = True
+    mcp = build(Runtime(cfg, tmp_path))
+    state_path = "C:/Users/alice/logins/state.json"
+    got = json.loads(asyncio.run(mcp.call_tool("http_request", {"url": "https://e.org/account",
+                                                                "storage_state": state_path}))[0].text)
+    assert got["kwargs"]["storage_state"] == state_path
+    # a login goes into a jar the caller names, never the capture's by default
+    got = json.loads(asyncio.run(mcp.call_tool("http_request", {"from_capture": "c1a2b3c4d#3",
+                                                                "storage_state": state_path}))[0].text)
+    assert got["error"] == ("not sent: storage_state with from_capture needs session, the cookie jar the login goes "
+                            "into; the capture's own is not used for it") and len(sent) == 1
+    got = json.loads(asyncio.run(mcp.call_tool("http_request", {"from_capture": "c1a2b3c4d#3", "session": "gh",
+                                                                "storage_state": state_path}))[0].text)
+    assert (got["args"], got["kwargs"]["session"], got["kwargs"]["storage_state"]) == (["c1a2b3c4d#3"], "gh",
+                                                                                        state_path)
+    # off, the call goes on to the request, which refuses storage_state naming LOGIN_IMPORT
+    cfg.LOGIN_IMPORT = False
+    got = json.loads(asyncio.run(mcp.call_tool("http_request", {"from_capture": "c1a2b3c4d#3",
+                                                                "storage_state": state_path}))[0].text)
+    assert got["kwargs"]["storage_state"] == state_path and len(sent) == 3
 
 
 def test_search_with_read_takes_researchs_defaults(tmp_path, monkeypatch):
@@ -323,3 +463,107 @@ def test_search_with_read_takes_researchs_defaults(tmp_path, monkeypatch):
     finally:
         run(rt.close())
     assert seen == {"read": 3, "per_site": 2, "results": 8}
+
+
+# -- the call's own deadline, its log line and the loop's heartbeat (2026-11-30) -----------
+
+def test_every_call_works_within_the_call_deadline_and_reads_a_page_once(tmp_path, monkeypatch):
+    seen = []
+
+    async def fetch(rt, url, *args):
+        seen.append((rt.config.FETCH_DEADLINE_S, rt.config.FETCH_MANY_DEADLINE_S, rt.config.CRAWL_DEADLINE_S,
+                     fetch_mod._CALL_PAGES.get()))
+        return FetchReply(url=url, text="ok", chars_total=2, chars_returned=2)
+
+    monkeypatch.setattr(fetch_mod, "fetch", fetch)
+    cfg, _, _ = settings.load(tmp_path)
+    cfg.CALL_DEADLINE_S, cfg.FETCH_DEADLINE_S, cfg.FETCH_MANY_DEADLINE_S, cfg.CRAWL_DEADLINE_S = 110, 120, 240, 50
+    call(build(Runtime(cfg, tmp_path)), "fetch", {"url": "https://e.org/a"})
+    # 110 less the 5 s the reply takes; a limit already below it stays
+    assert seen == [(105, 105, 50, {})]
+
+
+def test_a_call_past_its_deadline_answers_and_says_why(tmp_path, monkeypatch, caplog):
+    async def stuck(rt, url, *args):
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(fetch_mod, "fetch", stuck)
+    monkeypatch.setattr(server_mod, "CALL_GRACE_S", 0.0)
+    cfg, _, _ = settings.load(tmp_path)
+    cfg.CALL_DEADLINE_S = 0.3
+    with caplog.at_level("INFO", logger="weltsuche.server"):
+        started = time.monotonic()
+        got = call(build(Runtime(cfg, tmp_path)), "fetch", {"url": "https://e.org/a"})
+    assert time.monotonic() - started < 5
+    assert got["error"].startswith("weltsuche fetch: stopped after 0s (CALL_DEADLINE_S and server.CALL_GRACE_S)")
+    assert any(re.search(r"call fetch: 0\.\ds, cut at the call's deadline$", m) for m in caplog.messages)
+
+
+
+def test_a_call_answers_at_its_deadline_when_its_work_does_not_hear_the_cancel(tmp_path, monkeypatch):
+    # a research call stood 29 minutes past its deadline, its work not ending
+    # when cancelled (2026-11-30): the reply must not wait for it
+    async def deaf(rt, url, *args):
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            # winds down 3 s after the cancel, past the call's answer
+            await asyncio.sleep(3)
+
+    monkeypatch.setattr(fetch_mod, "fetch", deaf)
+    monkeypatch.setattr(server_mod, "CALL_GRACE_S", 0.0)
+    cfg, _, _ = settings.load(tmp_path)
+    cfg.CALL_DEADLINE_S = 0.3
+    mcp = build(Runtime(cfg, tmp_path))
+
+    async def timed():
+        started = time.monotonic()
+        answer = await mcp.call_tool("fetch", {"url": "https://e.org/a"})
+        return json.loads(answer[0].text), time.monotonic() - started
+
+    got, took = asyncio.run(timed())
+    assert got["error"].startswith("weltsuche fetch: stopped after 0s") and took < 2
+
+
+def test_a_research_cut_at_its_deadline_answers_with_what_it_had_finished(tmp_path, monkeypatch):
+    # a cut answered with an error alone, its finished searches lost (2026-12-01)
+    async def slow(rt, queries, *args):
+        search_mod.keep_partial(searches=[SearchReply(query="q", lang="en", region="us", results=[], engines=[],
+                                                      summary="0 results")], pages=[])
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(research_mod, "research", slow)
+    monkeypatch.setattr(server_mod, "CALL_GRACE_S", 0.0)
+    cfg, _, _ = settings.load(tmp_path)
+    cfg.CALL_DEADLINE_S = 0.3
+    got = call(build(Runtime(cfg, tmp_path)), "research", {"queries": [{"query": "q"}]})
+    assert [s["query"] for s in got["searches"]] == ["q"] and got["pages"] == []
+    assert got["summary"].startswith("weltsuche research: stopped after 0s") and "1 searches" in got["summary"]
+
+def test_each_call_leaves_one_log_line_without_its_query(server, calls, caplog):
+    with caplog.at_level("INFO", logger="weltsuche.server"):
+        call(server[1], "search_many", {"queries": [{"query": "secret words"}, {"query": "more"}]})
+        call(server[1], "fetch", {"url": "https://e.org/private-path"})
+    lines = [m for m in caplog.messages if m.startswith("call ")]
+    assert [re.sub(r"\d+\.\ds", "Ns", m) for m in lines] == ["call search_many: Ns, 2 entries", "call fetch: Ns, ok"]
+
+
+def _stand_still(seconds):
+    """holds the event loop, as a call that never yields does."""
+    time.sleep(seconds)
+
+
+def test_a_loop_that_stands_still_leaves_every_threads_stack_in_the_log(tmp_path):
+    path = tmp_path / "weltsuche.log"
+
+    async def stall():
+        beat = asyncio.ensure_future(server_mod._heartbeat(path, stall_s=0.3, every_s=0.05))
+        await asyncio.sleep(0.1)
+        _stand_still(1.0)
+        await asyncio.sleep(0.1)
+        beat.cancel()
+        await asyncio.gather(beat, return_exceptions=True)
+
+    asyncio.run(stall())
+    text = path.read_text(encoding="utf-8")
+    assert "Timeout (0:00:00" in text and "most recent call first" in text and "in stall" in text

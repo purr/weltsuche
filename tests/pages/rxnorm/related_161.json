@@ -1,0 +1,234 @@
+{
+ "relatedGroup": {
+  "rxcui": null,
+  "conceptGroup": [
+   {
+    "tty": "BN",
+    "conceptProperties": [
+     {
+      "rxcui": "175184",
+      "name": "Fioricet",
+      "synonym": "",
+      "tty": "BN",
+      "language": "ENG",
+      "suppress": "N",
+      "umlscui": ""
+     },
+     {
+      "rxcui": "202432",
+      "name": "Panadol",
+      "synonym": "",
+      "tty": "BN",
+      "language": "ENG",
+      "suppress": "N",
+      "umlscui": ""
+     },
+     {
+      "rxcui": "202433",
+      "name": "Tylenol",
+      "synonym": "",
+      "tty": "BN",
+      "language": "ENG",
+      "suppress": "N",
+      "umlscui": ""
+     },
+     {
+      "rxcui": "215257",
+      "name": "Anacin AF",
+      "synonym": "",
+      "tty": "BN",
+      "language": "ENG",
+      "suppress": "N",
+      "umlscui": ""
+     },
+     {
+      "rxcui": "215777",
+      "name": "Bupap",
+      "synonym": "",
+      "tty": "BN",
+      "language": "ENG",
+      "suppress": "N",
+      "umlscui": ""
+     },
+     {
+      "rxcui": "2673876",
+      "name": "Combogesic",
+      "synonym": "",
+      "tty": "BN",
+      "language": "ENG",
+      "suppress": "N",
+      "umlscui": ""
+     },
+     {
+      "rxcui": "2723563",
+      "name": "Exaprin Plus",
+      "synonym": "",
+      "tty": "BN",
+      "language": "ENG",
+      "suppress": "N",
+      "umlscui": ""
+     },
+     {
+      "rxcui": "42844",
+      "name": "Percocet",
+      "synonym": "",
+      "tty": "BN",
+      "language": "ENG",
+      "suppress": "N",
+      "umlscui": ""
+     }
+    ]
+   },
+   {
+    "tty": "DF",
+    "conceptProperties": [
+     {
+      "rxcui": "1649574",
+      "name": "Injection",
+      "synonym": "",
+      "tty": "DF",
+      "language": "ENG",
+      "suppress": "N",
+      "umlscui": ""
+     },
+     {
+      "rxcui": "2269575",
+      "name": "Oral Film",
+      "synonym": "",
+      "tty": "DF",
+      "language": "ENG",
+      "suppress": "N",
+      "umlscui": ""
+     },
+     {
+      "rxcui": "316942",
+      "name": "Disintegrating Oral Tablet",
+      "synonym": "",
+      "tty": "DF",
+      "language": "ENG",
+      "suppress": "N",
+      "umlscui": ""
+     },
+     {
+      "rxcui": "316945",
+      "name": "Extended Release Oral Tablet",
+      "synonym": "",
+      "tty": "DF",
+      "language": "ENG",
+      "suppress": "N",
+      "umlscui": ""
+     },
+     {
+      "rxcui": "316965",
+      "name": "Oral Capsule",
+      "synonym": "",
+      "tty": "DF",
+      "language": "ENG",
+      "suppress": "N",
+      "umlscui": ""
+     },
+     {
+      "rxcui": "91058",
+      "name": "Chewable Tablet",
+      "synonym": "",
+      "tty": "DF",
+      "language": "ENG",
+      "suppress": "N",
+      "umlscui": ""
+     }
+    ]
+   },
+   {
+    "tty": "IN",
+    "conceptProperties": [
+     {
+      "rxcui": "161",
+      "name": "acetaminophen",
+      "synonym": "",
+      "tty": "IN",
+      "language": "ENG",
+      "suppress": "N",
+      "umlscui": ""
+     }
+    ]
+   },
+   {
+    "tty": "MIN",
+    "conceptProperties": [
+     {
+      "rxcui": "108038",
+      "name": "acetaminophen / caffeine",
+      "synonym": "",
+      "tty": "MIN",
+      "language": "ENG",
+      "suppress": "N",
+      "umlscui": ""
+     },
+     {
+      "rxcui": "151196",
+      "name": "acetaminophen / dihydrocodeine",
+      "synonym": "",
+      "tty": "MIN",
+      "language": "ENG",
+      "suppress": "N",
+      "umlscui": ""
+     },
+     {
+      "rxcui": "214128",
+      "name": "acetaminophen / brompheniramine / phenylpropanolamine",
+      "synonym": "",
+      "tty": "MIN",
+      "language": "ENG",
+      "suppress": "N",
+      "umlscui": ""
+     },
+     {
+      "rxcui": "214130",
+      "name": "acetaminophen / butalbital / caffeine",
+      "synonym": "",
+      "tty": "MIN",
+      "language": "ENG",
+      "suppress": "N",
+      "umlscui": ""
+     },
+     {
+      "rxcui": "214137",
+      "name": "acetaminophen / caffeine / pyrilamine",
+      "synonym": "",
+      "tty": "MIN",
+      "language": "ENG",
+      "suppress": "N",
+      "umlscui": ""
+     },
+     {
+      "rxcui": "214153",
+      "name": "acetaminophen / dichloralphenazone / isometheptene",
+      "synonym": "",
+      "tty": "MIN",
+      "language": "ENG",
+      "suppress": "N",
+      "umlscui": ""
+     },
+     {
+      "rxcui": "2178933",
+      "name": "acetaminophen / chlorpheniramine / ephedrine / guaifenesin",
+      "synonym": "",
+      "tty": "MIN",
+      "language": "ENG",
+      "suppress": "N",
+      "umlscui": ""
+     },
+     {
+      "rxcui": "2178938",
+      "name": "acetaminophen / ephedrine / guaifenesin",
+      "synonym": "",
+      "tty": "MIN",
+      "language": "ENG",
+      "suppress": "N",
+      "umlscui": ""
+     }
+    ]
+   }
+  ]
+ }
+}

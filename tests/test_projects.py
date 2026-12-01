@@ -11,8 +11,8 @@ from urllib.parse import urlsplit
 
 import pytest
 
-from tests.helpers import MemCache, QuietBreakers, config
-from weltsuche import net, state
+from tests.helpers import PUBLIC_IP, MemCache, QuietBreakers, config
+from weltsuche import net, state, text
 from weltsuche import projects as pj
 from weltsuche import sitesearch as ss
 from weltsuche.models import EngineStatus, FetchReply, Hit, SearchReply, reply_json
@@ -33,9 +33,18 @@ class Resp:
         self.headers = headers or {}
         self.text = json.dumps(data) if data is not None else body
         self.content = self.text.encode()
+        self.quit_now = None
 
     def json(self):
         return json.loads(self.text)
+
+    async def aiter_content(self):
+        # net.Http streams every body (BODY_MAX_BYTES)
+        if self.content:
+            yield self.content
+
+    async def aclose(self):
+        return None
 
 
 # -- urls ---------------------------------------------------------------------------
@@ -428,26 +437,48 @@ def test_gh_check_rate_limit():
     pj._gh_check(Resp(200), True)
 
 
-def test_http_follows_hops_one_request_each_and_keeps_the_login_home(monkeypatch):
-    sent = []
+async def _vet_without_dns(url):
+    """net.vet_url without a lookup: an address is judged for real, a name
+    stands for a public address."""
+    net.check_scheme(url)
+    host = urlsplit(url).hostname
+    try:
+        net.vet_ip(url, host)
+    except ValueError:
+        return host, 443, [PUBLIC_IP]
+    return host, 443, [host]
 
-    async def request(name, method, url, **kw):
-        assert kw["allow_redirects"] is False and kw["bucket"] == f"{pj.SESSION}:{urlsplit(url).hostname}"
-        if "127.0.0.1" in url:
-            # net.Http.request vets every hop before it goes out
-            raise net.UnsafeUrl(f"{url}: loopback")
-        sent.append((url, dict(kw.get("extra_headers") or {})))
+
+def _scripted_http(monkeypatch, tmp_path, answer):
+    """a real net.Http whose projects session answers each hop with
+    answer(url); (the http, the (url, headers) of every hop sent). the hops
+    are net's own: vetted, pinned, followed by net.Http._follow."""
+    monkeypatch.setattr(net, "vet_url", _vet_without_dns)
+    http, sent = net.Http(config(), QuietBreakers(), tmp_path), []
+
+    async def request(method, url, headers=None, **kw):
+        sent.append((url, dict(headers or {})))
+        resp = answer(url)
+        resp.primary_ip = PUBLIC_IP
+        return resp
+
+    http.session(pj.SESSION).request = request
+    return http, sent
+
+
+def test_http_has_every_hop_vetted_and_keeps_the_login_home(monkeypatch, tmp_path):
+    def answer(url):
         if url == "https://api.github.com/x":
             return Resp(301, url=url, headers={"location": "https://cdn.example.org/y"})
-        if url == "https://cdn.example.org/y":
-            return Resp(302, url=url, headers={"location": "http://127.0.0.1/admin"})
-        return Resp(200, url=url)
+        return Resp(302, url=url, headers={"location": "http://127.0.0.1/admin"})
 
-    run = pj._Run(SimpleNamespace(http=SimpleNamespace(request=request)))
-    with pytest.raises(net.UnsafeUrl):
+    http, sent = _scripted_http(monkeypatch, tmp_path, answer)
+    run = pj._Run(SimpleNamespace(http=http))
+    with pytest.raises(net.UnsafeUrl, match="loopback"):
         asyncio.run(pj._http(run, "https://api.github.com/x", headers={"Authorization": "Bearer t"}))
+    # the hop into this machine is refused before it goes out
     assert [u for u, _ in sent] == ["https://api.github.com/x", "https://cdn.example.org/y"]
-    assert sent[0][1] == {"Authorization": "Bearer t"} and "Authorization" not in sent[1][1]
+    assert sent[0][1]["Authorization"] == "Bearer t" and "Authorization" not in sent[1][1]
 
 
 # -- whole runs against fake sources ----------------------------------------------------------
@@ -706,10 +737,6 @@ async def _no_headers(cfg, accept="application/vnd.github+json"):
     return {"Accept": accept}
 
 
-async def _vet_nothing(url):
-    return None
-
-
 # lines anyone can put into a readme. before: the heading took more than 20 s
 # at 2,000 spaces (cubic backtracking), the others seconds at 32,000
 # characters (quadratic); a regex holds the gil, so in a thread too it froze
@@ -876,26 +903,23 @@ def test_a_huge_query_and_like_are_cut_and_said(fakes):
     assert "nothing to search" in reply.error and any("LIKE_MAX_CHARS" in n for n in reply.notes)
 
 
-def test_a_renamed_repository_is_followed_by_the_rest_api(monkeypatch):
+def test_a_renamed_repository_is_followed_by_the_rest_api(monkeypatch, tmp_path):
     # github answers repo:facebook/jest with 422 (it moved to jestjs/jest),
     # and like=facebook/jest failed whole on it instead of asking the rest api
     async def api(http, engine, path, params, **kw):
         raise pj.QueryError("github: Validation Failed")
-    sent = []
 
-    async def request(name, method, url, **kw):
-        sent.append(url)
+    def answer(url):
         if url == "https://api.github.com/repos/facebook/jest":
             return Resp(301, url=url, headers={"location": "https://api.github.com/repositories/15062869"})
         return Resp(200, url=url, data=_repo("jestjs/jest", 44000, "Delightful JavaScript Testing.", lang="TypeScript"))
     monkeypatch.setattr(pj.github, "api", api)
     monkeypatch.setattr(pj.github, "headers", _no_headers)
-    monkeypatch.setattr(net, "vet_url", _vet_nothing)
     rt = fake_rt()
-    rt.http = SimpleNamespace(request=request)
+    rt.http, sent = _scripted_http(monkeypatch, tmp_path, answer)
     f = asyncio.run(pj.gh_repo(pj._Run(rt), "facebook/jest"))
-    assert f["name"] == "jestjs/jest" and sent == ["https://api.github.com/repos/facebook/jest",
-                                                   "https://api.github.com/repositories/15062869"]
+    assert f["name"] == "jestjs/jest" and [u for u, _ in sent] == ["https://api.github.com/repos/facebook/jest",
+                                                                   "https://api.github.com/repositories/15062869"]
 
 
 def test_odd_values_in_small_parsers():
@@ -1025,25 +1049,28 @@ def test_the_whole_call_ends_within_its_deadline(fakes, monkeypatch):
 @pytest.mark.parametrize("location, check", [
     ("http://api.github.com/y", "downgrade"),
     ("http://[::1", "unreadable"),
+    ("https://api.github.com/x", "loop"),
 ])
-def test_redirects_keep_the_login_home_and_refuse_odd_addresses(monkeypatch, location, check):
-    sent = []
+def test_redirects_keep_the_login_home_and_refuse_odd_addresses(monkeypatch, tmp_path, location, check):
+    def answer(url):
+        return Resp(301, url=url, headers={"location": location}) if url.startswith("https://") else Resp(200, url=url)
 
-    async def request(name, method, url, **kw):
-        sent.append((url, dict(kw.get("extra_headers") or {})))
-        if url.startswith("https://"):
-            return Resp(301, url=url, headers={"location": location})
-        return Resp(200, url=url)
-    monkeypatch.setattr(net, "vet_url", _vet_nothing)
-    run = pj._Run(SimpleNamespace(http=SimpleNamespace(request=request)))
+    http, sent = _scripted_http(monkeypatch, tmp_path, answer)
+    run = pj._Run(SimpleNamespace(http=http))
     if check == "downgrade":
         # the host alone was compared: the login went out over plain http
         asyncio.run(pj._http(run, "https://api.github.com/x", headers={"Authorization": "Bearer t"}))
         assert "Authorization" in sent[0][1] and "Authorization" not in sent[1][1]
-    else:
+    elif check == "unreadable":
         # urljoin's ValueError came back as a weltsuche bug
-        with pytest.raises(net.Rejected, match="unreadable address"):
+        with pytest.raises(net.UnsafeUrl, match="redirect to 'http://\\[::1' cannot be read"):
             asyncio.run(pj._http(run, "https://api.github.com/x"))
+        assert len(sent) == 1
+    else:
+        # a refusal of the address, never "a network error, worth a retry later"
+        with pytest.raises(net.Rejected) as e:
+            asyncio.run(pj._http(run, "https://api.github.com/x"))
+        assert len(sent) == 9 and pj._reason(e.value).startswith("refused the request: more than 8 redirects")
 
 
 def test_reddit_reads_reddit_threads_only(monkeypatch):
@@ -1108,6 +1135,27 @@ def test_a_registry_that_did_not_answer_keeps_the_reply_out_of_the_cache(fakes, 
     assert reply.seed is not None and reply.seed.name == "i3/i3" and reply.projects
     assert any("pypi: rate limited" in n for n in reply.notes)
     assert not any(k.startswith(REPLY_KEY) for k in rt.cache.data)
+
+
+def test_a_registrys_bug_in_the_like_lookup_is_logged_where_the_note_says(fakes, monkeypatch, caplog):
+    # the note says the traceback is in weltsuche.log, so the log must hold it
+    fake = pj._http
+
+    async def http(run, url, **kw):
+        if url.startswith("https://pypi.org/pypi/"):
+            raise RuntimeError("a parser bug")
+        if url == "https://registry.npmjs.org/somepkg/latest":
+            return Resp(200, url=url, data={"repository": {"type": "git", "url": "git+https://github.com/i3/i3.git"}})
+        if url.startswith("https://raw.githubusercontent.com/i3/i3/"):
+            return Resp(200, "# i3\n", url)
+        return await fake(run, url, **kw)
+    monkeypatch.setattr(pj, "_http", http)
+    with caplog.at_level("WARNING", logger="weltsuche.projects"):
+        reply = asyncio.run(pj.find_projects(fake_rt(), None, like="somepkg", kinds=["repos"]))
+    assert reply.seed is not None and reply.seed.name == "i3/i3"
+    assert any("pypi: internal RuntimeError: a parser bug (a weltsuche bug; the traceback is in weltsuche.log" in n
+               for n in reply.notes), reply.notes
+    assert [str(r.exc_info[1]) for r in caplog.records if r.exc_info] == ["a parser bug"]
 
 
 def test_a_namesake_is_not_taken_on_its_name_alone(monkeypatch):
@@ -1260,9 +1308,18 @@ def test_what_the_reply_cuts_per_project_is_said(fakes, monkeypatch):
 # -- invisible characters and lone surrogates --------------------------------------------
 
 def test_invisible_characters_have_one_set():
-    assert ss.platforms.INVISIBLE_CHARS is pj.INVISIBLE_CHARS and ss.run.CONTROL_CHARS is pj.CONTROL_CHARS
+    # each table lives in text.py, and the modules read that one
+    assert pj.INVISIBLE_CHARS is text.INVISIBLE_CHARS
+    assert ss.run.CONTROL_CHARS is pj.CONTROL_CHARS is text.CONTROL_CHARS
     # the soft hyphen and direction marks are in the fuller set sitesearch had not
-    assert pj.INVISIBLE_CHARS.sub("", "Ober­fläche‪​") == "Oberfläche"
+    assert pj.INVISIBLE_CHARS.sub("", "Ober\u00adfläche\u202a\u200b") == "Oberfläche"
+
+
+def test_a_query_keeps_the_joiners_its_words_are_spelled_with():
+    # a zero-width non-joiner is part of the persian word: github got two words
+    assert pj._asked("کتاب\u200cخانه") == "کتاب\u200cخانه"
+    # direction isolates, embeddings and zero-width spaces sit between pasted words
+    assert pj._asked("a\u2066b\u2069c\u202ad\u200be") == "a b c d e"
 
 
 def test_projects_api_json_has_no_lone_surrogates(monkeypatch):
@@ -1280,3 +1337,18 @@ def test_projects_api_json_has_no_lone_surrogates(monkeypatch):
     run = SimpleNamespace(rt=None, signed_in=False)
     assert asyncio.run(pj._api(run, "https://e.example.org/s")) == {"name": "a�b"}
     assert asyncio.run(pj._api(run, "https://e.example.org/u16")) == {"n": 1}
+
+
+def test_a_homepage_seed_reads_the_repository_its_page_links(monkeypatch):
+    # unpacked as two values, the three of links.extract raised ValueError on every homepage (review 2026-12-01)
+    async def fetch(rt, url, lang, max_chars, raw=False):
+        return FetchReply(url=url, text='<html><a href="https://github.com/alice/tool">source</a></html>',
+                          chars_total=60, offset=0, chars_returned=60, truncated=False)
+
+    async def seed_repo(run, repo, item=None):
+        return repo
+
+    monkeypatch.setattr(pj.fetch_mod, "fetch", fetch)
+    monkeypatch.setattr(pj, "_seed_repo", seed_repo)
+    run = SimpleNamespace(rt=None, note=lambda text: None)
+    assert asyncio.run(pj._seed_page(run, "https://tool.example/")) == "https://github.com/alice/tool"

@@ -4,7 +4,9 @@ making next, derived from what the reply says was tried and asked.
 a route a reply already tried is not suggested again, and an address that
 carries a secret (a share key, a login) or an onion address is never
 suggested to a third party: no archive, no reader, no search engine gets
-it; the browser route reads it from this machine, as a direct load does.
+it; the browser route reads a secret one from this machine, as a direct
+load does, and an onion page gets no next call, since fetch reads it
+through tor only.
 at most MAX calls, in a fixed order for the same reply, so the same failure
 always suggests the same thing.
 """
@@ -14,6 +16,7 @@ import posixpath
 import re
 from urllib.parse import urlsplit
 
+from . import net
 from .models import NextCall
 
 MAX = 4
@@ -88,6 +91,11 @@ def for_page(page, *, rescue=True, route="auto", private=False, jina=True):
     url = page.url
     error = page.error or ""
     if error.startswith(_NOT_SENT) or not url.startswith(("http://", "https://")):
+        return []
+    # fetch reads an onion address through tor only and refuses every route
+    # but direct, which is the call just made: a timed-out onion page
+    # suggested route=browser (seen 2026-11-28)
+    if net.holds_onion(url):
         return []
     tried = _tried_routes(page.tried) | ({route} if route and route != "auto" else set())
     gone = page.status in (404, 410) or error.startswith("gone")

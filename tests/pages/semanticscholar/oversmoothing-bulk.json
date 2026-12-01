@@ -1,0 +1,73 @@
+{
+ "total": 329,
+ "data": [
+  {
+   "paperId": "03de745856eefe6fc3938ec6b8ab1ca7e3edd9b3",
+   "externalIds": {
+    "DBLP": "journals/staeors/WangZD25",
+    "DOI": "10.1109/JSTARS.2025.3604753",
+    "CorpusId": 281121612
+   },
+   "url": "https://www.semanticscholar.org/paper/03de745856eefe6fc3938ec6b8ab1ca7e3edd9b3",
+   "title": "Adaptive Improved GCNs and SAM Superpixels for Hyperspectral Image Classification",
+   "venue": "IEEE Journal of Selected Topics in Applied Earth Observations and Remote Sensing",
+   "year": 2025,
+   "citationCount": 4,
+   "openAccessPdf": {
+    "url": "https://doi.org/10.1109/jstars.2025.3604753",
+    "status": "GOLD",
+    "license": "CCBY",
+    "disclaimer": "Notice: Paper or abstract available at https://api.unpaywall.org/v2/10.1109/JSTARS.2025.3604753?email=<INSERT_YOUR_EMAIL> or https://doi.org/10.1109/JSTARS.2025.3604753, which is subject to the license by the author or copyright owner provided with this content. Please go to the source to verify the license and copyright information for your use."
+   },
+   "authors": [
+    {
+     "authorId": "2361628175",
+     "name": "Lei Wang"
+    },
+    {
+     "authorId": "2379154509",
+     "name": "Wen-Sheng Zhu"
+    },
+    {
+     "authorId": "2361637270",
+     "name": "Shiwen Deng"
+    }
+   ],
+   "abstract": "Hyperspectral image (HSI) classification with limited training samples is a challenging problem. According to recent results, effectively exploiting the spatial–spectral information of the HSI is crucial for HSI classification, even when the dataset is highly unbalanced with very few training samples per class. For instance, the graph convolutional networks (GCNs) and the convolutional neural netw"
+  },
+  {
+   "paperId": "0da980b3be68c5541a7f4410a6f214635769e838",
+   "externalIds": {
+    "DBLP": "journals/apin/LiuLL23a",
+    "DOI": "10.1007/s10489-022-04096-w",
+    "CorpusId": 251997349
+   },
+   "url": "https://www.semanticscholar.org/paper/0da980b3be68c5541a7f4410a6f214635769e838",
+   "title": "Automatic search of architecture and hyperparameters of graph convolutional networks for node classification",
+   "venue": "Applied intelligence (Boston)",
+   "year": 2022,
+   "citationCount": 15,
+   "openAccessPdf": {
+    "url": "",
+    "status": null,
+    "license": null,
+    "disclaimer": "Notice: The following paper fields have been elided by the publisher: {'abstract'}. Paper or abstract available at https://api.unpaywall.org/v2/10.1007/s10489-022-04096-w?email=<INSERT_YOUR_EMAIL> or https://doi.org/10.1007/s10489-022-04096-w, which is subject to the license by the author or copyright owner provided with this content. Please go to the source to verify the license and copyright information for your use."
+   },
+   "authors": [
+    {
+     "authorId": "47909156",
+     "name": "Y. Liu"
+    },
+    {
+     "authorId": "2153467142",
+     "name": "Jing Liu"
+    },
+    {
+     "authorId": "2120324541",
+     "name": "Yi-Fan Li"
+    }
+   ],
+   "abstract": null
+  }
+ ]
+}

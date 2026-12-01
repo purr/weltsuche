@@ -175,7 +175,7 @@ def test_decode_by_declared_charset():
     gbk = BAIDU_SU.encode("gbk")
     assert sg.decode(gbk, "text/javascript; charset=gbk") == BAIDU_SU
     assert sg.decode(gbk, "text/javascript", fallback="gbk") == BAIDU_SU       # no charset named
-    assert sg.decode("ä".encode("utf-8"), "application/json; charset=nonsense") == "ä"  # unknown charset
+    assert sg.decode("ä".encode(), "application/json; charset=nonsense") == "ä"  # unknown charset
     # mislabelled bytes are replaced, not raised
     assert sg.decode("ä".encode("latin-1"), "", fallback="utf-8") == "\ufffd"
 
@@ -283,7 +283,7 @@ def test_region_maps():
     hosts = [urlsplit(a.url).hostname for a in sg._plan_amazon("x", "de", "de")]
     assert hosts == ["completion.amazon.de", "completion.amazon.co.uk"]
     # completion.amazon.in answered 502; the eu service answers for india
-    assert [urlsplit(a.url).hostname for a in sg._plan_amazon("x", "en", "in")][0] == "completion.amazon.co.uk"
+    assert urlsplit(sg._plan_amazon("x", "en", "in")[0].url).hostname == "completion.amazon.co.uk"
     assert [urlsplit(a.url).hostname for a in sg._plan_yahoo("x", "en", "gb")] == ["uk.search.yahoo.com",
                                                                                    "search.yahoo.com"]
     assert sg.region_code("en", "gb") == "uk-en" and sg.region_code("de", "de") == "de-de" and sg.region_code("x", "") == "wt-wt"
@@ -464,7 +464,9 @@ def test_refusal_is_asked_again_under_other_profiles():
 
 
 def test_wall_on_every_profile_rests_the_host_and_tries_the_next_endpoint():
-    wall = lambda p, kw: (200, "<html><title>Just a moment...</title></html>", "text/html")  # noqa: E731
+    def wall(p, kw):
+        return 200, "<html><title>Just a moment...</title></html>", "text/html"
+
     rt = runtime({"completion.amazon.de/api/2017/suggestions": wall,
                   "completion.amazon.co.uk/api/2017/suggestions": ok(AMAZON)})
     r = asyncio.run(sg.suggest(rt, "espressomaschine", "de", engines=["amazon"]))
@@ -686,7 +688,6 @@ def test_the_alphabet_run_ends_by_its_deadline(monkeypatch):
     # probes, the run waited out the hanging probe's own 45 s, so a call
     # could take 165 s
     monkeypatch.setattr(sg, "ALPHABET_JITTER_S", (0.0, 0.0))
-    monkeypatch.setattr(sg, "ALPHABET_DEADLINE_S", 1.0)
     monkeypatch.setattr(sg, "ALPHABET_MIN_LEFT_S", 0.05)
 
     class Hanging(FakeHttp):
@@ -694,6 +695,7 @@ def test_the_alphabet_run_ends_by_its_deadline(monkeypatch):
             await asyncio.sleep(30 if kw["params"]["q"] == "kettle d" else 0.1)
             return await super().get(name, url, **kw)
     rt = runtime({})
+    rt.config.SUGGEST_ALPHABET_DEADLINE_S = 1.0
     rt.http = Hanging({"suggestqueries.google.com/complete/search": google_answer})
     started = time.monotonic()
     r = asyncio.run(sg.suggest(rt, "kettle", "en", engines=["google"], alphabet=True))
@@ -703,20 +705,20 @@ def test_the_alphabet_run_ends_by_its_deadline(monkeypatch):
                for n in r.notes)
 
 
-def test_a_hanging_engine_is_cut_at_its_deadline(monkeypatch):
-    monkeypatch.setattr(sg, "ENGINE_DEADLINE_S", 0.3)
-
+def test_a_hanging_engine_is_cut_at_its_deadline():
     class Hanging(FakeHttp):
         async def get(self, name, url, **kw):
             if "bing" in url:
                 await asyncio.sleep(30)
             return await super().get(name, url, **kw)
     rt = runtime({})
+    rt.config.SUGGEST_ENGINE_DEADLINE_S = 0.3
     rt.http = Hanging(de_routes())
     started = time.monotonic()
     r = asyncio.run(sg.suggest(rt, "espressomaschine", "de", engines=["google", "bing"]))
     assert time.monotonic() - started < 2
-    assert "google" in r.per_engine and any(n.startswith("bing: no answer within 0.3s") for n in r.notes)
+    assert "google" in r.per_engine and any(n.startswith("bing: no answer within 0.3s (SUGGEST_ENGINE_DEADLINE_S)")
+                                            for n in r.notes)
     assert not any("|bing|" in k for k in rt.cache.data)    # a failure is not cached
 
 
@@ -874,7 +876,7 @@ def test_a_redirect_is_named_and_a_private_address_is_not_read():
     assert ("answered by malaysia.search.yahoo.com/sugg/gossip/gossip-my-ura/ after" in notes
             and "search.yahoo.com/sugg/gossip/gossip-us-ura/ redirected there" in notes)
     assert not rt.cache.data                                 # neither a fallback's nor another host's answer
-    assert [urlsplit(a.url).hostname for a in sg._plan_yahoo("kopi", "ms", "my")][0] == "malaysia.search.yahoo.com"
+    assert urlsplit(sg._plan_yahoo("kopi", "ms", "my")[0].url).hostname == "malaysia.search.yahoo.com"
 
     class Local(FakeHttp):
         async def get(self, name, url, **kw):

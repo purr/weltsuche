@@ -58,6 +58,8 @@ import asyncio
 import logging
 import time
 
+from .. import net
+
 # the names this module's code reads; server.py takes repo and ACTIONS from
 # here. the tests reach every other name through the submodule that owns it:
 # a re-exported copy a test patched was one no module read (rp._send,
@@ -69,8 +71,8 @@ from .globs import _clean_path, matcher, split_globs
 from .grep import compile_pattern, grep_isolated, grepapp
 from .limits import (
     ACTIONS, FILES_DEFAULT, FILES_MAX, GIT_BLOB_LIMIT, GREP_DEFAULT, GREP_MAX, MAX_PATH_CHARS, MAX_PATTERN_CHARS,
-    MAX_PER_FILE, MAX_REF_CHARS, MAX_URL_CHARS, READ_MAX_CHARS, REPLY_BUDGET_CHARS, REPO_DEADLINE_S, TREE_DEFAULT,
-    TREE_MAX, _ENDS,
+    MAX_PER_FILE, MAX_REF_CHARS, MAX_URL_CHARS, READ_MAX_CHARS, REPLY_BUDGET_CHARS, TREE_DEFAULT, TREE_MAX, _ENDS,
+    CONFIG,
 )
 from .models import RepoReply, _Failed, _TooBroad
 from .source import parse_source, web_file
@@ -148,26 +150,26 @@ async def repo(rt, url, action=None, path=None, pattern=None, ref=None, glob=Non
         return reply.model_copy(update={"error": str(e)})
     except Exception as e:  # the reply names the failure; the log keeps the traceback
         log.exception("repo: arguments %r", url)
-        return reply.model_copy(update={"error": f"internal {type(e).__name__}: {e} (a weltsuche bug; the traceback "
-                                                 f"is in weltsuche.log in the data folder)"})
-    token = _ENDS.set(time.monotonic() + REPO_DEADLINE_S)
+        return reply.model_copy(update={"error": net.bug(e)})
+    limit = rt.config.REPO_DEADLINE_S
+    token, settings = _ENDS.set(time.monotonic() + limit), CONFIG.set(rt.config)
     try:
-        async with asyncio.timeout(REPO_DEADLINE_S):
+        async with asyncio.timeout(limit):
             return await _run(rt, src, reply, action, path, pattern, ref, glob, max_results, context, offset,
                               max_chars, line, case_sensitive, literal, fresh)
     except _Failed as e:
         return reply.model_copy(update={"error": str(e)})
     except TimeoutError:
         return reply.model_copy(update={"error": (
-            f"not finished within {REPO_DEADLINE_S} s: a download or the search was slow. what finished is kept "
+            f"not finished within {limit} s (REPO_DEADLINE_S): a download or the search was slow. what finished is kept "
             f"(a stored copy or listing, files fetched so far) and the next call goes on from it; a download cut "
             f"short starts over. narrow with path or glob, or call again")})
     except Exception as e:  # the reply names the failure; the log keeps the traceback
         log.exception("repo: %s %s", action, url)
-        return reply.model_copy(update={"error": f"internal {type(e).__name__}: {e} (a weltsuche bug; the traceback "
-                                                 f"is in weltsuche.log in the data folder)"})
+        return reply.model_copy(update={"error": net.bug(e)})
     finally:
         _ENDS.reset(token)
+        CONFIG.reset(settings)
 
 
 def _in_reader(store, fn, *args):

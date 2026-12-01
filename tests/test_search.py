@@ -1,9 +1,10 @@
 """offline tests of search.py: languages, engine names, sites, operators,
-merging, deadlines, the escalation when no engine, or no engine of the
-global index, answers.
+merging (a paper once, by its doi), deadlines, the escalation when no
+engine, or no engine of the global index, answers.
 run: uv run --frozen pytest -q tests/test_search.py"""
 
 import asyncio
+import json
 import time
 from types import SimpleNamespace
 
@@ -11,8 +12,8 @@ import pytest
 
 from tests.helpers import NullCache, OpenBreakers, QuietBreakers, calls_of, config, run
 from weltsuche import engines as engines_mod
-from weltsuche import onion, search, searxng
-from weltsuche.models import EngineStatus, Hit, Query, SearchReply
+from weltsuche import net, onion, search, searxng
+from weltsuche.models import EngineStatus, Hit, Query, SearchReply, bare_doi, reply_json
 from weltsuche.search import _Bounded
 
 
@@ -31,7 +32,7 @@ def calls(monkeypatch):
 
 
 def run_search(query, lang=None, engines=None, cfg=None, **kw):
-    rt = SimpleNamespace(config=cfg or config(), http=None, breakers=None, cache=None)
+    rt = SimpleNamespace(config=cfg or config(), http=None, breakers=OpenBreakers(), cache=None)
     return asyncio.run(search.search(rt, query, lang, kw.pop("region", None), engines, 10, **kw))
 
 
@@ -152,7 +153,7 @@ def slow(monkeypatch):
 
 
 def test_timed_out_run_goes_on_and_a_second_search_joins_it(slow):
-    rt = SimpleNamespace(config=config(SEARCH_ENGINE_DEADLINE_S=0.3), http=None, breakers=None, cache=None)
+    rt = SimpleNamespace(config=config(SEARCH_ENGINE_DEADLINE_S=0.3), http=None, breakers=OpenBreakers(), cache=None)
 
     async def both():
         first = asyncio.ensure_future(search.search(rt, "q", "en", None, ["slow"], 5))
@@ -168,7 +169,7 @@ def test_timed_out_run_goes_on_and_a_second_search_joins_it(slow):
 
 
 def test_seventeenth_run_of_one_engine_is_refused_at_once(slow):
-    rt = SimpleNamespace(config=config(SEARCH_ENGINE_DEADLINE_S=0.3), http=None, breakers=None, cache=None)
+    rt = SimpleNamespace(config=config(SEARCH_ENGINE_DEADLINE_S=0.3), http=None, breakers=OpenBreakers(), cache=None)
 
     async def timed(i):
         start = time.monotonic()
@@ -202,6 +203,19 @@ def test_none_answered_names_a_site_search(monkeypatch, engine, region, host):
     _failing(monkeypatch)
     r = run_search("rust async", "de" if region else "en", [engine], region=region)
     assert r.summary.endswith(f"; search with no engines named and site:{host} in the query")
+
+
+@pytest.mark.parametrize("engine", ["gdelt", "crossref", "openalex", "google_news", "bing_images", "scielo", "bing",
+                                    "google"])
+def test_none_answered_names_no_site_search_where_the_hits_are_on_other_sites(monkeypatch, engine):
+    # gdelt's hits are the outlets' articles, crossref's doi.org links, a web
+    # engine's any site: site:gdeltproject.org or site:bing.com finds none of them
+    _failing(monkeypatch)
+    r = run_search("rust async", "en", [engine])
+    assert r.engines[0].engine == engine and not r.engines[0].ok
+    assert "site:" not in r.summary
+    # a name there that is no engine (a typo, a renamed module) would hold for nothing
+    assert search.HITS_ELSEWHERE <= set(engines_mod.MODULES)
 
 
 def test_none_answered_hint_skips_defaults_and_timeouts(monkeypatch):
@@ -247,7 +261,7 @@ def test_search_rewrites_operators_per_engine(monkeypatch):
                 EngineStatus(engine=name, ok=True, count=2))
 
     monkeypatch.setattr(engines_mod, "run", fake_run)
-    rt = SimpleNamespace(config=config(), http=None, breakers=None, cache=None)
+    rt = SimpleNamespace(config=config(), http=None, breakers=OpenBreakers(), cache=None)
     r = asyncio.run(search.search(rt, "耳机 评测", "zh", None, ["baidu", "startpage"], 10, sites=["zhihu.com"]))
     # baidu answers site: with a captcha: it gets the words, and its hits are filtered here instead;
     # startpage was sent the site:, and its hit off the site is left out all the same
@@ -256,7 +270,8 @@ def test_search_rewrites_operators_per_engine(monkeypatch):
     assert by["baidu"].endswith("; 1 of 2 hits left out by the site and file type filters")
     assert by["startpage"] == ("1 of 2 hits left out by the site and file type filters; "
                                "startpage ignored site: for 1 of them")
-    assert "; 2 hits left out by the site and file type filters (see engines)" in r.summary
+    assert r.summary.endswith("; 2 hits left out by the site and file type filters (see engines); "
+                              "site: ignored by startpage")
     assert [h.url for h in r.results] == ["https://www.zhihu.com/q/1"]
     # an engine without a dialect got the typed operator as typed: it holds on its hits here
     r = asyncio.run(search.search(rt, "耳机 site:zhihu.com", "zh", None, ["github"], 10))
@@ -298,7 +313,7 @@ _SALT = ["https://stats.example.org/2019.pdf", "https://tax.example.net/form.pdf
 def test_the_sites_an_engine_was_sent_hold_on_every_hit_but_its_unresolved_redirects(monkeypatch, engine, query,
                                                                                     filters, urls, kept, note):
     _answering_engines(monkeypatch, {engine: urls})
-    rt = SimpleNamespace(config=config(), http=None, breakers=None, cache=None)
+    rt = SimpleNamespace(config=config(), http=None, breakers=OpenBreakers(), cache=None)
     r = run(search.search(rt, query, "en", None, [engine], 5, **filters))
     assert [h.url for h in r.results] == kept
     assert r.engines[0].note == note
@@ -307,7 +322,7 @@ def test_the_sites_an_engine_was_sent_hold_on_every_hit_but_its_unresolved_redir
 def test_a_typed_site_wikipedia_leaves_out_keeps_its_articles(monkeypatch):
     # its dialect searches its own articles: a typed site: would drop every hit
     _answering_engines(monkeypatch, {"wikipedia": ["https://en.wikipedia.org/wiki/Salt"]})
-    rt = SimpleNamespace(config=config(), http=None, breakers=None, cache=None)
+    rt = SimpleNamespace(config=config(), http=None, breakers=OpenBreakers(), cache=None)
     r = run(search.search(rt, "salt site:stats.example.org", "en", None, ["wikipedia"], 5))
     assert [h.url for h in r.results] == ["https://en.wikipedia.org/wiki/Salt"]
     assert "left out by the site" not in r.engines[0].note
@@ -355,7 +370,7 @@ def test_search_engine_deadline(monkeypatch):
     # search answers a name that is no engine itself, without engines.run
     for name in ("fast", "slow"):
         monkeypatch.setitem(engines_mod.MODULES, name, SimpleNamespace(NAME=name, HOME=""))
-    rt = SimpleNamespace(config=config(SEARCH_ENGINE_DEADLINE_S=0.3), http=None, breakers=None, cache=None)
+    rt = SimpleNamespace(config=config(SEARCH_ENGINE_DEADLINE_S=0.3), http=None, breakers=OpenBreakers(), cache=None)
     r = asyncio.run(search.search(rt, "q", "en", None, ["fast", "slow"], 5))
     notes = {s.engine: s for s in r.engines}
     assert notes["fast"].ok and not notes["slow"].ok and "timed out" in notes["slow"].note
@@ -366,7 +381,7 @@ def test_search_engine_deadline(monkeypatch):
 
 def test_a_search_no_engine_answered_names_its_next_calls(monkeypatch):
     _engines(monkeypatch, answer=set())
-    rt = SimpleNamespace(config=config(SEARCH_ESCALATION=[]), http=None, breakers=None, cache=None)
+    rt = SimpleNamespace(config=config(SEARCH_ESCALATION=[]), http=None, breakers=OpenBreakers(), cache=None)
     r = asyncio.run(search.search(rt, "tokio runtime", "en", None, None, 5))
     assert r.results == []
     assert calls_of(r.next) == [("search", {"query": "tokio runtime", "lang": "en", "engines": ["deep"]}),
@@ -443,26 +458,26 @@ def _escalating_rt(cfg=None, busy=(), resting=None):
 
 def test_only_the_search_tools_escalate(monkeypatch):
     asked = []
-    _engines(monkeypatch, answer={"google"}, asked=asked)
+    _engines(monkeypatch, answer={"bing"}, asked=asked)
     rt = _escalating_rt(config(SEARCH_ESCALATION=["deep"]))
     # a tool that plans its engines (dork_search, find_files) calls search on its own
     r = run(search.search(rt, "tokio runtime", "en", None, ["startpage"], 5))
     assert asked == ["startpage"] and "escalation" not in r.summary
     asked.clear()
     (r,) = run(search.search_many(rt, [Query(query="tokio runtime", lang="en", engines=["startpage"])]))
-    assert asked == ["startpage", "google", "duckduckgo", "brave", "yahoo", "bing", "marginalia", "wikipedia"]
-    assert [h.url for h in r.results] == ["https://google.org/a"]
+    assert asked == ["startpage", "google", "duckduckgo", "brave", "yahoo", "bing", "wikipedia"]
+    assert [h.url for h in r.results] == ["https://bing.org/a"]
 
 
 def test_every_web_engine_failed_asks_the_deep_set(monkeypatch):
     asked = []
-    _engines(monkeypatch, answer={"google"}, asked=asked)
-    rt = SimpleNamespace(config=config(SEARCH_ESCALATION=["deep"]), http=None, breakers=None, cache=None)
+    _engines(monkeypatch, answer={"bing"}, asked=asked)
+    rt = SimpleNamespace(config=config(SEARCH_ESCALATION=["deep"]), http=None, breakers=OpenBreakers(), cache=None)
     r = asyncio.run(search.search(rt, "tokio runtime", "en", None, None, 5, escalate=True))
-    assert asked == ["startpage", "duckduckgo", "brave", "yahoo", "wikipedia", "google", "bing", "marginalia"]
-    assert [h.url for h in r.results] == ["https://google.org/a"] and r.results[0].engines == ["google"]
-    assert r.summary.endswith("; escalation: every web engine asked failed; escalation deep: the deep set's google, "
-                              "bing, marginalia were asked: 1 results")
+    assert asked == ["google", "startpage", "duckduckgo", "brave", "yahoo", "wikipedia", "bing"]
+    assert [h.url for h in r.results] == ["https://bing.org/a"] and r.results[0].engines == ["bing"]
+    assert r.summary.endswith("; escalation: every web engine asked failed; escalation deep: the deep set's bing were "
+                              "asked: 1 results")
     assert r.next == []
 
 
@@ -472,17 +487,17 @@ _TOO_LONG = "query too long: it finds only pages holding every word; name it wit
 @pytest.mark.parametrize("engines, sent, wikipedia, step", [
     # the defaults and the deep set leave wikipedia out themselves; a search
     # of startpage alone never had it among its engines
-    (None, ["startpage", "duckduckgo", "brave", "yahoo", "google", "bing", "marginalia"], [_TOO_LONG],
-     "the deep set's google, bing, marginalia were asked: 0 results"),
-    (["deep"], ["startpage", "google", "duckduckgo", "brave", "yahoo", "bing", "marginalia"], [_TOO_LONG],
+    (None, ["google", "startpage", "duckduckgo", "brave", "yahoo", "bing"], [_TOO_LONG],
+     "the deep set's bing were asked: 0 results"),
+    (["deep"], ["startpage", "google", "duckduckgo", "brave", "yahoo", "bing"], [_TOO_LONG],
      "every engine of the deep set was asked already"),
-    (["startpage"], ["startpage", "google", "duckduckgo", "brave", "yahoo", "bing", "marginalia"], [],
-     "the deep set's google, duckduckgo, brave, yahoo, bing, marginalia were asked: 0 results")])
+    (["startpage"], ["startpage", "google", "duckduckgo", "brave", "yahoo", "bing"], [],
+     "the deep set's google, duckduckgo, brave, yahoo, bing were asked: 0 results")])
 def test_the_deep_step_leaves_wikipedia_out_of_a_long_query_as_the_deep_set_does(monkeypatch, engines, sent,
                                                                                   wikipedia, step):
     asked = []
     _engines(monkeypatch, answer=set(), asked=asked)
-    rt = SimpleNamespace(config=config(SEARCH_ESCALATION=["deep"]), http=None, breakers=None, cache=None)
+    rt = SimpleNamespace(config=config(SEARCH_ESCALATION=["deep"]), http=None, breakers=OpenBreakers(), cache=None)
     r = run(search.search(rt, "obscure five word query here", "en", None, engines, 5, escalate=True))
     assert asked == sent
     assert [s.note for s in r.engines if s.engine == "wikipedia"] == wikipedia
@@ -505,73 +520,154 @@ def _listing(monkeypatch, lists, asked):
 
 
 # a chinese search: startpage and duckduckgo are walled, baidu and so360
-# answer, and google and bing list the page those two miss
+# answer, and bing lists the page those two miss
 _ZH_LONG = "国民经济和社会发展统计公报 民用汽车保有量"
 _ZH = {"baidu": ["https://news.example.com/1", "https://video.example.com/2"], "so360": ["https://news.example.com/1"],
-       "google": ["https://stats.example.org/2020.html", "https://news.example.com/1"],
-       "bing": ["https://stats.example.org/2020.html"], "wikipedia": []}
+       "bing": ["https://stats.example.org/2020.html", "https://news.example.com/1"], "wikipedia": []}
 
 
 @pytest.mark.parametrize("query, first, answered", [
     # the long query leaves wikipedia out; the short one asks it, and its
     # empty answer is no answer of the global index
-    (_ZH_LONG, ["baidu", "so360", "startpage", "duckduckgo"], "baidu, so360"),
-    ("汽车保有量", ["baidu", "so360", "startpage", "duckduckgo", "wikipedia"], "baidu, so360, wikipedia")])
+    (_ZH_LONG, ["baidu", "so360", "google", "startpage", "duckduckgo"], "baidu, so360"),
+    ("汽车保有量", ["baidu", "so360", "google", "startpage", "duckduckgo", "wikipedia"], "baidu, so360, wikipedia")])
 def test_a_search_whose_global_index_failed_asks_it_beside_the_languages_own(monkeypatch, query, first, answered):
     asked = []
     _listing(monkeypatch, _ZH, asked)
-    rt = SimpleNamespace(config=config(SEARCH_ESCALATION=["deep"]), http=None, breakers=None, cache=None)
+    rt = SimpleNamespace(config=config(SEARCH_ESCALATION=["deep"]), http=None, breakers=OpenBreakers(), cache=None)
     r = run(search.search(rt, query, "zh", None, None, 5, escalate=True))
     # the deep set's engines of the global index only: wikipedia is not one
-    assert asked == [*first, "google", "yahoo", "bing"]
-    # baidu's and so360's hits stay, merged with google's and bing's
+    assert asked == [*first, "yahoo", "bing"]
+    # baidu's and so360's hits stay, merged with bing's
     assert [(h.url, h.engines) for h in r.results] == [
-        ("https://news.example.com/1", ["baidu", "so360", "google"]),
-        ("https://stats.example.org/2020.html", ["google", "bing"]),
+        ("https://news.example.com/1", ["baidu", "so360", "bing"]),
+        ("https://stats.example.org/2020.html", ["bing"]),
         ("https://video.example.com/2", ["baidu"])]
-    assert r.summary.endswith(f"; escalation: every engine of the global index failed or found nothing (startpage, "
-                              f"duckduckgo) while {answered} answered; escalation deep: the deep set's google, yahoo, "
-                              f"bing were asked: 2 results")
+    assert r.summary.endswith(f"; escalation: every engine of the global index failed or found nothing (google, "
+                              f"startpage, duckduckgo) while {answered} answered; escalation deep: the deep set's yahoo, bing "
+                              f"were asked: 2 results")
 
 
 def test_no_escalation_while_an_engine_of_the_global_index_answers(monkeypatch):
     asked = []
     _listing(monkeypatch, {"baidu": ["https://news.example.com/1"], "startpage": ["https://stats.example.org/a"]}, asked)
-    rt = SimpleNamespace(config=config(SEARCH_ESCALATION=["deep"]), http=None, breakers=None, cache=None)
+    rt = SimpleNamespace(config=config(SEARCH_ESCALATION=["deep"]), http=None, breakers=OpenBreakers(), cache=None)
     r = run(search.search(rt, _ZH_LONG, "zh", None, None, 5, escalate=True))
-    assert asked == ["baidu", "so360", "startpage", "duckduckgo"] and "escalation" not in r.summary
+    assert asked == ["baidu", "so360", "google", "startpage", "duckduckgo"] and "escalation" not in r.summary
 
 
 @pytest.mark.parametrize("lists, sites, results", [
     # startpage's captcha, and duckduckgo's empty page for a client it distrusts
     ({"duckduckgo": [], "baidu": ["https://news.example.com/1"]}, None,
      ["https://news.example.com/1", "https://stats.example.org/2020.html"]),
-    # startpage's only hit is off the site and left out; duckduckgo is walled
+    # startpage's only hit is off the site and left out; google and duckduckgo are walled
     ({"startpage": ["https://news.example.com/1"], "baidu": ["https://stats.example.org/a", "https://news.example.com/1"]},
      ["stats.example.org"], ["https://stats.example.org/a", "https://stats.example.org/2020.html"])])
 def test_an_engine_of_the_global_index_that_kept_no_hit_is_no_answer(monkeypatch, lists, sites, results):
     asked = []
-    _listing(monkeypatch, {**lists, "google": ["https://stats.example.org/2020.html"]}, asked)
-    rt = SimpleNamespace(config=config(SEARCH_ESCALATION=["deep"]), http=None, breakers=None, cache=None)
+    _listing(monkeypatch, {**lists, "bing": ["https://stats.example.org/2020.html"]}, asked)
+    rt = SimpleNamespace(config=config(SEARCH_ESCALATION=["deep"]), http=None, breakers=OpenBreakers(), cache=None)
     r = run(search.search(rt, _ZH_LONG, "zh", None, None, 5, sites=sites, escalate=True))
-    assert asked == ["baidu", "so360", "startpage", "duckduckgo", "google", "yahoo", "bing"]
+    assert asked == ["baidu", "so360", "google", "startpage", "duckduckgo", "yahoo", "bing"]
     assert [h.url for h in r.results] == results
-    assert r.summary.endswith("; escalation: every engine of the global index failed or found nothing (startpage, "
-                              "duckduckgo) while baidu answered; escalation deep: the deep set's google, yahoo, bing "
-                              "were asked: 1 results")
+    assert r.summary.endswith("; escalation: every engine of the global index failed or found nothing (google, "
+                              "startpage, duckduckgo) while baidu answered; escalation deep: the deep set's yahoo, bing were "
+                              "asked: 1 results")
 
 
 @pytest.mark.parametrize("engines, lists, first", [
-    (None, {"startpage": [], "duckduckgo": [], "brave": [], "yahoo": [], "wikipedia": []},
-     ["startpage", "duckduckgo", "brave", "yahoo", "wikipedia"]),
+    (None, {"google": [], "startpage": [], "duckduckgo": [], "brave": [], "yahoo": [], "wikipedia": []},
+     ["google", "startpage", "duckduckgo", "brave", "yahoo", "wikipedia"]),
     (["github", "startpage"], {"github": ["https://github.com/o/r"], "startpage": []}, ["github", "startpage"])])
 def test_a_search_whose_web_engines_answered_with_nothing_does_not_escalate(monkeypatch, engines, lists, first):
     # no web engine kept a hit: the global index answered, empty, and that is no failure
     asked = []
     _listing(monkeypatch, lists, asked)
-    rt = SimpleNamespace(config=config(SEARCH_ESCALATION=["deep"]), http=None, breakers=None, cache=None)
+    rt = SimpleNamespace(config=config(SEARCH_ESCALATION=["deep"]), http=None, breakers=OpenBreakers(), cache=None)
     r = run(search.search(rt, "tokio runtime", "en", None, engines, 5, escalate=True))
     assert asked == first and "escalation" not in r.summary
+
+
+_STATS = "https://stats.example.org/2019.pdf"
+_OFF = ["https://tax.example.net/form.pdf", "https://news.example.com/salt"]
+_DEEP_EN = "startpage, duckduckgo, brave, yahoo, bing, wikipedia"
+
+
+@pytest.mark.parametrize("engine, filters, listed, results, ops", [
+    ("google", {"sites": ["stats.example.org"]}, _OFF, [_STATS], "site:"),
+    # an unresolved redirect stays, its page unknown; every hit whose page is known was off the site
+    ("google", {"sites": ["stats.example.org"]}, [*_OFF, "https://www.google.com/url?q=tok"],
+     ["https://www.google.com/url?q=tok", _STATS], "site:"),
+    ("brave", {"exclude_sites": ["tax.example.net"]}, _OFF[:1], [_STATS], "-site:")])
+def test_an_engine_that_ignored_the_site_operators_on_every_hit_counts_as_failed(monkeypatch, engine, filters,
+                                                                                 listed, results, ops):
+    asked = []
+    _listing(monkeypatch, {engine: listed, "bing": [_STATS]}, asked)
+    rt = SimpleNamespace(config=config(SEARCH_ESCALATION=["deep"]), http=None, breakers=OpenBreakers(), cache=None)
+    r = run(search.search(rt, "salt intake survey", "en", None, [engine], 5, escalate=True, **filters))
+    deep = [e for e in ["startpage", "google", "duckduckgo", "brave", "yahoo", "bing", "wikipedia"] if e != engine]
+    assert asked == [engine, *deep]
+    assert [h.url for h in r.results] == results
+    assert (f"; {ops} ignored by {engine}; escalation: every web engine asked failed or ignored the site operators "
+            f"({engine}); escalation deep: the deep set's {', '.join(deep)} were asked: 1 results") in r.summary
+
+
+def test_a_search_only_an_engine_that_ignored_site_answered_does_not_name_the_deep_set_next(monkeypatch):
+    _listing(monkeypatch, {"google": _OFF}, [])
+    rt = SimpleNamespace(config=config(SEARCH_ESCALATION=["deep"]), http=None, breakers=OpenBreakers(), cache=None)
+    r = run(search.search(rt, "salt intake survey", "en", None, ["google"], 5, sites=["stats.example.org"],
+                          escalate=True))
+    assert r.results == []
+    assert r.summary == ("0 results from no engine; nothing found by google; no answer from startpage, duckduckgo, brave, "
+                         "yahoo, bing, wikipedia (see engines); searched as 'salt intake survey "
+                         "site:stats.example.org' on the web engines; 2 hits left out by the site and file type filters "
+                         "(see engines); site: ignored by google; escalation: every web engine asked failed or ignored "
+                         f"the site operators (google); escalation deep: the deep set's {_DEEP_EN} were asked: 0 results")
+    # the deep set was asked in the escalation
+    assert calls_of(r.next) == [("site_search", {"site": "stats.example.org", "query": "salt intake survey"}),
+                                ("search", {"query": "salt intake survey", "lang": "en"}),
+                                ("suggest", {"query": "salt intake survey", "lang": "en"})]
+
+
+@pytest.mark.parametrize("listed", [
+    # one hit on the site: it took the operator for that one
+    [_STATS, _OFF[0]],
+    # only unresolved redirects: their pages are unknown
+    ["https://www.google.com/url?q=a", "https://www.google.com/url?q=b"]])
+def test_an_engine_with_a_hit_that_holds_the_site_operators_is_no_failure(monkeypatch, listed):
+    asked = []
+    _listing(monkeypatch, {"google": listed}, asked)
+    rt = SimpleNamespace(config=config(SEARCH_ESCALATION=["deep"]), http=None, breakers=OpenBreakers(), cache=None)
+    r = run(search.search(rt, "salt intake survey", "en", None, ["google"], 5, sites=["stats.example.org"],
+                          escalate=True))
+    assert asked == ["google"] and "escalation" not in r.summary
+
+
+def test_the_summary_counts_the_hits_the_deep_step_left_out_and_who_ignored_site(monkeypatch):
+    # the defaults rest; in the deep step bing lists a pdf off site: (the salt eval's nta.go.jp)
+    _listing(monkeypatch, {"bing": [_OFF[0], _STATS]}, [])
+    rt = SimpleNamespace(config=config(SEARCH_ESCALATION=["deep"]), http=None, breakers=OpenBreakers(), cache=None)
+    r = run(search.search(rt, "salt intake survey", "en", None, None, 5, sites=["stats.example.org"], escalate=True))
+    assert [h.url for h in r.results] == [_STATS]
+    assert r.summary == ("1 results from bing; no answer from google, startpage, duckduckgo, brave, yahoo, wikipedia "
+                         "(see engines); searched as 'salt intake survey site:stats.example.org' on the web engines; 1 hits "
+                         "left out by the site and file type filters (see engines); site: ignored by bing; escalation: "
+                         "every web engine asked failed; escalation deep: the deep set's bing were asked: 1 results")
+
+
+def test_the_summary_names_each_site_operator_with_the_engines_that_ignored_it(monkeypatch):
+    _answering_engines(monkeypatch, {
+        "google": ["https://docs.example.org/a", "https://other.example.net/b"],
+        "brave": ["https://docs.example.org/c", "https://old.docs.example.org/d"],
+        "bing": ["https://other.example.net/e", "https://old.docs.example.org/f"]})
+    rt = SimpleNamespace(config=config(), http=None, breakers=OpenBreakers(), cache=None)
+    r = run(search.search(rt, "pin boards", "en", None, ["google", "brave", "bing"], 5, sites=["docs.example.org"],
+                          exclude_sites=["old.docs.example.org"]))
+    # bing kept none of its hits: it found nothing on the sites
+    assert r.summary == ("2 results from google, brave; nothing found by bing; searched as 'pin boards "
+                         "site:docs.example.org -site:old.docs.example.org' on the web engines; 4 hits left out by the "
+                         "site and file type filters (see engines); site: ignored by google, bing; -site: ignored by "
+                         "brave, bing")
 
 
 @pytest.mark.parametrize("lang, engine", [("zh", "baidu"), ("ru", "yandex")])
@@ -579,33 +675,33 @@ def test_a_search_of_the_languages_own_engine_alone_does_not_escalate(monkeypatc
     # it asked no engine of the global index, so none of them failed
     asked = []
     _listing(monkeypatch, {engine: ["https://news.example.com/1"]}, asked)
-    rt = SimpleNamespace(config=config(SEARCH_ESCALATION=["deep"]), http=None, breakers=None, cache=None)
+    rt = SimpleNamespace(config=config(SEARCH_ESCALATION=["deep"]), http=None, breakers=OpenBreakers(), cache=None)
     r = run(search.search(rt, "car registrations 2020", lang, None, [engine], 5, escalate=True))
     assert asked == [engine] and "escalation" not in r.summary
 
 
 def test_without_the_global_index_escalation_only_a_search_no_web_engine_answered_goes_on(monkeypatch):
     asked = []
-    _listing(monkeypatch, {"baidu": ["https://news.example.com/1"], "google": ["https://stats.example.org/2020.html"]},
+    _listing(monkeypatch, {"baidu": ["https://news.example.com/1"], "bing": ["https://stats.example.org/2020.html"]},
              asked)
     rt = SimpleNamespace(config=config(SEARCH_ESCALATION=["deep"], SEARCH_ESCALATION_GLOBAL_INDEX=False), http=None,
-                         breakers=None, cache=None)
+                         breakers=OpenBreakers(), cache=None)
     r = run(search.search(rt, _ZH_LONG, "zh", None, None, 5, escalate=True))
-    assert asked == ["baidu", "so360", "startpage", "duckduckgo"] and "escalation" not in r.summary
+    assert asked == ["baidu", "so360", "google", "startpage", "duckduckgo"] and "escalation" not in r.summary
     asked.clear()
-    _listing(monkeypatch, {"google": ["https://stats.example.org/2020.html"]}, asked)
+    _listing(monkeypatch, {"bing": ["https://stats.example.org/2020.html"]}, asked)
     r = run(search.search(rt, _ZH_LONG, "zh", None, None, 5, escalate=True))
     # every web engine failed: that search goes on all the same
-    assert asked == ["baidu", "so360", "startpage", "duckduckgo", "google", "yahoo", "bing"]
-    assert r.summary.endswith("; escalation: every web engine asked failed; escalation deep: the deep set's google, "
-                              "yahoo, bing were asked: 1 results")
+    assert asked == ["baidu", "so360", "google", "startpage", "duckduckgo", "yahoo", "bing"]
+    assert r.summary.endswith("; escalation: every web engine asked failed; escalation deep: the deep set's yahoo, "
+                              "bing were asked: 1 results")
 
 
 @pytest.mark.parametrize("lists", [{"baidu": ["https://news.example.com/1"]}, {}])
 def test_an_onion_search_beside_clear_web_engines_does_not_escalate(monkeypatch, lists):
     asked = []
     _listing(monkeypatch, lists, asked)
-    rt = SimpleNamespace(config=config(SEARCH_ESCALATION=["deep"]), http=None, breakers=None, cache=None)
+    rt = SimpleNamespace(config=config(SEARCH_ESCALATION=["deep"]), http=None, breakers=OpenBreakers(), cache=None)
     r = run(search.search(rt, _ZH_LONG, "zh", None, ["onion", "baidu", "startpage"], 5, escalate=True))
     # whether baidu answered or every engine failed, the query stays off the rest of the clear web
     assert asked == ["ahmia", "darksearch", "notevil", "baidu", "startpage"] and "escalation" not in r.summary
@@ -627,19 +723,22 @@ def test_the_steps_run_in_order_until_searxng_answers(monkeypatch):
     monkeypatch.setattr(engines_mod, "browser_run", fake_browser)
     monkeypatch.setattr(searxng, "search", fake_searxng)
     r = asyncio.run(search.search(_escalating_rt(), "tokio runtime", "en", None, ["startpage"], 5, escalate=True))
+    # the browser first: it answered in 82 to 88% of its runs, the deep step in 5% (2026-11-27 to 11-30)
     assert order == [("browser", "startpage"), ("searxng", "tokio runtime")]
     assert [h.url for h in r.results] == ["https://docs.rs/tokio"] and r.results[0].engines == ["searxng:s.example"]
-    assert [s.engine for s in r.engines] == ["startpage", "google", "duckduckgo", "brave", "yahoo", "bing",
-                                             "marginalia", "wikipedia", "browser:startpage", "searxng:s.example"]
-    assert r.summary.startswith("1 results from searxng:s.example; no answer from startpage, google")
-    assert "; escalation browser: startpage's results page in the real browser: 0 results" in r.summary
+    assert [s.engine for s in r.engines] == ["startpage", "browser:startpage", "google", "duckduckgo", "brave", "yahoo",
+                                             "bing", "wikipedia", "searxng:s.example"]
+    assert r.summary.startswith("1 results from searxng:s.example; no answer from startpage, browser:startpage, "
+                                "google, duckduckgo")
+    assert ("; escalation browser: startpage's results page in the real browser: 0 results; escalation deep: the "
+            "deep set's google, duckduckgo, brave, yahoo, bing, wikipedia were asked: 0 results") in r.summary
     assert r.summary.endswith("; escalation searxng: 1 results from searxng:s.example")
 
 
 def test_no_escalation_for_a_search_of_no_web_engine(monkeypatch):
     asked = []
     _engines(monkeypatch, answer=set(), asked=asked)
-    rt = SimpleNamespace(config=config(), http=None, breakers=None, cache=None)
+    rt = SimpleNamespace(config=config(), http=None, breakers=OpenBreakers(), cache=None)
     r = asyncio.run(search.search(rt, "tokio", "en", None, ["github"], 5, escalate=True))
     assert asked == ["github"] and "escalation" not in r.summary
 
@@ -647,7 +746,7 @@ def test_no_escalation_for_a_search_of_no_web_engine(monkeypatch):
 def test_a_step_without_its_time_is_named_not_begun(monkeypatch):
     _engines(monkeypatch, answer=set())
     rt = SimpleNamespace(config=config(SEARCH_ESCALATION=["browser"], SEARCH_ENGINE_DEADLINE_S=3), http=None,
-                         breakers=None, cache=None)
+                         breakers=OpenBreakers(), cache=None)
     r = asyncio.run(search.search(rt, "tokio", "en", None, ["startpage"], 5, escalate=True))
     assert "; escalation browser: not tried, 3s were left of SEARCH_ENGINE_DEADLINE_S" in r.summary
 
@@ -656,11 +755,11 @@ _ONION = "http://" + "b" * 56 + ".onion/"
 _PAGE_HITS = ("https://www.pinterest.com/pin/1", _ONION, "https://docs.python.org/3/")
 
 
-@pytest.mark.parametrize("query, note, screened", [
+@pytest.mark.parametrize("query, note, screened, cut", [
     ("python -site:pinterest.com", "1 of 3 hits left out by the site and file type filters; 1 onion results left out",
-     [[_ONION, "https://docs.python.org/3/"]]),
-    ("python site:docs.python.org", "2 of 3 hits left out by the site and file type filters", [])])
-def test_the_browser_step_holds_the_filters_and_the_screen_of_a_run(monkeypatch, query, note, screened):
+     [[_ONION, "https://docs.python.org/3/"]], 1),
+    ("python site:docs.python.org", "2 of 3 hits left out by the site and file type filters", [], 2)])
+def test_the_browser_step_holds_the_filters_and_the_screen_of_a_run(monkeypatch, query, note, screened, cut):
     _engines(monkeypatch, answer=set())
     sent = []
 
@@ -676,6 +775,9 @@ def test_the_browser_step_holds_the_filters_and_the_screen_of_a_run(monkeypatch,
     assert [h.url for h in r.results] == ["https://docs.python.org/3/"]
     assert [(s.engine, s.note) for s in r.engines if s.engine.startswith("browser:")] == [("browser:baidu", note)]
     assert rt.onion.screened == screened
+    # baidu takes no site operator: its hits are filtered here, which is no operator ignored
+    assert (f"; {cut} hits left out by the site and file type filters (see engines); escalation: every web engine "
+            f"asked failed; escalation browser:") in r.summary
 
 
 def test_the_searxng_step_holds_the_typed_operators_and_names_the_screen(monkeypatch):
@@ -691,6 +793,8 @@ def test_the_searxng_step_holds_the_typed_operators_and_names_the_screen(monkeyp
     assert [h.url for h in r.results] == ["https://docs.python.org/3/"]
     assert (r.engines[-1].engine, r.engines[-1].note) == (
         "searxng:s.example", "1 of 3 hits left out by the site and file type filters; 1 onion results left out")
+    assert ("; 1 hits left out by the site and file type filters (see engines); escalation: every web engine asked "
+            "failed; escalation searxng: 1 results from searxng:s.example") in r.summary
 
 
 def test_a_step_that_hangs_is_stopped_at_the_end_of_the_search(monkeypatch):
@@ -722,11 +826,12 @@ def test_the_browser_step_of_a_search_whose_own_engines_answered_renders_the_glo
     monkeypatch.setattr(engines_mod, "browser_run", fake_browser)
     rt = _escalating_rt(config(SEARCH_ESCALATION=["browser"]))
     r = run(search.search(rt, _ZH_LONG, "zh", None, None, 5, escalate=True))
-    # baidu's and so360's pages come first among the language's engines, but neither is the global index
+    # baidu's and so360's pages come first among the language's engines, but neither is the global index;
+    # google comes before startpage but has no results page for the browser
     assert sent == ["startpage"]
     assert [h.url for h in r.results] == ["https://news.example.com/1", "https://stats.example.org/2020.html"]
-    assert r.summary.endswith("; escalation: every engine of the global index failed or found nothing (startpage, "
-                              "duckduckgo) while baidu answered; escalation browser: startpage's results page in the "
+    assert r.summary.endswith("; escalation: every engine of the global index failed or found nothing (google, "
+                              "startpage, duckduckgo) while baidu answered; escalation browser: startpage's results page in the "
                               "real browser: 1 results")
 
 
@@ -794,7 +899,7 @@ def _answering_engines(monkeypatch, answers, delay=0.0):
 
 def test_the_time_note_reads_a_site_engine_by_its_carrier(monkeypatch):
     _answering_engines(monkeypatch, {"reddit": ["https://www.reddit.com/r/x/1"], "wikipedia": ["https://en.wikipedia.org/wiki/X"]})
-    rt = SimpleNamespace(config=config(), http=None, breakers=None, cache=None)
+    rt = SimpleNamespace(config=config(), http=None, breakers=OpenBreakers(), cache=None)
     r = run(search.search(rt, "x", "en", None, ["reddit", "wikipedia"], 5, time="week"))
     assert "time=week not applied by wikipedia (no date filter there)" in r.summary
     assert "reddit (no date" not in r.summary and "by reddit" not in r.summary
@@ -809,7 +914,7 @@ def test_onion_hits_of_several_engines_are_screened_at_once(monkeypatch):
             await asyncio.sleep(0.4)
             return [], f"{len(hits)} onion results left out"
 
-    rt = SimpleNamespace(config=config(), http=None, breakers=None, cache=None, onion=Onion())
+    rt = SimpleNamespace(config=config(), http=None, breakers=OpenBreakers(), cache=None, onion=Onion())
     started = time.monotonic()
     r = run(search.search(rt, "x", "en", None, ["bing", "brave"], 5))
     assert time.monotonic() - started < 0.7
@@ -830,6 +935,304 @@ def test_merge_scores_a_page_once_per_engine():
     assert [h.engines for h in merged if "p.example" in h.url] == [["a"]]
 
 
+def test_merge_takes_a_stack_exchange_question_with_and_without_its_slug_as_one():
+    # eval case dev-so-err-0308010c (2026-11-28): the stackexchange engine
+    # lists the question by its id, duckduckgo with its slug, and research
+    # read the same question twice
+    per_engine = [
+        ("stackexchange", [Hit(title="Error message", url="https://stackoverflow.com/questions/69692842")]),
+        ("duckduckgo", [Hit(title="Error message", url="https://stackoverflow.com/questions/69692842/error-message-"
+                                                       "error0308010cdigital-envelope-routinesunsupported"),
+                        Hit(title="Error message", url="https://stackoverflow.com/q/69692842/"),
+                        Hit(title="ru", url="https://ru.stackoverflow.com/questions/1373201/oshibka-0308010c"),
+                        Hit(title="a forum", url="https://ask.example.org/questions/5/first-slug"),
+                        Hit(title="a forum", url="https://ask.example.org/questions/5/second-slug")])]
+    merged = search.merge(per_engine, 10)
+    assert (merged[0].url, merged[0].engines) == ("https://stackoverflow.com/questions/69692842",
+                                                  ["stackexchange", "duckduckgo"])
+    assert search.normalize_url("https://ru.stackoverflow.com/questions/1373201/oshibka") == (
+        "ru.stackoverflow.com/questions/1373201")
+    # the slug of a question elsewhere is no part of stack exchange's rule
+    assert len(merged) == 4
+
+
+# -- one paper, one hit ------------------------------------------------------------------
+
+_PAPER = "Safety and efficacy of the pan-FGFR inhibitor erdafitinib: a systematic review and meta-analysis"
+_DOI = "10.1000/Erda.2026.042"
+_BARE = "10.1000/erda.2026.042"
+
+
+@pytest.mark.parametrize("value, doi", [
+    ("10.1000/Erda.2026.042", _BARE), ("https://doi.org/10.1000/erda.2026.042", _BARE),
+    ("http://dx.doi.org/10.1000/ERDA.2026.042?locatt=mode:legacy", _BARE), ("DOI: 10.1000/erda.2026.042", _BARE),
+    ("https://www.doi.org/10.1000/erda.2026.042#cite", _BARE), ("10.1000.10/X1", "10.1000.10/x1"),
+    # a sici doi's brackets, colons and semicolon come percent-encoded in its address
+    ("https://doi.org/10.1002/%28SICI%291097-0258%2819980430%2917%3A8%3C857%3A%3AAID-SIM777%3E3.0.CO%3B2-E",
+     "10.1002/(sici)1097-0258(19980430)17:8<857::aid-sim777>3.0.co;2-e"),
+    # doi names fold the case of ascii letters only
+    ("10.1000/ÄBC", "10.1000/Äbc"),
+    ("n/a", ""), ("38123456", ""), ("https://pubmed.ncbi.nlm.nih.gov/38123456/", ""),
+    ("https://example.com/10.1000/erda.2026.042", ""), ("10.1000/", ""), ("10.1000/a b", ""), ("", "")])
+def test_bare_doi(value, doi):
+    assert bare_doi(value) == doi
+    assert Hit(title="t", url="https://e.org/", doi=value).doi == doi
+
+
+def test_one_paper_from_every_literature_engine_is_one_hit():
+    def hit(url, doi="", snippet="", title=_PAPER):
+        return Hit(title=title, url=url, snippet=snippet, doi=doi)
+
+    per_engine = [
+        # crossref: its doi.org address only, the paper 2nd
+        ("crossref", [hit("https://doi.org/10.1000/other.7", title="another paper"),
+                      hit("https://doi.org/10.1000/erda.2026.042", snippet="crossref's abstract")]),
+        ("pubmed", [hit("https://pubmed.ncbi.nlm.nih.gov/38123456/", doi=_DOI, title=_PAPER + ".")]),
+        ("europepmc", [hit("https://europepmc.org/article/MED/38123456", doi="doi:" + _DOI.upper())]),
+        ("openalex", [hit("http://dx.doi.org/10.1000/ERDA.2026.042", snippet="openalex's abstract, the longest one")]),
+        ("semanticscholar", [hit("https://www.semanticscholar.org/paper/5e1f0c", doi=_BARE)])]
+    merged = search.merge(per_engine, 10)
+    # every engine named; the title and address of its best-ranked entry, pubmed's 1st over crossref's 2nd
+    assert [(h.title, h.url, h.engines, h.doi) for h in merged] == [
+        (_PAPER + ".", "https://pubmed.ncbi.nlm.nih.gov/38123456/",
+         ["crossref", "pubmed", "europepmc", "openalex", "semanticscholar"], _BARE),
+        ("another paper", "https://doi.org/10.1000/other.7", ["crossref"], "10.1000/other.7")]
+    assert merged[0].snippet == "openalex's abstract, the longest one"
+    assert search.hit_key(merged[0]) == search.hit_key(per_engine[0][1][1]) == f"doi:{_BARE}"
+    assert search.hit_key(Hit(title="t", url="https://www.e.org/a/")) == "e.org/a"
+
+
+def test_a_hit_without_a_doi_at_the_address_of_one_with_it_is_that_paper():
+    # merged by address before the doi was a key
+    page = "https://pubmed.ncbi.nlm.nih.gov/38123456/"
+    per_engine = [("startpage", [Hit(title=_PAPER, url=page)]), ("pubmed", [Hit(title=_PAPER, url=page, doi=_DOI)]),
+                  ("crossref", [Hit(title=_PAPER, url="https://doi.org/10.1000/erda.2026.042")])]
+    assert [(h.url, h.engines, h.doi) for h in search.merge(per_engine, 10)] == [
+        (page, ["startpage", "pubmed", "crossref"], _BARE)]
+
+
+def test_a_search_lists_a_paper_once_with_its_doi_and_sends_no_doi_where_there_is_none(monkeypatch):
+    answers = {"pubmed": [Hit(title=_PAPER, url="https://pubmed.ncbi.nlm.nih.gov/38123456/", doi=_DOI)],
+               "crossref": [Hit(title=_PAPER, url="https://doi.org/10.1000/erda.2026.042")],
+               "europepmc": [Hit(title="Erdafitinib in urothelial carcinoma", url="https://europepmc.org/article/MED/7")]}
+
+    async def fake_run(name, http, breakers, cache, cfg, query, lang, region, n, params=None):
+        return answers[name], EngineStatus(engine=name, ok=True, count=len(answers[name]))
+
+    monkeypatch.setattr(engines_mod, "run", fake_run)
+    rt = SimpleNamespace(config=config(), http=None, breakers=OpenBreakers(), cache=None)
+    r = run(search.search(rt, "erdafitinib meta-analysis", "en", None, ["pubmed", "crossref", "europepmc"], 10))
+    assert json.loads(reply_json(r))["results"] == [
+        {"title": _PAPER, "url": "https://pubmed.ncbi.nlm.nih.gov/38123456/", "engines": ["pubmed", "crossref"],
+         "doi": _BARE},
+        {"title": "Erdafitinib in urothelial carcinoma", "url": "https://europepmc.org/article/MED/7",
+         "engines": ["europepmc"]}]
+    # the engines' cache keeps a hit as model_dump and reads it with model_validate
+    assert Hit.model_validate(json.loads(json.dumps(r.results[0].model_dump()))).doi == _BARE
+    # what the filters did is counted on the status and never sent
+    status = EngineStatus(engine="google", ok=True, count=3, left_out=2, ignored=["site:"], off_sites=True)
+    assert json.loads(reply_json(status)) == {"engine": "google", "ok": True, "count": 3}
+
+
+_SMOOTH = "Demystifying Oversmoothing in Attention-Based Graph Neural Networks"
+_RECORD = "10.52202/075280-1524"
+_PREPRINT = "10.48550/arxiv.2305.16102"
+_PAPERS = frozenset({"openalex", "crossref", "arxiv", "dblp", "europepmc", "zbmath"})
+
+
+def test_a_paper_listed_without_a_doi_is_one_hit_by_its_title():
+    # benchmark of 2026-11-28: openalex and crossref (doi.org), arxiv (arxiv.org) and dblp
+    # (papers.nips.cc, and its arxiv doi) listed this paper as separate results. case,
+    # punctuation, a trailing period, an html entity and an invisible mark make no other title
+    per_engine = [
+        ("openalex", [Hit(title=_SMOOTH, url=f"https://doi.org/{_RECORD}", doi=_RECORD)]),
+        ("arxiv", [Hit(title="Graph Neural Networks Exponentially Lose Expressive Power for Node Classification",
+                       url="https://arxiv.org/abs/1905.10947v6"),
+                   Hit(title="Demystifying oversmoothing in attention&#8208;based graph neural\u200b networks",
+                       url="https://arxiv.org/abs/2305.16102v4", snippet="its abstract, the longest snippet")]),
+        ("dblp", [Hit(title=_SMOOTH.upper() + ".", url="http://papers.nips.cc/paper_files/paper/2023/hash/6e4c.html"),
+                  Hit(title=_SMOOTH + ".", url=f"https://doi.org/{_PREPRINT}", doi=_PREPRINT)]),
+        # a web engine's hit keeps its address
+        ("startpage", [Hit(title=_SMOOTH, url="https://openreview.net/forum?id=Kg65qieiuB")])]
+    merged = search.merge(per_engine, 10, papers=_PAPERS)
+    assert [(h.title, h.url, h.engines, h.doi) for h in merged] == [
+        (_SMOOTH, f"https://doi.org/{_RECORD}", ["openalex", "arxiv", "dblp"], _RECORD),
+        ("Graph Neural Networks Exponentially Lose Expressive Power for Node Classification",
+         "https://arxiv.org/abs/1905.10947v6", ["arxiv"], ""),
+        (_SMOOTH, "https://openreview.net/forum?id=Kg65qieiuB", ["startpage"], "")]
+    assert merged[0].snippet == "its abstract, the longest snippet"
+    # without its engines named as papers the merge counts them by address and doi, as before
+    assert len(search.merge(per_engine, 10)) == 6
+
+
+def test_papers_without_a_doi_are_one_hit_by_their_title_and_short_titles_stay_apart():
+    per_engine = [("zbmath", [Hit(title="Introduction", url="https://zbmath.org/1"),
+                              Hit(title=_SMOOTH, url="https://zbmath.org/2")]),
+                  ("arxiv", [Hit(title=_SMOOTH, url="https://arxiv.org/abs/2305.16102v4"),
+                             Hit(title="Introduction", url="https://arxiv.org/abs/2")])]
+    # the address of its best-ranked entry: arxiv's first over zbmath's second
+    assert [(h.url, h.engines, h.doi) for h in search.merge(per_engine, 10, papers=_PAPERS)] == [
+        ("https://arxiv.org/abs/2305.16102v4", ["zbmath", "arxiv"], ""), ("https://zbmath.org/1", ["zbmath"], ""),
+        ("https://arxiv.org/abs/2", ["arxiv"], "")]
+
+
+_SIRT7 = "SIRT7 Represses Myc Activity to Suppress ER Stress and Prevent Fatty Liver Disease"
+
+
+def test_a_title_two_dois_carry_and_an_engines_own_second_hit_of_a_title_join_nothing():
+    # crossref holds Cell Reports' paper 10.1016/j.celrep.2013.10.007 and its erratum
+    # 10.1016/j.celrep.2013.11.036 under this one title (read 2026-11-29): a hit without
+    # a doi may be either. and one engine's two hits of a title may be two papers
+    per_engine = [
+        ("crossref", [Hit(title=_SIRT7, url="https://doi.org/10.1016/j.celrep.2013.10.007"),
+                      Hit(title=_SIRT7, url="https://doi.org/10.1016/j.celrep.2013.11.036")]),
+        ("europepmc", [Hit(title=_SIRT7 + ".", url="https://europepmc.org/article/MED/1")]),
+        ("zbmath", [Hit(title=_SMOOTH, url="https://zbmath.org/1"), Hit(title=_SMOOTH, url="https://zbmath.org/2")]),
+        ("arxiv", [Hit(title=_SMOOTH, url="https://arxiv.org/abs/2305.16102v4")])]
+    assert [(h.url, h.engines) for h in search.merge(per_engine, 10, papers=_PAPERS)] == [
+        ("https://zbmath.org/1", ["zbmath", "arxiv"]),
+        ("https://doi.org/10.1016/j.celrep.2013.10.007", ["crossref"]),
+        ("https://europepmc.org/article/MED/1", ["europepmc"]),
+        ("https://doi.org/10.1016/j.celrep.2013.11.036", ["crossref"]),
+        ("https://zbmath.org/2", ["zbmath"])]
+    assert search.paper_title("Introduction to the special issue on graphs") == (
+        "introduction to the special issue on graphs")
+    assert search.paper_title("Book review: Graph neural networks") == ""
+
+
+_SCATTERING = "Scattering GCN: Overcoming Oversmoothness in Graph Convolutional Networks"
+
+
+def test_an_engines_preprint_and_its_proceedings_copy_of_a_title_are_one_hit():
+    # openalex's answer for "graph neural network oversmoothing attention" (cached 2026-11-29), trimmed: the
+    # arxiv copy with its doi, the neurips copy without one
+    per_engine = [
+        ("openalex", [Hit(title=_SCATTERING, url="https://doi.org/10.48550/arxiv.2003.08414",
+                          doi="10.48550/arxiv.2003.08414", snippet="abstract · 2020-03-18 · Yimeng Min · PubMed"),
+                      Hit(title=_SCATTERING, url="https://proceedings.neurips.cc/paper_files/paper/2020/file/a6b9.pdf",
+                          snippet="abstract · 2020-12-06 · Yimeng Min · neural information processing systems")]),
+        # an engine's second hit of a title after one with a doi of record, or after one without a doi, stays apart
+        ("crossref", [Hit(title=_SIRT7, url="https://doi.org/10.1016/j.celrep.2013.10.007"),
+                      Hit(title=_SIRT7, url="https://crossref.example/sirt7")]),
+        ("zbmath", [Hit(title=_SMOOTH, url="https://zbmath.org/1"), Hit(title=_SMOOTH, url="https://zbmath.org/2")])]
+    assert [(h.url, h.doi) for h in search.merge(per_engine, 10, papers=_PAPERS)] == [
+        ("https://doi.org/10.48550/arxiv.2003.08414", "10.48550/arxiv.2003.08414"),
+        ("https://doi.org/10.1016/j.celrep.2013.10.007", "10.1016/j.celrep.2013.10.007"),
+        ("https://zbmath.org/1", ""), ("https://crossref.example/sirt7", ""), ("https://zbmath.org/2", "")]
+
+
+_REVIEW = "Diabetes mellitus and the risk of dementia"
+
+
+@pytest.mark.parametrize("year, joined", [
+    # pubmed's pubdate, europe pmc's year: the paper of 2021 is not crossref's of 1999
+    ("Neurology · 2021 Mar 5 · A Author", False),
+    ("Neurology · 2000 · A Author", True),
+    # no year among its facts: as before, it takes the doi
+    ("Neurology · A Author", True),
+])
+def test_a_hit_without_a_doi_takes_its_titles_doi_only_from_a_paper_of_its_year(year, joined):
+    # a generic title of six words: crossref's one doi under it can be another paper's (review 2026-11-29)
+    per_engine = [("crossref", [Hit(title=_REVIEW, url="https://doi.org/10.1212/wnl.53.9.1937", doi="10.1212/wnl.53.9.1937",
+                                    snippet="an abstract that names 2021 · 1999-12 · Ott")]),
+                  ("pubmed", [Hit(title=_REVIEW + ".", url="https://pubmed.ncbi.nlm.nih.gov/2/", snippet=year)])]
+    merged = search.merge(per_engine, 10, papers=_PAPERS | {"pubmed"})
+    assert [h.engines for h in merged] == ([["crossref", "pubmed"]] if joined else [["crossref"], ["pubmed"]])
+
+
+def test_paper_year_reads_a_year_fact_only():
+    assert [search.paper_year(Hit(title="t", url="https://e.org", snippet=s)) for s in (
+        "abstract from 2019 on · 2020-03-18 · Min", "J Clin · 2019 Mar-Apr", "updated 2022 Dec 1", "", "2019",
+        # a citation count is no year (review 2026-12-01)
+        "An abstract · A. Smith · NeurIPS · 1834 citations")] == [2020, 2019, None, None, 2019, None]
+
+
+def test_an_engine_with_nothing_to_search_starts_no_grace_for_a_queued_one():
+    # an entry answered at once (the rewrite left baidu nothing) started the
+    # 6 s grace while no run had answered (review 2026-12-01)
+    async def go():
+        queued = asyncio.ensure_future(asyncio.sleep(0.6, result=("hits", "status")))
+        search._PROGRESS[queued] = SimpleNamespace(phase="queued")
+        return await search._await_runs([("answered", None), (queued, (5.0, "X"))], 0.1)
+
+    assert run(go()) == ["answered", ("hits", "status")]
+
+
+def _records(monkeypatch, *names):
+    """the engines `names` as record apis, as the RECORDS flag marks them."""
+    for name in names:
+        monkeypatch.setattr(engines_mod.MODULES[name], "RECORDS", True, raising=False)
+
+
+def _statin_myopathy():
+    """the first records of chembl, pubchem and ema for "statin myopathy" in the pharmacology
+    set (live 2026-11-29), and a paper of pubmed, which is no record api."""
+    return [
+        ("chembl", [Hit(title="Epidermal growth factor-like protein 7",
+                        url="https://www.ebi.ac.uk/chembl/explore/target/CHEMBL3712972",
+                        snippet="CHEMBL3712972 · target · single protein · Homo sapiens"),
+                    Hit(title="Sialic acid", url="https://www.ebi.ac.uk/chembl/explore/compound/CHEMBL152452",
+                        snippet="CHEMBL152452 · Small molecule · phase 2 · C11H19NO9 309.27 Da")]),
+        ("pubchem", [Hit(title="Simvastatin", url="https://pubchem.ncbi.nlm.nih.gov/compound/54454",
+                         snippet="CID 54454 · C25H38O5 · 418.6 g/mol")]),
+        ("ema", [Hit(title="Pravafenix", url="https://www.ema.europa.eu/en/medicines/human/EPAR/pravafenix",
+                     snippet="authorised · fenofibrate;pravastatin · Dyslipidemias · authorised 2011-04-14")]),
+        ("pubmed", [Hit(title="Muscle symptoms in patients on lipid-lowering drugs", url="https://pubmed.ncbi.nlm.nih.gov/1/")])]
+
+
+def test_a_record_counts_by_the_words_of_a_query_it_shows_and_a_name_keeps_its_order(monkeypatch):
+    _records(monkeypatch, "chembl", "pubchem", "ema")
+    per_engine = _statin_myopathy()
+    # chembl's two records showed neither word and came first (benchmark of 2026-11-28)
+    assert [h.title for h in search.merge(per_engine, 10, query="statin myopathy")] == [
+        "Muscle symptoms in patients on lipid-lowering drugs", "Simvastatin", "Pravafenix",
+        "Epidermal growth factor-like protein 7", "Sialic acid"]
+    # a name: every record counts by its rank, one found by a synonym too
+    assert [h.title for h in search.merge(per_engine, 10, query="simvastatin")] == [
+        "Epidermal growth factor-like protein 7", "Simvastatin", "Pravafenix",
+        "Muscle symptoms in patients on lipid-lowering drugs", "Sialic acid"]
+
+
+def test_a_question_only_off_topic_records_answer_points_to_the_medical_set(monkeypatch):
+    # "first line treatment of hypertension in older adults" got only off-topic records from the pharmacology
+    # set (2026-11-29): the record apis match a drug's or a gene's name
+    _records(monkeypatch, "chembl", "pubchem", "ema")
+    answers = dict(_statin_myopathy())
+
+    async def fake_run(name, http, breakers, cache, cfg, query, lang, region, n, params=None):
+        return answers[name], EngineStatus(engine=name, ok=True, count=len(answers[name]))
+
+    monkeypatch.setattr(engines_mod, "run", fake_run)
+    rt = SimpleNamespace(config=config(), http=None, breakers=OpenBreakers(), cache=None)
+    question = "first line treatment of hypertension in older adults"
+    r = run(search.search(rt, question, "en", None, ["chembl", "pubchem", "ema"], 10))
+    assert r.summary.endswith(
+        "; no record shows half of the query's words: the record apis (chembl, pubchem, ema) match a drug's, gene's "
+        "or compound's name, which a question rarely holds; for a question, engines=[\"medical\"] adds pubmed, "
+        "europepmc, clinicaltrials")
+    # a record that shows half of them, a name, or a search that asked pubmed: no note
+    for query, asked in (("statin myopathy", ["chembl", "pubchem", "ema"]), ("simvastatin", ["chembl"]),
+                         (question, ["chembl", "pubmed"])):
+        assert "no record shows" not in run(search.search(rt, query, "en", None, asked, 10)).summary
+
+
+def test_a_search_hands_its_query_and_its_paper_engines_to_the_merge(monkeypatch):
+    _records(monkeypatch, "chembl", "pubchem", "ema")
+    answers = dict(_statin_myopathy())
+    answers.update({"arxiv": [Hit(title=_SMOOTH, url="https://arxiv.org/abs/2305.16102v4")],
+                    "dblp": [Hit(title=_SMOOTH, url="http://papers.nips.cc/paper_files/paper/2023/hash/6e4c.html")]})
+
+    async def fake_run(name, http, breakers, cache, cfg, query, lang, region, n, params=None):
+        return answers[name], EngineStatus(engine=name, ok=True, count=len(answers[name]))
+
+    monkeypatch.setattr(engines_mod, "run", fake_run)
+    rt = SimpleNamespace(config=config(), http=None, breakers=OpenBreakers(), cache=None)
+    r = run(search.search(rt, "statin myopathy", "en", None, ["chembl", "pubchem", "ema"], 10))
+    assert [h.title for h in r.results][:2] == ["Simvastatin", "Pravafenix"]
+    r = run(search.search(rt, "oversmoothing attention", "en", None, ["arxiv", "dblp"], 10))
+    assert [(h.url, h.engines) for h in r.results] == [("https://arxiv.org/abs/2305.16102v4", ["arxiv", "dblp"])]
+
+
 # -- site engines and bounded runtimes ---------------------------------------------------
 
 def test_time_reaches_a_site_engine_through_its_carrier(monkeypatch):
@@ -840,7 +1243,7 @@ def test_time_reaches_a_site_engine_through_its_carrier(monkeypatch):
         return [], EngineStatus(engine=name, ok=True, count=0)
 
     monkeypatch.setattr(engines_mod, "run", fake_run)
-    rt = SimpleNamespace(config=config(), http=None, breakers=None, cache=None)
+    rt = SimpleNamespace(config=config(), http=None, breakers=OpenBreakers(), cache=None)
     asyncio.run(search.search(rt, "tokio runtime", "en", "us", ["reddit", "wikipedia"], 5, time="week"))
     assert seen == {"reddit": {"time": "week"}, "wikipedia": None}
 
@@ -848,3 +1251,106 @@ def test_time_reaches_a_site_engine_through_its_carrier(monkeypatch):
 def test_a_bounded_runtime_owns_its_flights_as_the_runtime_it_wraps():
     rt = SimpleNamespace(config=config())
     assert search.flight_owner(_Bounded(rt, config())) == id(rt) == search.flight_owner(rt)
+
+
+RESEARCH = "what was left of research's FETCH_MANY_DEADLINE_S"
+
+
+def test_a_bounded_runtime_names_what_lowered_each_limit():
+    # a read research gave 40 s timed out "within 40s (FETCH_DEADLINE_S)" while FETCH_DEADLINE_S was 120
+    rt = SimpleNamespace(config=config(FETCH_DEADLINE_S=120, FETCH_MANY_DEADLINE_S=240))
+    research = search.with_limits(rt, FETCH_MANY_DEADLINE_S=37.0, FETCH_DEADLINE_S=37.0, why=RESEARCH)
+    assert (research.config.FETCH_MANY_DEADLINE_S, research.config.FETCH_DEADLINE_S) == (37.0, 37.0)
+    assert research.config.limited_by == {"FETCH_MANY_DEADLINE_S": RESEARCH, "FETCH_DEADLINE_S": RESEARCH}
+    # a value left as it was keeps the words it had; one lowered again takes the new ones
+    kept = search.with_limits(research, FETCH_DEADLINE_S=37.0, why="papers.ARTICLE_READ_S")
+    assert kept.config.limited_by == {"FETCH_MANY_DEADLINE_S": RESEARCH, "FETCH_DEADLINE_S": RESEARCH}
+    lower = search.with_limits(research, FETCH_DEADLINE_S=20.0, why="papers.ARTICLE_READ_S")
+    assert lower.config.limited_by == {"FETCH_MANY_DEADLINE_S": RESEARCH, "FETCH_DEADLINE_S": "papers.ARTICLE_READ_S"}
+    # the call form without a why: a value it changes is named by its setting again
+    plain = search.with_limits(research, FETCH_DEADLINE_S=10.0)
+    assert plain.config.limited_by == {"FETCH_MANY_DEADLINE_S": RESEARCH} and plain.config.FETCH_DEADLINE_S == 10.0
+    # nothing lowered, nothing named; the runtime wrapped is always the one underneath
+    assert search.with_limits(rt, FETCH_DEADLINE_S=120.0, why=RESEARCH).config.limited_by == {}
+    assert plain._rt is rt and rt.config.FETCH_DEADLINE_S == 120 and not hasattr(rt.config, "limited_by")
+
+
+# -- the grace for engines still queued --------------------------------------------------
+
+@pytest.fixture
+def queued(monkeypatch):
+    """engines.run stubbed: "fast" answers at once, "sent" is out with its
+    request for 1 s, "queued" waits for its turn 5 s; `finished` lists the runs
+    that came to their end."""
+    finished = []
+
+    async def fake_run(name, http, breakers, cache, cfg, query, lang, region, n, params=None):
+        if name == "queued":
+            net.mark("queued")
+            await asyncio.sleep(5)
+        elif name == "sent":
+            net.mark("sent")
+            await asyncio.sleep(1)
+        finished.append(name)
+        return [Hit(title=f"t {query}", url=f"https://{name}.org/{query}")], EngineStatus(engine=name, ok=True, count=1)
+
+    monkeypatch.setattr(engines_mod, "run", fake_run)
+    for name in ("fast", "sent", "queued"):
+        monkeypatch.setitem(engines_mod.MODULES, name, SimpleNamespace(NAME=name, HOME=""))
+    return finished
+
+
+def _timed_search(names, **over):
+    rt = SimpleNamespace(config=config(**{"SEARCH_ENGINE_DEADLINE_S": 4, "SEARCH_QUEUE_GRACE_S": 0.3, **over}),
+                         http=None, breakers=OpenBreakers(), cache=None)
+
+    async def timed():
+        started = time.monotonic()
+        r = await search.search(rt, "q", "en", None, names, 5)
+        # the runs still going when the search answered
+        going = [k[1] for k, t in search._INFLIGHT.items() if not t.done()]
+        return r, time.monotonic() - started, going
+
+    return asyncio.run(timed())
+
+
+def test_a_search_answers_a_grace_after_its_other_engines_when_one_still_waits_for_its_turn(queued):
+    # brave's 15 s gap made it the last engine of 173 search_many calls (2026-11-27 to 11-30)
+    r, took, going = _timed_search(["fast", "queued"])
+    assert took < 1.5
+    notes = {s.engine: s for s in r.engines}
+    assert notes["fast"].ok and not notes["queued"].ok
+    assert notes["queued"].note.startswith("still queued: its turn behind other searches of queued had not come "
+                                           "0.3s after the other engines answered (SEARCH_QUEUE_GRACE_S)")
+    assert [h.url for h in r.results] == ["https://fast.org/q"]
+    # its run goes on into the cache
+    assert going == ["queued"]
+
+
+def test_a_run_whose_request_is_out_is_waited_for(queued):
+    r, took, _ = _timed_search(["fast", "sent"])
+    assert 0.9 < took < 3 and all(s.ok for s in r.engines)
+
+
+def test_an_engine_asked_alone_is_waited_for_in_its_queue(queued):
+    r, took, _ = _timed_search(["queued"], SEARCH_ENGINE_DEADLINE_S=0.8)
+    # still queued at its own limit: given back, not sent (review 2026-12-01)
+    assert took > 0.7 and r.engines[0].note.startswith("not sent: its turn behind other searches of queued did not come within 1s")
+
+
+def test_the_deep_step_is_passed_over_when_its_engines_all_rest(monkeypatch):
+    asked = []
+    _engines(monkeypatch, answer=set(), asked=asked)
+    resting = {e: "rate limited: http 429" for e in ("google", "duckduckgo", "brave", "yahoo", "bing", "wikipedia")}
+    rt = SimpleNamespace(config=config(SEARCH_ESCALATION=["deep"]), http=None, breakers=OpenBreakers(resting),
+                         cache=None)
+    r = run(search.search(rt, "tokio runtime", "en", None, ["startpage"], 5, escalate=True))
+    assert asked == ["startpage"]
+    assert r.summary.endswith("; escalation deep: passed over, every engine of the deep set not asked yet rests "
+                              "(google 500s, duckduckgo 500s, brave 500s, yahoo 500s, bing 500s, wikipedia 500s)")
+    # one of them up: the step asks them all
+    del resting["bing"]
+    rt.breakers = OpenBreakers(resting)
+    asked.clear()
+    run(search.search(rt, "tokio runtime", "en", None, ["startpage"], 5, escalate=True))
+    assert asked == ["startpage", "google", "duckduckgo", "brave", "yahoo", "bing", "wikipedia"]

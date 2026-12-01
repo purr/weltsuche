@@ -1,0 +1,162 @@
+{
+ "data": [
+  {
+   "id": "10.5281/zenodo.24499702",
+   "type": "dois",
+   "attributes": {
+    "doi": "10.5281/zenodo.24499702",
+    "titles": [
+     {
+      "title": "Palaeoglaciological dataset for the Southern Alps/Kā Tiritiri o te Moana of Aotearoa New Zealand"
+     }
+    ],
+    "creators": [
+     {
+      "nameType": "Personal",
+      "givenName": "Karlijn",
+      "familyName": "Ploeg",
+      "name": "Ploeg, Karlijn"
+     },
+     {
+      "nameType": "Personal",
+      "givenName": "Ann",
+      "familyName": "Rowan",
+      "name": "Rowan, Ann"
+     },
+     {
+      "nameType": "Personal",
+      "givenName": "Peter",
+      "familyName": "Almond",
+      "name": "Almond, Peter"
+     },
+     {
+      "nameType": "Personal",
+      "givenName": "Colin",
+      "familyName": "Amos",
+      "name": "Amos, Colin"
+     }
+    ],
+    "publisher": "Zenodo",
+    "publicationYear": 2026,
+    "types": {
+     "schemaOrg": "Dataset",
+     "resourceTypeGeneral": "Dataset",
+     "citeproc": "dataset",
+     "bibtex": "misc",
+     "ris": "DATA",
+     "resourceType": ""
+    },
+    "descriptions": [
+     {
+      "descriptionType": "Abstract",
+      "description": "Data set for Ploeg et al. (submitted): \"Coherent timing of glacial events across the Southern Alps/Kā Tiritiri o te Moana of Aotearoa New Zealand from meta-analysis of landform ages\"\n\nGENERAL INFORMATION\n\nContact person: Karlijn Ploeg \n\nInstitution: Department of Earth Sciences, University of Bergen, Norway\n\nEmail: karlijn.ploeg@uib.no\n\nAuthors of associated research article:\n\n\n\nKarlijn Ploeg, University of Bergen and Bjerknes Centre for Climate Research, Bergen, Norway [ORCID iD] \n\nAnn Rowan, U"
+     }
+    ],
+    "url": "https://zenodo.org/doi/10.5281/zenodo.24499702",
+    "version": null
+   },
+   "relationships": {}
+  },
+  {
+   "id": "10.5281/zenodo.19451175",
+   "type": "dois",
+   "attributes": {
+    "doi": "10.5281/zenodo.19451175",
+    "titles": [
+     {
+      "title": "Palaeoglaciological dataset for the Southern Alps/Kā Tiritiri o te Moana of Aotearoa New Zealand"
+     }
+    ],
+    "creators": [
+     {
+      "nameType": "Personal",
+      "givenName": "Karlijn",
+      "familyName": "Ploeg",
+      "name": "Ploeg, Karlijn"
+     },
+     {
+      "nameType": "Personal",
+      "givenName": "Ann",
+      "familyName": "Rowan",
+      "name": "Rowan, Ann"
+     },
+     {
+      "nameType": "Personal",
+      "givenName": "Peter",
+      "familyName": "Almond",
+      "name": "Almond, Peter"
+     },
+     {
+      "nameType": "Personal",
+      "givenName": "Colin",
+      "familyName": "Amos",
+      "name": "Amos, Colin"
+     }
+    ],
+    "publisher": "Zenodo",
+    "publicationYear": 2026,
+    "types": {
+     "schemaOrg": "Dataset",
+     "resourceTypeGeneral": "Dataset",
+     "citeproc": "dataset",
+     "bibtex": "misc",
+     "ris": "DATA",
+     "resourceType": ""
+    },
+    "descriptions": [
+     {
+      "descriptionType": "Abstract",
+      "description": "Data set for Ploeg et al. (submitted): \"Coherent timing of glacial events across the Southern Alps/Kā Tiritiri o te Moana of Aotearoa New Zealand from meta-analysis of landform ages\"\n\nGENERAL INFORMATION\n\nContact person: Karlijn Ploeg \n\nInstitution: Department of Earth Sciences, University of Bergen, Norway\n\nEmail: karlijn.ploeg@uib.no\n\nAuthors of associated research article:\n\n\n\nKarlijn Ploeg, University of Bergen and Bjerknes Centre for Climate Research, Bergen, Norway [ORCID iD] \n\nAnn Rowan, U"
+     }
+    ],
+    "url": "https://zenodo.org/doi/10.5281/zenodo.19451175",
+    "version": null
+   },
+   "relationships": {}
+  },
+  {
+   "id": "10.7939/r3zp3w79t",
+   "type": "dois",
+   "attributes": {
+    "doi": "10.7939/r3zp3w79t",
+    "titles": [
+     {
+      "lang": "",
+      "title": "Interactive Modelling of Glacier Climatic Mass Balance in the Karakoram Range"
+     }
+    ],
+    "creators": [
+     {
+      "name": "Collier, Sarah E"
+     }
+    ],
+    "publisher": "University of Alberta Library",
+    "publicationYear": 2015,
+    "types": {
+     "schemaOrg": "Thesis",
+     "resourceTypeGeneral": "Dissertation",
+     "citeproc": "thesis",
+     "bibtex": "phdthesis",
+     "ris": "THES",
+     "resourceType": "Thesis"
+    },
+    "descriptions": [
+     {
+      "descriptionType": "Abstract",
+      "description": "Glacier behaviour in the Karakoram region of the greater Himalaya shows strong spatial and temporal heterogeneity and, in some areas, anomalous trends compared with glaciers elsewhere in High Asia. Knowledge of the mass balance fluctuations of Karakoram glaciers, as well as of the important driving factors and interactions between them, is limited by a scarcity of observational data. A novel approach to simulating atmosphere-cryosphere interactions is developed as a multi-scale solution to the p",
+      "lang": ""
+     }
+    ],
+    "url": "https://ualberta.scholaris.ca/handle/123456789/80842",
+    "version": null
+   },
+   "relationships": {}
+  }
+ ],
+ "meta": {
+  "total": 463,
+  "totalPages": 155,
+  "page": 1
+ },
+ "links": {}
+}

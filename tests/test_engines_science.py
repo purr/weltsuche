@@ -1,63 +1,39 @@
-"""offline tests of the science, medical and legal engines: each parser
+"""offline tests of the science literature and legal engines: each parser
 against a small answer captured live on 2026-11-25 and trimmed
-(tests/pages/<engine>/), or one written in the api's shape. no network.
+(tests/pages/<engine>/), or one written in the api's shape. no network. the
+medical and pharmacology engines are in tests/test_engines_pharma.py.
 run: uv run --frozen pytest -q tests/test_engines_science.py"""
 
+import asyncio
 import json
 from contextlib import asynccontextmanager
 from datetime import date
-from types import SimpleNamespace
+from urllib.parse import parse_qsl, urlsplit
 
 import pytest
 
-from tests.helpers import PAGES, Http, NullCache, QuietBreakers, config, rendered, resp, run
+from tests.helpers import (PAGES, Http, NullCache, QueueHttp, QuietBreakers, check_renamed_and_empty, config,
+                           json_resp, rendered, resp, run)
 from weltsuche import browser, net, settings
 from weltsuche import engines as engines_mod
 from weltsuche.engines import (
     arxiv,
     bailii,
-    chembl,
-    clinicaltrials,
     courtlistener,
     crossref,
-    ema,
     eurlex,
     europepmc,
-    ncbi_gene,
     openalex,
-    openfda,
-    pubchem,
     pubmed,
     rechtsinformationen,
-    uniprot,
+    semanticscholar,
 )
-from weltsuche.engines.common import ParseError
+from weltsuche.engines.common import ParseError, QueryError, query_tokens
 
 
 def page(engine, name):
     return (PAGES / engine / name).read_text(encoding="utf-8")
 
-
-def json_resp(status, text, content=None):
-    return SimpleNamespace(status_code=status, text=text, url="https://e.example/", content=content,
-                           headers=SimpleNamespace(get=lambda k, d=None: d), json=lambda: json.loads(text))
-
-
-class QueueHttp:
-    """answers each request with the next of `answers`, recording the urls
-    and the queue each request is spaced in (net.Http: its bucket, by default
-    the engine's name)."""
-
-    def __init__(self, *answers):
-        self.answers, self.sent, self.buckets = list(answers), [], []
-
-    async def request(self, name, method, url, **kw):
-        self.sent.append((url, kw.get("params")))
-        self.buckets.append(kw.get("bucket") or name)
-        return self.answers.pop(0)
-
-    async def get(self, name, url, **kw):
-        return await self.request(name, "GET", url, **kw)
 
 
 def test_the_sets_hold_only_known_engines_and_neither_is_a_default():
@@ -69,203 +45,39 @@ def test_the_sets_hold_only_known_engines_and_neither_is_a_default():
     assert not defaults & {"clinicaltrials", "openfda", "ema", "chembl", "courtlistener", "eurlex", "bailii"}
 
 
-# -- medical --------------------------------------------------------------------------------
-
-def test_clinicaltrials_names_phase_status_results_and_who():
-    first, second = [clinicaltrials.to_hit(s) for s in json.loads(page("clinicaltrials", "studies.json"))["studies"]]
-    assert first == {
-        "title": "A Study of Oral Erdafitinib in People With Recurrent Non-Invasive Bladder Cancer",
-        "url": "https://clinicaltrials.gov/study/NCT04917809",
-        "snippet": "NCT04917809 · phase 2 · active not recruiting · no results posted · conditions: Bladder Cancer, "
-                   "Recurrent Bladder Cancer, FGFR3 Gene Mutation · interventions: Erdafitinib · Memorial Sloan "
-                   "Kettering Cancer Center · start 2022-02-17 · 20 enrolled"}
-    assert second["snippet"].startswith("NCT04963153 · early phase 1 · active not recruiting · results posted · "
-                                        "conditions: Locally Advanced Bladder Urothelial Carcinoma, Locally Advanced "
-                                        "Renal Pelvis Urothelial Carcinoma, Locally Advanced Ureter Urothelial "
-                                        "Carcinoma, Locally Advanced Urethral Urothelial Carcinoma (+2)")
-
-
-def test_openfda_quotes_each_word_and_links_the_label_on_dailymed():
-    assert openfda.search_term("erdafitinib FGFR3") == '"erdafitinib" AND "FGFR3"'
-    assert openfda.search_term("openfda.brand_name:balversa") == "openfda.brand_name:balversa"
-    (hit,) = [openfda.to_hit(r) for r in json.loads(page("openfda", "label.json"))["results"]]
-    assert hit == {
-        "title": "BALVERSA (erdafitinib)",
-        "url": "https://dailymed.nlm.nih.gov/dailymed/drugInfo.cfm?setid=2a8aa5c0-6c92-4566-8c45-e8f4d1fc20ee",
-        "snippet": "Janssen Products, LP label · effective 2025-11-17 · oral · indications and usage: BALVERSA is "
-                   "indicated for the treatment of adult patients with locally advanced or metastatic urothelial "
-                   "carcinoma (mUC) with susceptible FGFR3 genetic alterations whose disease has progressed on or "
-                   "after at least one l…"}
-
-
-def test_openfda_takes_only_a_field_value_pair_as_its_own_syntax():
-    # any colon passed the words as they were, "diabetes:" read as a field
-    assert openfda.search_term("Type 2 diabetes: metformin") == '"Type" AND "2" AND "diabetes" AND "metformin"'
-    assert openfda.search_term("COVID-19: vaccine myocarditis") == '"COVID-19" AND "vaccine" AND "myocarditis"'
-    assert openfda.search_term("_exists_:boxed_warning") == "_exists_:boxed_warning"
-
-
-def test_openfda_no_match_is_no_results_but_another_404_is_not():
-    assert run(openfda.search(QueueHttp(json_resp(404, '{"error":{"code":"NOT_FOUND","message":"No matches found!"}}')),
-                              "qxzvwplorkt", "en", None, 5)) == []
-    with pytest.raises(net.Rejected, match="http 404"):
-        run(openfda.search(QueueHttp(json_resp(404, "<html>gone</html>")), "x", "en", None, 5))
-
-
-def test_uniprot_entry():
-    hit = uniprot.to_hit({
-        "entryType": "UniProtKB reviewed (Swiss-Prot)", "primaryAccession": "P22607", "uniProtkbId": "FGFR3_HUMAN",
-        "organism": {"scientificName": "Homo sapiens"},
-        "proteinDescription": {"recommendedName": {"fullName": {"value": "Fibroblast growth factor receptor 3"}}},
-        "genes": [{"geneName": {"value": "FGFR3"}}], "sequence": {"length": 806},
-        "comments": [{"commentType": "FUNCTION", "texts": [{"value": "Tyrosine-protein kinase."}]}]})
-    assert hit == {"title": "Fibroblast growth factor receptor 3", "url": "https://www.uniprot.org/uniprotkb/P22607/entry",
-                   "snippet": "P22607 FGFR3_HUMAN · Homo sapiens · gene FGFR3 · 806 aa · reviewed · Tyrosine-protein kinase."}
-    assert "unreviewed" in uniprot.to_hit({"entryType": "UniProtKB unreviewed (TrEMBL)", "primaryAccession": "A0A1"})["snippet"]
-
-
-def test_ncbi_gene_summary():
-    hit = ncbi_gene.to_hit("2261", {"name": "FGFR3", "description": "fibroblast growth factor receptor 3",
-                                    "organism": {"scientificname": "Homo sapiens"}, "chromosome": "4",
-                                    "maplocation": "4p16.3", "otheraliases": "ACH, CD333",
-                                    "summary": "This gene encodes a member of the FGFR family."})
-    assert hit == {"title": "FGFR3 (fibroblast growth factor receptor 3)", "url": "https://www.ncbi.nlm.nih.gov/gene/2261",
-                   "snippet": "gene id 2261 · Homo sapiens · 4p16.3 · aliases: ACH, CD333 · This gene encodes a "
-                              "member of the FGFR family."}
-
-
-def test_ncbi_gene_waits_in_pubmeds_queue():
-    # e-utilities' 3 requests a second are one pool per address: in a queue
-    # of their own, ncbi_gene's requests went out beside pubmed's
-    http = QueueHttp(json_resp(200, json.dumps({"esearchresult": {"count": "2", "idlist": ["2261", "1"]}})),
-                     json_resp(200, json.dumps({"result": {"uids": ["2261", "1"], "2261": {"name": "FGFR3"},
-                                                           "1": {"name": ""}}})))
-    hits = run(ncbi_gene.search(http, "FGFR3", "en", None, 5))
-    # a record without a name (discontinued) is left out
-    assert hits == [{"title": "FGFR3", "url": "https://www.ncbi.nlm.nih.gov/gene/2261", "snippet": "gene id 2261"}]
-    assert http.buckets == ["pubmed", "pubmed"]
-
-
-def test_chembl_puts_the_best_activities_on_the_first_molecule():
-    http = QueueHttp(
-        json_resp(200, json.dumps({"molecules": [
-            {"molecule_chembl_id": "CHEMBL3545376", "pref_name": "ERDAFITINIB", "max_phase": "4.0",
-             "molecule_type": "Small molecule", "first_approval": 2019,
-             "molecule_properties": {"full_molformula": "C25H30N6O2", "full_mwt": "446.56"}},
-            {"molecule_chembl_id": "CHEMBL3948043", "pref_name": None, "max_phase": None}]})),
-        json_resp(200, json.dumps({"targets": [{"target_chembl_id": "CHEMBL2742", "pref_name": "Fibroblast growth factor "
-                                           "receptor 3", "organism": "Homo sapiens", "target_type": "SINGLE PROTEIN"}]})),
-        json_resp(200, json.dumps({"activities": [
-            {"standard_type": "IC50", "standard_relation": "=", "standard_value": "0.066000", "standard_units": "nM",
-             "target_pref_name": "Fibroblast growth factor receptor 3", "pchembl_value": "10.18"},
-            {"standard_type": "IC50", "standard_relation": ">", "standard_value": "10000.0", "standard_units": "nM",
-             "target_pref_name": "Fibroblast growth factor receptor 3", "pchembl_value": None}]})))
-    hits = run(chembl.search(http, "erdafitinib FGFR3", "en", None, 5))
-    assert [h["title"] for h in hits] == ["Erdafitinib", "CHEMBL3948043", "Fibroblast growth factor receptor 3"]
-    assert hits[0]["snippet"] == ("CHEMBL3545376 · Small molecule · approved · first approved 2019 · C25H30N6O2 "
-                                  "446.56 Da · IC50 0.066 nM on Fibroblast growth factor receptor 3 (pChEMBL 10.18); "
-                                  "IC50 > 10000 nM on Fibroblast growth factor receptor 3")
-    assert hits[2]["snippet"] == "CHEMBL2742 · target · single protein · Homo sapiens"
-    # the activities asked for the first molecule on the first target
-    assert http.sent[2][1]["molecule_chembl_id"] == "CHEMBL3545376" and http.sent[2][1]["target_chembl_id"] == "CHEMBL2742"
-
-
-CHEMBL_MOLECULES = {"molecules": [{"molecule_chembl_id": "CHEMBL3545376", "pref_name": "ERDAFITINIB", "max_phase": "4.0"}]}
-CHEMBL_TARGETS = {"targets": [{"target_chembl_id": "CHEMBL2742", "pref_name": "Fibroblast growth factor receptor 3",
-                               "organism": "Homo sapiens", "target_type": "SINGLE PROTEIN"}]}
-
-
-@pytest.mark.parametrize("activities", [json_resp(500, "busy"), json_resp(400, "unknown filter"),
-                                        json_resp(200, "<html>maintenance</html>"),
-                                        json_resp(200, json.dumps({"activity": []}))])
-def test_chembl_keeps_its_molecules_and_targets_when_the_activities_fail(activities):
-    # the third request only adds detail: its server error or changed answer
-    # cost the hits already in hand
-    http = QueueHttp(json_resp(200, json.dumps(CHEMBL_MOLECULES)), json_resp(200, json.dumps(CHEMBL_TARGETS)), activities)
-    assert run(chembl.search(http, "erdafitinib FGFR3", "en", None, 5)) == [
-        {"title": "Erdafitinib", "url": "https://www.ebi.ac.uk/chembl/explore/compound/CHEMBL3545376",
-         "snippet": "CHEMBL3545376 · approved"},
-        {"title": "Fibroblast growth factor receptor 3", "url": "https://www.ebi.ac.uk/chembl/explore/target/CHEMBL2742",
-         "snippet": "CHEMBL2742 · target · single protein · Homo sapiens"}]
-
-
-def test_chembl_rate_limit_on_the_activities_still_rests_it():
-    http = QueueHttp(json_resp(200, json.dumps(CHEMBL_MOLECULES)), json_resp(200, json.dumps(CHEMBL_TARGETS)),
-                     json_resp(429, "slow down"))
-    with pytest.raises(net.RateLimited, match="http 429"):
-        run(chembl.search(http, "erdafitinib FGFR3", "en", None, 5))
-
-
-def test_chembl_lists_under_another_key_are_drift_and_its_empty_answer_is_none():
-    http = QueueHttp(json_resp(200, json.dumps({"results": [{"molecule_chembl_id": "CHEMBL1"}]})),
-                     json_resp(200, json.dumps({"targets": []})))
-    with pytest.raises(ParseError, match="another shape than its api documents"):
-        run(chembl.search(http, "x", "en", None, 5))
-    # what chembl answered a query without a match (seen 2026-11-28)
-    http = QueueHttp(json_resp(200, json.dumps({"molecules": [], "page_meta": {"total_count": 0}})),
-                     json_resp(200, json.dumps({"page_meta": {"total_count": 0}, "targets": []})))
-    assert run(chembl.search(http, "x", "en", None, 5)) == []
-
-
-def test_pubchem_tries_the_words_when_the_query_is_no_name():
-    assert pubchem.names("erdafitinib FGFR3 kinase inhibitor") == ["erdafitinib FGFR3 kinase inhibitor", "erdafitinib",
-                                                                   "FGFR3"]
-    missing = json_resp(404, '{"Fault":{"Code":"PUGREST.NotFound","Message":"No CID found"}}')
-    found = json_resp(200, json.dumps({"PropertyTable": {"Properties": [
-        {"CID": 67462786, "MolecularFormula": "C25H30N6O2", "MolecularWeight": "446.5", "ConnectivitySMILES": "CC(C)N",
-         "InChIKey": "OLAHOMJCDNXHFI-UHFFFAOYSA-N", "Title": "Erdafitinib"}]}}))
-    http = QueueHttp(missing, found)
-    (hit,) = run(pubchem.search(http, "erdafitinib FGFR3", "en", None, 5))
-    assert hit == {"title": "Erdafitinib", "url": "https://pubchem.ncbi.nlm.nih.gov/compound/67462786",
-                   "snippet": "CID 67462786 · C25H30N6O2 · 446.5 g/mol · InChIKey OLAHOMJCDNXHFI-UHFFFAOYSA-N · "
-                              "SMILES CC(C)N"}
-    assert http.sent[0][0].startswith(
-        "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/name/erdafitinib%20FGFR3/property/")
-
-
-# answers that matched through what their hit does not show: a synonym, a
-# trade name, a disease note, a phenotype, an intervention's code, an
-# abstract, a label section, a pharmacotherapeutic group
-_UNSHOWN_MATCHES = [
-    ("pubchem", "paracetamol", "Acetaminophen"),
-    ("chembl", "tylenol", "PARACETAMOL"),
-    ("uniprot", "achondroplasia", "Fibroblast growth factor receptor 3"),
-    ("ncbi_gene", "achondroplasia", "FGFR3: fibroblast growth factor receptor 3"),
-    ("clinicaltrials", "mk-3475", "Study of Pembrolizumab in Advanced Melanoma"),
-    ("europepmc", "anosmia", "Smell and taste dysfunction in COVID-19"),
-    ("openfda", "hepatotoxicity", "TYLENOL (acetaminophen)"),
-    ("ema", "antineoplastic", "Keytruda"),
-]
-
-
-@pytest.mark.parametrize("name, query, title", _UNSHOWN_MATCHES, ids=[n for n, _, _ in _UNSHOWN_MATCHES])
-def test_an_api_hit_that_matched_through_a_field_it_does_not_show_is_no_decoy(monkeypatch, name, query, title):
-    async def search(http, q, lang, region, n, params=None):
-        return [{"title": title, "url": f"{engines_mod.MODULES[name].HOME}record/1", "snippet": ""}]
-
-    monkeypatch.setattr(engines_mod.MODULES[name], "search", search)
-    hits, status = run(engines_mod.run(name, None, QuietBreakers(), NullCache(), config(), query, "en", "us", 5))
-    assert (status.ok, status.note, [h.title for h in hits]) == (True, "", [title])
-
-
-def test_europepmc_hit():
-    hit = europepmc.to_hit({"id": "42941789", "source": "MED", "pmcid": "PMC13704757", "doi": "10.3390/ijms27209014",
-                            "title": "pH-Responsive Erdafitinib Liposomes.", "authorString": "Liang H, Li G, Zhang W, Wu X.",
-                            "journalTitle": "Int J Mol Sci", "pubYear": "2026", "isOpenAccess": "Y", "citedByCount": 0})
-    assert hit == {"title": "pH-Responsive Erdafitinib Liposomes", "url": "https://europepmc.org/article/MED/42941789",
-                   "snippet": "Int J Mol Sci · 2026 · Liang H, Li G, Zhang W et al. · open access · PMC13704757 · "
-                              "doi 10.3390/ijms27209014 · 0 citations"}
+def test_europepmc_asks_for_abstracts_and_names_a_preprints_server():
+    # a live core answer of 2026-11-28, trimmed: a paper, its psyarxiv
+    # preprint and a correction without an abstract
+    http = QueueHttp(json_resp(200, page("europepmc", "long-covid-fatigue.json")))
+    paper, preprint, correction = run(europepmc.search(http, "long covid fatigue", "en", None, 10))
+    assert http.sent[0][1]["resultType"] == "core"
+    assert paper == {
+        "title": "Somatosensory processing in long COVID fatigue and its relations with physiological and psychological "
+                 "factors",
+        "url": "https://europepmc.org/article/MED/42789376", "doi": "10.1113/ep093600",
+        "snippet": "We aimed to quantify somatosensory processing in long COVID and interactions between somatosensory "
+                   "processing, fatigability, fatigue, autonomic function, mood and illness beliefs. Eighty-eight "
+                   "participants (44 long COVID and 44 controls) we · Exp Physiol · 2026 · Thomas B, "
+                   "Pattinson R, Cunningham G et al. · open access · PMC13614499 · 1 citations"}
+    # its abstract comes as html; the server's name stands where a journal would
+    assert preprint["snippet"].startswith("We aimed to quantify somatosensory processing in long COVID")
+    assert preprint["snippet"].endswith(" · PsyArXiv · 2026 · Thomas B, pattinson r, Cunningham G et al. · "
+                                        "0 citations · preprint")
+    assert preprint["doi"] == "10.31234/osf.io/tey2a_v3"
+    assert correction["snippet"] == "BMJ Open · 2025 · open access · PMC11808889 · 0 citations"
 
 
 def test_europepmc_reads_a_null_detail_and_leaves_out_an_entry_of_another_shape():
     # either of the last two failed the whole answer as drift
     answer = {"hitCount": 3, "resultList": {"result": [
-        {"id": "1", "source": "MED", "title": "A study.", "journalTitle": "Int J Mol Sci", "pubYear": "2026"},
+        {"id": "1", "source": "MED", "title": "A study.", "journalInfo": {"journal": {"medlineAbbreviation": "Int J Mol Sci"}},
+         "pubYear": "2026", "doi": "10.3390/IJMS1"},
         {"id": "2", "source": "MED", "title": "A report.", "bookOrReportDetails": None, "pubYear": "2025"},
         "not a record"]}}
     assert run(europepmc.search(QueueHttp(json_resp(200, json.dumps(answer))), "x", "en", None, 5)) == [
-        {"title": "A study", "url": "https://europepmc.org/article/MED/1", "snippet": "Int J Mol Sci · 2026"},
-        {"title": "A report", "url": "https://europepmc.org/article/MED/2", "snippet": "2025"}]
+        {"title": "A study", "url": "https://europepmc.org/article/MED/1", "snippet": "Int J Mol Sci · 2026",
+         "doi": "10.3390/IJMS1"},
+        {"title": "A report", "url": "https://europepmc.org/article/MED/2", "snippet": "2025", "doi": ""}]
 
 
 # an answer whose result list went under another key, and the answer each api
@@ -274,66 +86,20 @@ def test_europepmc_reads_a_null_detail_and_leaves_out_an_entry_of_another_shape(
 _RENAMED_AND_EMPTY = [
     (rechtsinformationen, {"@type": "hydra:Collection", "totalItems": 1, "items": [{"item": {"documentNumber": "K1"}}]},
      {"@type": "hydra:Collection", "totalItems": 0, "member": [], "view": {"next": None}}),
-    (clinicaltrials, {"data": [{"protocolSection": {}}]}, {"studies": []}),
     (europepmc, {"hitCount": 1, "resultList": {"results": [{"id": "1"}]}},
      {"version": "6.9", "hitCount": 0, "resultList": {"result": []}}),
-    (uniprot, {"entries": [{"primaryAccession": "P22607"}]}, {"results": []}),
-    (ncbi_gene, {"header": {"type": "esearch"}, "result": {"idlist": ["2261"]}},
-     {"header": {"type": "esearch", "version": "0.3"}, "esearchresult": {"count": "0", "idlist": []}}),
     (pubmed, {"header": {"type": "esearch"}, "result": {"idlist": ["1"]}},
      {"header": {"type": "esearch", "version": "0.3"}, "esearchresult": {"count": "0", "idlist": []}}),
+    (crossref, {"status": "ok", "message": {"total-results": 1, "results": [{"DOI": "10.1/x", "title": ["x"]}]}},
+     {"status": "ok", "message-type": "work-list", "message-version": "1.0.0",
+      "message": {"facets": {}, "total-results": 0, "items": [], "items-per-page": 40,
+                  "query": {"start-index": 0, "search-terms": "qxzvwplorkt zzyqv"}}}),
 ]
 
 
 @pytest.mark.parametrize("mod,renamed,empty", _RENAMED_AND_EMPTY, ids=[m.NAME for m, _, _ in _RENAMED_AND_EMPTY])
 def test_a_result_list_under_another_key_is_drift_not_no_results(mod, renamed, empty):
-    with pytest.raises(ParseError, match="another shape than its api documents"):
-        run(mod.search(QueueHttp(json_resp(200, json.dumps(renamed))), "x", "de", None, 5))
-    assert run(mod.search(QueueHttp(json_resp(200, json.dumps(empty))), "x", "de", None, 5)) == []
-
-
-EMA_RECORDS = [
-    {"category": "Human", "name_of_medicine": "Kerendia", "active_substance": "finerenone",
-     "therapeutic_indication": "chronic kidney disease", "medicine_status": "Authorised"},
-    {"category": "Human", "name_of_medicine": "Balversa", "medicine_status": "Authorised",
-     "international_non_proprietary_name_common_name": "erdafitinib", "active_substance": "Erdafitinib",
-     "therapeutic_area_mesh": "Urologic Neoplasms", "marketing_authorisation_date": "22/08/2024",
-     "additional_monitoring": "Yes", "orphan_medicine": "No", "marketing_authorisation_developer_applicant_holder":
-         "Janssen-Cilag International N.V.", "therapeutic_indication": "unresectable or metastatic urothelial "
-         "carcinoma harbouring susceptible FGFR3 genetic alterations",
-     "medicine_url": "https://www.ema.europa.eu/en/medicines/human/EPAR/balversa"},
-    {"category": "Human", "name_of_medicine": "Padcev", "active_substance": "enfortumab vedotin",
-     "therapeutic_indication": "urothelial carcinoma after an FGFR3 inhibitor such as erdafitinib",
-     "medicine_status": "Authorised"},
-]
-
-
-def test_ema_ranks_every_word_first_then_the_name():
-    assert [r["name_of_medicine"] for r in ema.match(EMA_RECORDS, "erdafitinib FGFR3", 5)] == ["Balversa", "Padcev"]
-    assert ema.match(EMA_RECORDS, "kidney", 5) == [EMA_RECORDS[0]]
-    assert ema.to_hit(EMA_RECORDS[1]) == {
-        "title": "Balversa", "url": "https://www.ema.europa.eu/en/medicines/human/EPAR/balversa",
-        "snippet": "authorised · Erdafitinib · Urologic Neoplasms · authorised 2024-08-22 · additional monitoring · "
-                   "Janssen-Cilag International N.V. · unresectable or metastatic urothelial carcinoma harbouring "
-                   "susceptible FGFR3 genetic alterations"}
-
-
-def test_ema_downloads_its_catalogue_once(monkeypatch):
-    monkeypatch.setattr(ema, "_catalogue", {"at": 0.0, "records": []})
-    http = QueueHttp(json_resp(200, json.dumps({"meta": {"total_records": 3}, "data": EMA_RECORDS})))
-    assert [h["title"] for h in run(ema.search(http, "erdafitinib", "en", None, 5))] == ["Balversa", "Padcev"]
-    assert [h["title"] for h in run(ema.search(http, "finerenone", "en", None, 5))] == ["Kerendia"]
-    assert [u for u, _ in http.sent] == [
-        "https://www.ema.europa.eu/en/documents/report/medicines-output-medicines_json-report_en.json"]
-
-
-def test_ema_report_without_records_is_drift_not_no_results(monkeypatch):
-    # stored as no records, it answered every query "no results" and was
-    # downloaded again for each search
-    monkeypatch.setattr(ema, "_catalogue", {"at": 0.0, "records": []})
-    renamed = json_resp(200, json.dumps({"meta": {"total_records": 3}, "results": EMA_RECORDS}))
-    with pytest.raises(ParseError, match="the medicines report holds no medicine records"):
-        run(ema.search(QueueHttp(renamed), "erdafitinib", "en", None, 5))
+    check_renamed_and_empty(mod, renamed, empty)
 
 
 # -- legal ------------------------------------------------------------------------------------
@@ -379,6 +145,9 @@ def test_eurlex_behind_aws_waf_is_read_through_the_real_browser(monkeypatch):
         async def get(self, name, url, **kw):
             return resp(202, "", url, {"x-amzn-waf-action": "challenge", "server": "CloudFront"})
 
+        def _lock(self, bucket):
+            return asyncio.Lock()
+
         @asynccontextmanager
         async def _slot(self, bucket, gap=None):
             yield
@@ -398,6 +167,14 @@ def test_eurlex_behind_aws_waf_is_read_through_the_real_browser(monkeypatch):
     # a language eur-lex has no edition in is searched in english
     assert eurlex.browser_url("datenschutz", "ja", None) == ("https://eur-lex.europa.eu/search.html?scope=EURLEX&"
                                                              "text=datenschutz&lang=en&type=quick&qid=1")
+
+
+def test_eurlex_browser_url_opens_the_query_search_sends():
+    for lang in ("de", "ja"):
+        http = Http(resp(200, "<html></html>", eurlex.URL))
+        run(eurlex.search(http, "datenschutz", lang, None, 5))
+        sent = list(http.sent[-1][1]["params"].items())
+        assert parse_qsl(urlsplit(eurlex.browser_url("datenschutz", lang, None)).query) == sent, lang
 
 
 def test_bailii_reads_utf8_titles_under_a_latin1_label_and_unescapes_twice():
@@ -436,21 +213,226 @@ def test_arxiv_query_drops_stop_words_and_adds_dates():
     assert arxiv.search_query("a OR b", "week", today) == "(a OR b) AND submittedDate:[202611170000 TO 202611242359]"
 
 
+def test_arxiv_feed():
+    # a live answer of 2026-11-28, trimmed to two entries
+    review, observation = arxiv.parse(page("arxiv", "qah.xml"))
+    assert review == {
+        "title": "Quantum anomalous Hall effect in magnetic topological insulators", "url": "https://arxiv.org/abs/1409.6715v4",
+        "snippet": "The search for topologically non-trivial states of matter has become an important goal for condensed "
+                   "matter physics. Here, we give a theoretical introduction to the quantum anomalous Hall (QAH) effect · "
+                   "2014-09-23 · Jing Wang, Biao Lian, Shou-Cheng Zhang · cond-mat.mes-hall",
+        # the doi arxiv registers for the preprint, without its version (2026-11-30)
+        "doi": "10.48550/arXiv.1409.6715"}
+    assert observation["snippet"].endswith(" · 2016-05-28 · Cui-Zu Chang, Jinsong Zhang, Xiao Feng et al. · cond-mat.mes-hall")
+    old_style = ('<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>http://arxiv.org/abs/hep-th/9901001v2</id>'
+                 '<title>A</title><summary>b</summary></entry></feed>')
+    assert arxiv.parse(old_style)[0]["doi"] == "10.48550/arXiv.hep-th/9901001"
+    # arxiv answers a malformed query with one entry that explains it
+    error = ('<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>http://arxiv.org/api/errors#incorrect_id_format_for_x'
+             '</id><title>Error</title><summary>incorrect id format for x</summary></entry></feed>')
+    with pytest.raises(QueryError, match="incorrect id format for x"):
+        arxiv.parse(error)
+    with pytest.raises(ParseError):
+        arxiv.parse("<html>maintenance")
+
+
+# -- semantic scholar ---------------------------------------------------------------------
+
+def test_semanticscholar_paper_and_its_doi():
+    # paper objects of a live /paper/search/bulk answer of 2026-11-28, the
+    # fields this engine asks /paper/search for: that endpoint answered this
+    # client 429 three times that day
+    http = QueueHttp(json_resp(200, page("semanticscholar", "oversmoothing-bulk.json")))
+    gold, elided = run(semanticscholar.search(http, "graph neural network oversmoothing", "en", None, 5))
+    assert http.sent[0][1]["fields"] == "title,url,year,abstract,authors,venue,citationCount,openAccessPdf,externalIds"
+    assert gold == {
+        "title": "Adaptive Improved GCNs and SAM Superpixels for Hyperspectral Image Classification",
+        "url": "https://www.semanticscholar.org/paper/03de745856eefe6fc3938ec6b8ab1ca7e3edd9b3",
+        "doi": "10.1109/JSTARS.2025.3604753",
+        "snippet": "Hyperspectral image (HSI) classification with limited training samples is a challenging problem. "
+                   "According to recent results, effectively exploiting the spatial–spectral information of the HSI is "
+                   "crucial for HSI classification, even when th · 2025 · Lei Wang, Wen-Sheng Zhu, Shiwen Deng · IEEE "
+                   "Journal of Selected Topics in Applied Earth Observations and Remote Sensing · 4 citations · pdf "
+                   "https://doi.org/10.1109/jstars.2025.3604753"}
+    # a publisher that elided the abstract leaves an empty pdf url, named nowhere
+    assert elided["snippet"] == "2022 · Y. Liu, Jing Liu, Yi-Fan Li · Applied intelligence (Boston) · 15 citations"
+
+
+# its relevance search's 429, as it answered this client on 2026-11-28
+_S2_LIMITED = ("Too Many Requests. Please wait and try again or apply for a key for higher rate limits. "
+               "https://www.semanticscholar.org/product/api#api-key-form")
+
+
+def test_semanticscholar_asks_the_bulk_search_by_citations_when_the_relevance_search_is_limited():
+    # /paper/search answered 429 while /paper/search/bulk answered 200, which
+    # sends every paper that holds each word (329 here) and takes no limit
+    http = QueueHttp(resp(429, _S2_LIMITED, semanticscholar.API, {"Content-Type": "text/html"}),
+                     json_resp(200, page("semanticscholar", "oversmoothing-bulk-cited.json")))
+    hits = run(semanticscholar.search(http, "graph neural network oversmoothing", "en", None, 2))
+    fields = "title,url,year,abstract,authors,venue,citationCount,openAccessPdf,externalIds"
+    assert http.sent == [
+        ("https://api.semanticscholar.org/graph/v1/paper/search",
+         {"query": "graph neural network oversmoothing", "fields": fields, "limit": 2}),
+        ("https://api.semanticscholar.org/graph/v1/paper/search/bulk",
+         {"query": "graph neural network oversmoothing", "fields": fields, "sort": "citationCount:desc"})]
+    assert [h["title"] for h in hits] == ["PairNorm: Tackling Oversmoothing in GNNs",
+                                          "Representing Long-Range Context for Graph Neural Networks with Global "
+                                          "Attention"]
+    assert hits[0]["doi"] == "10.48550/arXiv.1909.12223" and " · 647 citations · " in hits[0]["snippet"]
+
+
+def test_semanticscholar_sends_a_key_of_ones_own_to_both_searches_and_none_without():
+    def answer(url):
+        if url == semanticscholar.API:
+            return resp(429, _S2_LIMITED, url)
+        return json_resp(200, page("semanticscholar", "oversmoothing-bulk-cited.json"))
+
+    keyless = Http(answer)
+    run(semanticscholar.search(keyless, "oversmoothing", "en", None, 2))
+    assert [kw["extra_headers"] for _, kw in keyless.sent] == [None, None]
+    keyed = Http(answer)
+    keyed.config = config(SEMANTICSCHOLAR_API_KEY="own-key-123")
+    run(semanticscholar.search(keyed, "oversmoothing", "en", None, 2))
+    assert [(url, kw["extra_headers"]) for url, kw in keyed.sent] == [
+        ("https://api.semanticscholar.org/graph/v1/paper/search", {"x-api-key": "own-key-123"}),
+        ("https://api.semanticscholar.org/graph/v1/paper/search/bulk", {"x-api-key": "own-key-123"})]
+    # left out of the sets, and the reason names the setting that lets it in
+    assert "semanticscholar" not in config().ENGINE_SETS["science"]
+    assert semanticscholar.LEFT_OUT.endswith("goes in SEMANTICSCHOLAR_API_KEY")
+
+
+def test_semanticscholar_rests_when_both_searches_are_limited_and_a_server_error_is_no_429():
+    both = QueueHttp(resp(429, _S2_LIMITED, semanticscholar.API), resp(429, _S2_LIMITED, semanticscholar.API))
+    with pytest.raises(net.RateLimited):
+        run(semanticscholar.search(both, "oversmoothing", "en", None, 5))
+    assert len(both.sent) == 2
+    failed = QueueHttp(resp(504, "Endpoint request timed out", semanticscholar.API))
+    with pytest.raises(net.Unavailable):
+        run(semanticscholar.search(failed, "oversmoothing", "en", None, 5))
+    assert len(failed.sent) == 1
+
+
+# -- pubmed ------------------------------------------------------------------------------
+
+def test_pubmed_names_a_bookshelf_entrys_book_and_update_and_gives_the_doi():
+    # live answers of 2026-11-28, trimmed to four records: a trial, the
+    # livertox and lactmed entries (pubdate 2012 and 2006, the years their
+    # books began) and a reimbursement report whose title is empty
+    http = QueueHttp(json_resp(200, page("pubmed", "esearch-erdafitinib.json")),
+                     json_resp(200, page("pubmed", "esummary-erdafitinib.json")))
+    trial, livertox, lactmed, report = run(pubmed.search(http, "erdafitinib", "en", None, 4))
+    assert [p["id"] for _, p in http.sent[1:]] == ["31340094,34633784,32352704,40674532"]
+    # the doi has its field; the elocationid repeated it in the snippet
+    assert trial == {"title": "Erdafitinib in Locally Advanced or Metastatic Urothelial Carcinoma.",
+                     "url": "https://pubmed.ncbi.nlm.nih.gov/31340094/", "doi": "10.1056/NEJMoa1817323",
+                     "snippet": "N Engl J Med · 2019 Jul 25 · Loriot Y, Necchi A, Park SH et al. · Clinical Trial, Phase "
+                                "II, Journal Article, Multicenter Study, Randomized Controlled Trial, Research Support, "
+                                "Non-U.S. Gov't"}
+    assert livertox == {"title": "Erdafitinib.", "url": "https://pubmed.ncbi.nlm.nih.gov/34633784/", "doi": "",
+                        "snippet": "LiverTox: Clinical and Research Information on Drug-Induced Liver Injury (ncbi "
+                                   "bookshelf) · National Institute of Diabetes and Digestive and Kidney Diseases · "
+                                   "updated 2022 Dec 1 · Review"}
+    assert lactmed["snippet"] == ("Drugs and Lactation Database (LactMed®) (ncbi bookshelf) · National Institute of "
+                                  "Child Health and Human Development · updated 2020 Apr 20 · Review")
+    assert report["title"] == ("Erdafitinib (Balversa): Therapeutic area: Locally advanced unresectable or metastatic "
+                               "urothelial carcinoma: Reimbursement Review")
+    assert report["snippet"] == "ncbi bookshelf · Canadian Agency for Drugs and Technologies in Health · 2025 May · Review"
+
+
+def test_pubmed_keeps_a_pii_when_no_doi_is_known():
+    hit = pubmed.to_hit("1", {"title": "A trial.", "source": "Lancet", "pubdate": "2020", "elocationid": "pii: S0140-6736(20)1"})
+    assert hit["snippet"] == "Lancet · 2020 · pii: S0140-6736(20)1" and hit["doi"] == ""
+
+
 # -- crossref and openalex ---------------------------------------------------------------
 
 def test_crossref_skips_components_and_strips_title_markup(monkeypatch):
     async def api_json(http, name, url, query, **kw):
         assert kw["params"]["filter"].startswith("from-pub-date:")
         return {"message": {"items": [
-            {"type": "component", "DOI": "10.7717/peerj.1/table-1", "title": ["Table 1"]},
-            {"type": "journal-article", "DOI": "10.1/x", "title": ["The <i>E. coli</i> genome"],
+            {"type": "component", "DOI": "10.7717/peerj.1/table-1", "title": ["Table 1 CRISPR off-target sites"]},
+            {"type": "journal-article", "DOI": "10.1/X", "title": ["The <i>E. coli</i> CRISPR off-target map"],
              "author": [{"name": "CRISPR Consortium"}], "issued": {"date-parts": [[2024, 3, 5]]},
              "is-referenced-by-count": 12}]}}
 
     monkeypatch.setattr(crossref, "api_json", api_json)
     (hit,) = run(crossref.search(None, "crispr off-target", "en", None, 5, {"time": "year"}))
-    assert hit["title"] == "The E. coli genome" and hit["url"] == "https://doi.org/10.1/x"
-    assert hit["snippet"] == "2024-03-05 · CRISPR Consortium · journal-article · 12 citations"
+    assert hit == {"title": "The E. coli CRISPR off-target map", "url": "https://doi.org/10.1/X", "doi": "10.1/X",
+                   "snippet": "2024-03-05 · CRISPR Consortium · journal-article · 12 citations"}
+
+
+def test_crossref_keeps_the_rows_on_the_querys_subject():
+    # live 2026-11-28, trimmed: crossref's first 10 rows for this query held
+    # no erdafitinib paper; of these 6 rows the two that name the query's
+    # study words alone and a peer review titled after a dulaglutide paper go
+    http = QueueHttp(json_resp(200, page("crossref", "erdafitinib.json")))
+    hits = run(crossref.search(http, "erdafitinib clinical trial efficacy safety outcomes", "en", None, 10))
+    assert http.sent[0][1]["rows"] == 40
+    assert [h["doi"] for h in hits] == ["10.36469/001c.120954", "10.1038/s41571-023-00836-0", "10.1093/oncolo/oyag174"]
+    # the jats headings ("Background") are no part of the abstract's text
+    assert hits[0]["snippet"] == (
+        "For patients with locally advanced or metastatic urothelial carcinoma (la/mUC), prognosis is poor and "
+        "effective treatment options are limited. Erdafitinib is an oral fibroblast growth factor receptor (FGFR) "
+        "kinase inhibitor approved by the · 2024-08-20 · Suzy Van Sanden, Ayman Youssef, Simona Baculea et al. · "
+        "Journal of Health Economics and Outcomes Research · journal-article · 2 citations")
+    assert run(crossref.search(QueueHttp(json_resp(200, page("crossref", "erdafitinib.json"))),
+                               "erdafitinib clinical trial efficacy safety outcomes", "en", None, 2))[1]["doi"] == \
+        "10.1038/s41571-023-00836-0"
+
+
+def _work(title, venue=(), authors=(), **more):
+    return {"type": "journal-article", "DOI": "10.1/x", "title": [title], "container-title": list(venue),
+            "author": list(authors), **more}
+
+
+def test_crossref_topic_rule_on_the_measured_queries():
+    on_topic = crossref.on_topic
+    physics = query_tokens("quantum anomalous Hall effect magnetic topological insulator")
+    # a chapter of a book on the quantum hall effect names two subject words
+    assert not on_topic(physics, _work("Quantum Hall Effect", ["Quantum Hall Effect"]))
+    assert on_topic(physics, _work("Graphene as a Topological Insulator: Anomalous Hall Effect", ["Quantum Hall Effect"]))
+    # an organisation as author names no subject word: the national cancer
+    # institute's definition of an fgfr3 mutation is no bladder cancer paper
+    gene = query_tokens("FGFR3 mutation bladder cancer prognosis")
+    assert not on_topic(gene, _work("FGFR3 Gene Mutation", ["Definitions"], [{"name": "National Cancer Institute"}]))
+    assert on_topic(gene, _work("FGFR3 – a Central Player in Bladder Cancer Pathogenesis?", ["Bladder Cancer"]))
+    # an inflected word names the query's word; one of two subject words is half
+    german = query_tokens("Klimawandel Auswirkungen auf die Landwirtschaft in Deutschland")
+    assert on_topic(german, _work("§ 14 Auswirkungen des Klimawandels auf die Landwirtschaft"))
+    assert not on_topic(german, _work("Klimawandel – Auswirkungen auf die psychische Gesundheit"))
+    assert on_topic(query_tokens("erdafitinib retinopathy"), _work("Erdafitinib", subtitle=["Calcinosis cutis"]))
+    # a japanese work keeps its japanese title in original-title
+    japanese = query_tokens("糖尿病 食事療法 効果")
+    assert on_topic(japanese, _work("", **{"original-title": ["糖尿病の食事療法"]}))
+    assert not on_topic(japanese, _work("Theoretical Basis of Diet Therapy of Diabetes"))
+    # an exact title, and a person's name and the year in it
+    assert on_topic(query_tokens("Lowry 1951 Protein measurement with the Folin phenol reagent"),
+                    _work("PROTEIN MEASUREMENT WITH THE FOLIN PHENOL REAGENT", ["Journal of Biological Chemistry"],
+                          [{"given": "Oliver H.", "family": "Lowry"}], issued={"date-parts": [[1951, 11]]}))
+
+
+def test_crossref_titles_its_peer_reviews_out_and_names_subtitles_and_original_titles():
+    review = _work('Review for "Selective Detection of Tyrosine Kinase Inhibitor Erdafitinib"', type="peer-review")
+    assert crossref.to_hit(review) is None
+    assert crossref.to_hit(_work("Erdafitinib", subtitle=["Retinopathy : case report"]))["title"] == \
+        "Erdafitinib: Retinopathy : case report"
+    assert crossref.to_hit(_work("", **{"original-title": ["糖尿病の食事療法"]}))["title"] == "糖尿病の食事療法"
+    both = {"type": "journal-article", "DOI": "10.2169/naika.114.1738",
+            "title": ["12. Nutrition therapy for diabetes", "12．糖尿病の食事療法"]}
+    assert crossref.to_hit(both)["title"] == "12. Nutrition therapy for diabetes (12．糖尿病の食事療法)"
+
+
+def test_openalex_sends_a_key_of_ones_own_as_a_bearer_token_and_no_mailto():
+    keyless = Http(json_resp(200, json.dumps({"results": []})))
+    run(openalex.search(keyless, "crispr", "en", None, 5))
+    _, kw = keyless.sent[0]
+    assert kw["extra_headers"] is None and "mailto" not in kw["params"] and "api_key" not in kw["params"]
+    # a key of one's own rides in the header, out of the url weltsuche.log shows
+    keyed = Http(json_resp(200, json.dumps({"results": []})))
+    keyed.config = config(OPENALEX_API_KEY="own-key-123")
+    run(openalex.search(keyed, "crispr", "en", None, 5))
+    _, kw = keyed.sent[0]
+    assert kw["extra_headers"] == {"Authorization": "Bearer own-key-123"} and "api_key" not in kw["params"]
 
 
 def test_openalex_names_a_spent_budget():
@@ -461,8 +443,59 @@ def test_openalex_names_a_spent_budget():
     assert e.value.retry_after == 3600
 
 
+def test_openalex_names_the_limit_its_429_gives():
+    # the body's reason (help.openalex.org/api/errors, 2026-11-28): a
+    # per-second limit rests the engine for the second it asks, and the
+    # daily budget is named untouched
+    per_second = json.dumps({"error": "Rate limit exceeded", "reason": "requests_per_second", "perSecondLimit": 10,
+                             "retryAfter": 0.2, "dailyRemainingUsd": 0.096})
+    http = Http(resp(429, per_second, "https://api.openalex.org/works",
+                     {"retry-after": "1", "x-ratelimit-remaining": "960"}))
+    with pytest.raises(net.RateLimited) as e:
+        run(openalex.search(http, "crispr", "en", None, 5))
+    assert str(e.value) == ("openalex: more requests a second than this address may send without a key, 10 a second; "
+                            "the day's budget is not spent: 960 credits left, a search costs 10")
+    assert e.value.retry_after == 1
+    # without a reason: what openalex gives keyless searches under heavy
+    # load; three such came 2026-11-28 with Retry-After 34 to 38 s
+    http = Http(resp(429, '{"error": "Rate limit exceeded"}', "https://api.openalex.org/works",
+                     {"retry-after": "35", "x-ratelimit-remaining": "980"}))
+    with pytest.raises(net.RateLimited) as e:
+        run(openalex.search(http, "crispr", "en", None, 5))
+    assert str(e.value) == ("openalex: a 429 without a reason, which openalex gives keyless searches while its search "
+                            "is under heavy load; the day's budget is not spent: 980 credits left, a search costs 10")
+    # papers.py takes "daily budget" in the rest's reason for the spent budget
+    assert "daily budget" not in str(e.value)
+    assert e.value.retry_after == 35
+    # the reason alone names a spent budget, and its rest runs to midnight utc
+    http = Http(resp(429, '{"reason": "daily_budget", "retryAfter": 5}', "https://api.openalex.org/works",
+                     {"x-ratelimit-reset": "41759"}))
+    with pytest.raises(net.RateLimited, match="keyless daily budget of this address is spent; it resets") as e:
+        run(openalex.search(http, "crispr", "en", None, 5))
+    assert e.value.retry_after == 41759
+
+
+def test_openalex_answer():
+    # a live answer of 2026-11-28, trimmed to two works and four authors each
+    http = Http(json_resp(200, page("openalex", "perovskite.json")))
+    review, older = run(openalex.search(http, "perovskite solar cell stability degradation", "en", None, 2))
+    assert http.sent[0][1]["params"]["select"].endswith("abstract_inverted_index")
+    assert review == {
+        "title": "Stability of Perovskite Solar Cells: Degradation Mechanisms and Remedies",
+        "url": "https://doi.org/10.3389/felec.2021.712785", "doi": "https://doi.org/10.3389/felec.2021.712785",
+        "snippet": "Inorganic–organic metal halide perovskite light harvester-based perovskite solar cells (PSCs) have come "
+                   "to the limelight of solar cell research due to their rapid growth in efficiency. At present, "
+                   "stability and reliability are challenging a · 2021-08-20 · Sayantan Mazumdar, Ying Zhao, Xiaodan "
+                   "Zhang · Frontiers in Electronics · 243 citations · open access: "
+                   "https://www.frontiersin.org/articles/10.3389/felec.2021.712785/pdf"}
+    assert older["snippet"].endswith(" · Taame Abraha Berhe, Wei-Nien Joe Su, Ching‐Hsiang Chen et al. · Energy & "
+                                     "Environmental Science · 1888 citations")
+
+
 def test_openalex_links_the_doi_and_names_the_free_copy():
-    hit = openalex.to_hit({"doi": "https://doi.org/10.1/x", "display_name": "A <i>B</i>",
+    hit = openalex.to_hit({"doi": "https://doi.org/10.1/X", "display_name": "A <i>B</i>",
                            "open_access": {"oa_url": "https://arxiv.org/pdf/1"}})
-    assert hit["url"] == "https://doi.org/10.1/x" and hit["title"] == "A B"
-    assert hit["snippet"] == "0 citations · open access: https://arxiv.org/pdf/1"
+    # the doi as openalex gives it: models.Hit spells every engine's doi alike
+    assert hit == {"title": "A B", "url": "https://doi.org/10.1/X", "doi": "https://doi.org/10.1/X",
+                   "snippet": "0 citations · open access: https://arxiv.org/pdf/1"}
+    assert openalex.to_hit({"display_name": "No doi", "id": "https://openalex.org/W1"})["doi"] == ""

@@ -65,6 +65,10 @@ def site(region):
 FALLBACK_KEEP = ("/itm/",)
 
 
+# what the site: fallback's hits lack, for its note (engines._run)
+FALLBACK_LACKS = "live prices, stock and the shop's own filters"
+
+
 def fallback_domain(region):
     return SITES.get(region, "ebay.com")
 
@@ -123,7 +127,10 @@ async def search(http, query, lang, region, n, params=None):
         # 2026-11-25, where curl met 403 under every profile. curl with the
         # browser's cookies passed twice, then met 403 six times in seven
         # minutes after a fresh harvest, so the browser's own render of the
-        # page (browser_url) is the route, not a cookie harvest
+        # page (browser_url) is the route, not a cookie harvest. on
+        # 2026-11-28 curl's chrome profile met 403 again on ebay.com and
+        # ebay.de (one search each, 1,892 and 1,894 bytes), from an ip that
+        # web engines walled that day too: a rested ip is still untried
         raise net.Blocked(f"ebay: {why} from {net.brief_url(resp.url)}; its page in the real browser comes next")
     return settle(resp, lambda html: parse(html, base), query)[:n]
 

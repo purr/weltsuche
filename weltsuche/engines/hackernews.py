@@ -12,7 +12,8 @@ def to_hit(story):
              (story.get("created_at") or "")[:10]]
     if story.get("url"):
         facts.append(f"links to {story['url']}")
-    return {"title": story.get("title") or "", "url": f"https://news.ycombinator.com/item?id={story.get('objectID')}",
+    # the id read strictly: a story without it was a hit linking item?id=None (test 2026-11-28)
+    return {"title": story.get("title") or "", "url": f"https://news.ycombinator.com/item?id={story['objectID']}",
             "snippet": " · ".join(f for f in facts if f)}
 
 
@@ -20,4 +21,6 @@ async def search(http, query, lang, region, n):
     data = await api_json(http, NAME, "https://hn.algolia.com/api/v1/search", query,
                           params={"query": query, "tags": "story", "hitsPerPage": n})
     with answer_shape():
-        return hits_of(NAME, data.get("hits") or [], to_hit)
+        # read strictly: an empty answer has its hits list too (seen 2026-11-28), so
+        # one without it is drift, not "no results"
+        return hits_of(NAME, data["hits"], to_hit)

@@ -5,6 +5,9 @@
   "author": {
     "name": "weltsuche"
   },
+  "homepage": "https://github.com/purr/weltsuche",
+  "repository": "https://github.com/purr/weltsuche",
+  "license": "MIT",
   "keywords": ["search", "multilingual", "research", "mcp", "reddit", "youtube"],
   "mcpServers": {
     "weltsuche": {

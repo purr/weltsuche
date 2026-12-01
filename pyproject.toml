@@ -3,7 +3,10 @@ name = "weltsuche"
 version = "0.3.0"
 description = "multilingual web search and page reading for claude code, as an mcp server"
 readme = "README.md"
-requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+# 3.13: request.py calls ntpath.isreserved (3.13) and os.path.isjunction (3.12)
+requires-python = ">=3.13"
 dependencies = [
     # mcp sdk. below 2: the 2.x line changed the server api, and this code
     # targets the 1.x FastMCP + stdio_server surface
@@ -18,6 +21,23 @@ dependencies = [
     # text out of pdf links. 6.19 has apply_configuration and
     # Configuration.jbig2dec_binary (checked 2026-11-24)
     "pypdf>=6.19,<7",
+    # pdfium: a page's text where pypdf's is broken, and pages as images for
+    # ocr (pdftext.py); 5.x is the api ocr.py was written against
+    "pypdfium2>=5.15,<6",
+    # ocr of scans and images (ocr.py). 3.10 carries the pp-ocrv6 small
+    # models in its wheel (chinese, english, japanese, 46 latin-script
+    # languages), so ocr works offline from the install on
+    "rapidocr>=3.10,<4",
+    # what rapidocr's models run on. 1.32 builds no wheel for macos on intel
+    # (checked 2026-11-28), where ocr.py says ocr is not available
+    "onnxruntime>=1.32,<2; platform_system != 'Darwin' or platform_machine != 'x86_64'",
+    # images decoded for ocr (ocr.image_text) and pixel arrays
+    "pillow>=13,<14",
+    "numpy>=2.3,<3",
+    # the ole2 container of old office files: .doc and .ppt (formats.py)
+    "olefile>=0.47,<1",
+    # old excel workbooks (.xls); 2.x reads nothing else
+    "xlrd>=2.0.2,<3",
     # charset guess for pages that declare none and are not utf-8
     "charset_normalizer>=3.4,<4",
     # reply and state models (weltsuche/models.py), v2 api
@@ -33,6 +53,9 @@ dependencies = [
     # the browser api camoufox drives, imported by browser.py itself; the
     # bounds follow camoufox 0.5.9's own pin (<1.63), 1.62 is what it locked
     "playwright>=1.62,<1.63",
+    # inspect's match and wait_for run on every url the page calls, in its
+    # event handlers: regex's search takes a timeout, re's does not
+    "regex>=2026.9.29,<2028",
 ]
 
 [project.scripts]
@@ -64,3 +87,34 @@ dev = [
 pythonpath = ["."]
 testpaths = ["tests"]
 addopts = "-p no:cacheprovider"
+
+# `uvx ruff@0.17.6 check`, run by name and never installed; the python version
+# it checks against comes from requires-python (3.13)
+[tool.ruff.lint]
+# ruff's default rules plus E731, which the code's own noqa comments named
+extend-select = ["E731"]
+# default rules that do not fit this code as written, each with why (counted 2026-11-28)
+ignore = [
+    "FURB167",  # re.I and re.S, the short flag names the code uses (185 places)
+    "ISC004",   # long strings run on over lines inside lists and calls; all 124 read, none a lost comma
+    "I001",     # imports are grouped by hand, not sorted
+    "RUF059",   # unpacked values keep their names where one goes unused
+    "C408",     # dict(key=value) calls
+    "UP017",    # timezone.utc, as most modules write it
+    "UP031",    # % formatting where the text holds braces ("{withheld:%s}", regular expressions)
+    "SIM905",   # "a b c".split() for lists of words
+    "SIM102",   # nested ifs that split a long condition in two
+    "SIM114",   # branches with the same body kept apart for what each case means
+    "FLY002",   # regular expression alternations joined from a tuple of their parts
+    "B023",     # cannot tell a closure called within its loop pass, as all 12 it found are, from a later call
+    "S110",     # each blind except it flags carries BLE001's noqa and its reason already
+    "S112",     # the same, for except-continue
+    "ASYNC230", # small files are opened and written on the event loop by design, as net._read writes downloads
+    "FURB162",  # its fix is not the same: fromisoformat("2024-01-01Z") raises, the replace("Z", "+00:00") reads it
+]
+
+[tool.ruff.lint.per-file-ignores]
+# a template copied to config.py, never imported by its own name
+"weltsuche/config.example.py" = ["N999"]
+# fastmcp's tool signatures: their defaults are pydantic Field() objects, built once on purpose
+"weltsuche/server.py" = ["B008"]

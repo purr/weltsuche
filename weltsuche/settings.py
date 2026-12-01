@@ -7,7 +7,7 @@ setting commented out: a key that is not set there keeps the example's
 current default, so an update that adds or changes a default needs no edit.
 nothing is read from environment variables.
 
-the data directory holds config.py, state.json, cache/, cookies/ and the log.
+the data directory holds config.py, state.db, cache/, cookies/ and the log.
 as a claude code plugin it is ${CLAUDE_PLUGIN_DATA}, which survives plugin
 updates (plugin.json passes it with --data); run from a checkout it defaults to
 data/ in the checkout.
@@ -132,7 +132,9 @@ def load(data_dir):
 POSITIVE = ("TIMEOUT_S", "ENGINE_GAP_S", "CACHE_TTL_S", "BREAKER_NETWORK_S", "BREAKER_RATE_LIMIT_S", "BREAKER_BLOCK_S",
             "FETCH_MAX_CHARS", "FETCH_MAX_BYTES", "FETCH_DEADLINE_S", "FETCH_MANY_DEADLINE_S", "SEARCH_ENGINE_DEADLINE_S",
             "TOLL_WAIT_MAX_S", "WARM_UP_EVERY_S", "MEMORY_CAP_MB", "CACHE_MAX_MB", "PAGES_IN_FLIGHT", "PDF_MAX_BYTES",
-            "ONION_SEARCH_DEADLINE_S", "CRAWL_DEADLINE_S", "FILES_DEADLINE_S", "MAPS_DEADLINE_S")
+            "ONION_SEARCH_DEADLINE_S", "CRAWL_DEADLINE_S", "FILES_DEADLINE_S", "MAPS_DEADLINE_S", "PACING_MAX_GAP_S",
+            "SUGGEST_ALPHABET_DEADLINE_S", "SUGGEST_ENGINE_DEADLINE_S", "REPO_DEADLINE_S", "REPO_DOWNLOAD_DEADLINE_S",
+            "REPO_GREP_DEADLINE_S", "REPO_PDF_DEADLINE_S", "CALL_DEADLINE_S", "BREAKER_MAX_REST_S")
 SAFE_SEARCH = ("off", "moderate", "strict")
 LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
 
@@ -153,6 +155,10 @@ def config_faults(config):
         faults.append("MEMORY_CAP_MB must be a whole number of mb")
     if config.SITE_GAP_S < 0:
         faults.append("SITE_GAP_S must be >= 0")
+    if config.SEARCH_QUEUE_GRACE_S < 0:
+        faults.append("SEARCH_QUEUE_GRACE_S must be >= 0")
+    if not isinstance(config.DECOY_STRIKES, int) or config.DECOY_STRIKES < 1:
+        faults.append("DECOY_STRIKES must be a whole number >= 1")
     for name, gap in config.ENGINE_GAPS.items():
         if name not in engines.MODULES:
             faults.append(f"ENGINE_GAPS: {name!r} is not a web engine")
@@ -177,8 +183,15 @@ def config_faults(config):
     twice = [s for s in dict.fromkeys(config.SEARCH_ESCALATION) if config.SEARCH_ESCALATION.count(s) > 1]
     if twice:
         faults.append(f"SEARCH_ESCALATION: {', '.join(map(repr, twice))} named more than once; each step runs once")
+    # an entry storage_state compares whole: a relative one or a number named no file it could match
+    bad = [f for f in config.LOGIN_FILES if not (isinstance(f, str) and os.path.isabs(os.path.expanduser(f)))]
+    if bad:
+        faults.append(f"LOGIN_FILES: {', '.join(map(repr, bad))} not a full path of a file")
     if not isinstance(config.SEARXNG_MAX_INSTANCES, int) or config.SEARXNG_MAX_INSTANCES < 1:
         faults.append("SEARXNG_MAX_INSTANCES must be a whole number >= 1")
+    # a count of searches: 2.5 would ease after the third, unsaid
+    if not isinstance(config.PACING_EASE_AFTER, int) or config.PACING_EASE_AFTER < 1:
+        faults.append("PACING_EASE_AFTER must be a whole number >= 1")
     if tor.setup_fault(config.TOR):
         faults.append(tor.setup_fault(config.TOR))
     if config.SAFE_SEARCH not in SAFE_SEARCH:

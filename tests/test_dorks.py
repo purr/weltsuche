@@ -580,7 +580,7 @@ def test_cjk_colons_and_invisible_marks():
     assert r.query == "rust" and r.sites == ["zhihu.com"] and "full-width colon" in r.notes[0]
     assert rw("rust site：zhihu.com", "startpage").query == "rust site:zhihu.com"
     # a direction mark from pasted arabic or hebrew text hid it too
-    for q in ("‏site:aljazeera.net أخبار", "أخبار​site:aljazeera.net", "﻿site:aljazeera.net أخبار"):
+    for q in ("\u200fsite:aljazeera.net أخبار", "أخبار\u200bsite:aljazeera.net", "\ufeffsite:aljazeera.net أخبار"):
         r = rw(q, "baidu")
         assert r.query == "أخبار" and r.sites == ["aljazeera.net"], q
     # persian keeps its zero-width non-joiner inside words
@@ -846,3 +846,31 @@ def test_dork_search_filters_hits_by_search_s_rule(monkeypatch):
     reply = asyncio.run(dorks.dork_search(rt, "papers", "mistral 7b", engines=["naver"], limit=1))
     assert not reply.error and dorks.rewrite(reply.runs[0].query, "naver").filetype == "pdf"
     assert [h.url for h in reply.results] == ["https://arxiv.org/pdf/2310.06825"]
+
+
+def test_one_paper_under_two_doi_links_counts_as_one_hit(monkeypatch):
+    # counted by address, the doi.org and dx.doi.org links of one doi said
+    # "2 distinct hits, the best 1 returned" of a set that found one paper
+    answers = {"startpage": ["https://doi.org/10.1038/sdata.2016.35"],
+               "yahoo": ["https://dx.doi.org/10.1038/sdata.2016.35"]}
+    monkeypatch.setattr("weltsuche.search.search", _fake_search(answers, []))
+    reply = asyncio.run(dorks.dork_search(_fake_rt(), "files", "mimic-iii critical care database",
+                                          engines=["startpage", "yahoo"], max_results=1))
+    assert len(reply.results) == 1 and sorted(reply.results[0].engines) == ["startpage", "yahoo"]
+    assert not any("distinct hits" in n for n in reply.notes), reply.notes
+
+
+def test_a_set_reads_an_engines_breaker_for_its_region(monkeypatch):
+    # amazon rests per store (amazon:amazon.de); read as one amazon breaker,
+    # which no rest opens, a walled amazon.de was planned as up and a rest of
+    # it could not tell amazon.com apart (2026-11-28)
+    monkeypatch.setitem(dorks.DIALECTS, "amazon", dorks.DIALECTS["bing"])
+    calls = []
+    monkeypatch.setattr("weltsuche.search.search", _fake_search({}, calls))
+    rt = _fake_rt(resting={"amazon:amazon.de"})
+    reply = asyncio.run(dorks.dork_search(rt, "files", "thinkpad t14", lang="de", engines=["amazon", "bing"]))
+    assert any(n.startswith("amazon left out of the set: resting") for n in reply.notes)
+    assert {e for e, _q, _t in calls} == {"bing"}
+    calls.clear()
+    reply = asyncio.run(dorks.dork_search(rt, "files", "thinkpad t14", lang="en", region="us", engines=["amazon", "bing"]))
+    assert not any("amazon left out" in n for n in reply.notes) and "amazon" in {e for e, _q, _t in calls}

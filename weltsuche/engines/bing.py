@@ -14,7 +14,7 @@ from urllib.parse import parse_qs, urlencode, urlparse
 
 from selectolax.parser import HTMLParser
 
-from .common import ParseError, safe_value, settle, text
+from .common import HitsResult, ParseError, find_correction, safe_value, settle, text
 
 NAME = "bing"
 HOME = "https://www.bing.com/"
@@ -80,9 +80,12 @@ def _time_filter(time):
     return f'ex1:"ez{ {"day": 1, "week": 2, "month": 3}[time] }"'
 
 
-async def search(http, query, lang, region, n, params=None):
-    cc = region.upper()
-    q = {"q": query, "setlang": lang, "count": n, "first": 1, "FORM": "QBLH"}
+def query_params(query, lang, region, params, n=None):
+    """the query string with language, market, freshness and safe search:
+    with `n`, the one search() asks for n results with; without, the one
+    the results page opens with."""
+    q = {"q": query, "setlang": lang, **({"count": n, "first": 1} if n is not None else {}), "FORM": "QBLH"}
+    cc = (region or "").upper()
     if cc:
         # without a country, bing picks the market from the language alone
         q.update(cc=cc, mkt=f"{lang}-{cc}")
@@ -90,19 +93,18 @@ async def search(http, query, lang, region, n, params=None):
         q["filters"] = _time_filter(params["time"])
     if safe_value(SAFE, params):
         q["adlt"] = safe_value(SAFE, params)
-    resp = await http.get(NAME, URL, lang=lang, referer=HOME, params=q, check=False)
-    return settle(resp, parse, query)[:n]
+    return q
+
+
+async def search(http, query, lang, region, n, params=None):
+    resp = await http.get(NAME, URL, lang=lang, referer=HOME, params=query_params(query, lang, region, params, n),
+                          check=False)
+    result = HitsResult(settle(resp, parse, query)[:n])
+    result.corrected = find_correction(resp.text)
+    return result
 
 
 def browser_url(query, lang, region, params=None):
     """the results page with language, market and freshness, for the real
     browser when this client is blocked (engines.run)."""
-    q = {"q": query, "setlang": lang, "FORM": "QBLH"}
-    cc = (region or "").upper()
-    if cc:
-        q.update(cc=cc, mkt=f"{lang}-{cc}")
-    if (params or {}).get("time"):
-        q["filters"] = _time_filter(params["time"])
-    if safe_value(SAFE, params):
-        q["adlt"] = safe_value(SAFE, params)
-    return f"{URL}?{urlencode(q)}"
+    return f"{URL}?{urlencode(query_params(query, lang, region, params))}"

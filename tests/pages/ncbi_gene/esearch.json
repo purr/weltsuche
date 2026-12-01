@@ -1,0 +1,47 @@
+{
+ "header": {
+  "type": "esearch",
+  "version": "0.3"
+ },
+ "esearchresult": {
+  "count": "1",
+  "retmax": "1",
+  "retstart": "0",
+  "idlist": [
+   "2261"
+  ],
+  "translationset": [],
+  "translationstack": [
+   {
+    "term": "erdafitinib[All Fields]",
+    "field": "All Fields",
+    "count": "3",
+    "explode": "N"
+   },
+   {
+    "term": "FGFR3[All Fields]",
+    "field": "All Fields",
+    "count": "1773",
+    "explode": "N"
+   },
+   "AND",
+   "GROUP",
+   {
+    "term": "FGFR3[GENE]",
+    "field": "GENE",
+    "count": "883",
+    "explode": "N"
+   },
+   "AND"
+  ],
+  "querytranslation": "(erdafitinib[All Fields] AND FGFR3[All Fields]) AND FGFR3[GENE]",
+  "errorlist": {
+   "phrasesnotfound": [
+    "erdafitinib FGFR3[DIS]",
+    "erdafitinib FGFR3[TITL]",
+    "erdafitinib[GENE]"
+   ],
+   "fieldsnotfound": []
+  }
+ }
+}

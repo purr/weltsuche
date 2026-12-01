@@ -8,7 +8,7 @@ import time
 import pytest
 
 from tests.helpers import config, run
-from weltsuche import browser, fetch, settings
+from weltsuche import browser, extractworker, fetch, settings
 from weltsuche import runtime as runtime_mod
 from weltsuche import search as search_mod
 from weltsuche.runtime import Runtime
@@ -84,6 +84,32 @@ def test_close_waits_a_bounded_time_for_a_cleanup_that_hangs(tmp_path, monkeypat
         await asyncio.wait_for(rt.close(), 3)
     asyncio.run(scenario())
     assert closed == ["http", "browser"]
+
+
+def test_close_ends_the_idle_extraction_workers_of_its_loop(tmp_path, monkeypatch):
+    # an idle worker lived on for EXTRACT_IDLE_S after the runtime was closed
+    cfg, _, _ = settings.load(tmp_path)
+    rt = Runtime(cfg, tmp_path)
+    ended = []
+
+    class IdleWorker:
+        alive = True
+
+        def end(self, kill):
+            ended.append(kill)
+
+    async def quiet():
+        return None
+    monkeypatch.setattr(rt.http, "close", quiet)
+    monkeypatch.setattr(browser, "close", quiet)
+
+    async def scenario():
+        workers = extractworker.pool(1, 300, 5)
+        workers._keep(IdleWorker())
+        await asyncio.wait_for(rt.close(), 5)
+        return workers.idle
+    assert asyncio.run(scenario()) == {}
+    assert ended == [False]
 
 
 # -- the startup prune -------------------------------------------------------------------

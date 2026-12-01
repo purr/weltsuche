@@ -1,0 +1,60 @@
+{
+ "details": "https://www.tagesschau.de/api2u/search",
+ "searchText": "Hochwasser",
+ "pageSize": 5,
+ "resultPage": 0,
+ "totalItemCount": 13,
+ "searchResults": [
+  {
+   "sophoraId": "sr-l170-nach-hangrutsch-ende-der-woche-teilweise-wieder-befahrbar-102",
+   "title": "L170 ist teilweise wieder befahrbar",
+   "date": "2026-11-26T10:22:00.000+01:00",
+   "type": "story",
+   "topline": "Saarland",
+   "firstSentence": "Die L170 zwischen Wallerfangen und Dillingen war seit dem Pfingsthochwasser vor über zwei Jahren gesperrt.",
+   "shareURL": "https://www.sr.de/sr/home/nachrichten/panorama/hangrutsch_L170_teiloeffnung_100.html",
+   "detailsweb": "https://www.tagesschau.de/inland/regional/saarland/sr-l170-nach-hangrutsch-ende-der-woche-teilweise-wieder-befahrbar-102.html"
+  },
+  {
+   "sophoraId": "sr-teil-der-l170-wieder-teilweise-befahrbar-100",
+   "title": "Nach Hangrutsch: L170 Ende der Woche teilweise wieder befahrbar",
+   "date": "2026-11-25T09:08:01.733+01:00",
+   "type": "video",
+   "streams": {
+    "adaptivestreaming": "https://srod-vh.akamaihd.net/i/media/FS/BE/BE_SRDE-261124-173805_nosubs_,M,N,L,P,H,.mp4.csmil/master.m3u8"
+   }
+  },
+  {
+   "sophoraId": "sr-l170-nach-hangrutsch-ende-der-woche-teilweise-wieder-befahrbar-100",
+   "title": "L170 nach Hangrutsch Ende der Woche teilweise wieder befahrbar",
+   "date": "2026-11-24T17:55:00.000+01:00",
+   "type": "story",
+   "topline": "Saarland",
+   "firstSentence": "Die L170 zwischen Wallerfangen und Dillingen ist seit dem Pfingsthochwasser vor über zwei Jahren gesperrt.",
+   "shareURL": "https://www.sr.de/sr/sr3/themen/hangrutsch_L170_Teiloeffnung_100.html",
+   "detailsweb": "https://www.tagesschau.de/inland/regional/saarland/sr-l170-nach-hangrutsch-ende-der-woche-teilweise-wieder-befahrbar-100.html"
+  },
+  {
+   "sophoraId": "rbb-wind-drueckt-meerwasser-in-die-oder-erhoehte-wasserstaende-100",
+   "title": "Wind drückt Meerwasser in die Oder - erhöhte Wasserstände",
+   "date": "2026-11-23T14:00:56.000+01:00",
+   "type": "story",
+   "topline": "Brandenburg",
+   "shareURL": "https://www.rbb24.de/panorama/beitrag/2026/11/hochwasser-warnung-ostsee-wind-oder-fluss-brandenburg-uckermark-wetter-katwarn.html",
+   "detailsweb": "https://www.tagesschau.de/inland/regional/brandenburg/rbb-wind-drueckt-meerwasser-in-die-oder-erhoehte-wasserstaende-100.html"
+  },
+  {
+   "sophoraId": "video-1687600",
+   "title": "Länder und Kommunen müssen sich auf mehr Extremwetterlagen einstellen",
+   "date": "2026-11-21T17:18:02.745+01:00",
+   "type": "video",
+   "streams": {
+    "h264s": "https://tagesschau-progressive.ard-mcdn.de/video/2026/1121/TV-20261121-1705-5400.webs.h264.mp4",
+    "h264m": "https://tagesschau-progressive.ard-mcdn.de/video/2026/1121/TV-20261121-1705-5400.webm.h264.mp4",
+    "h264xl": "https://tagesschau-progressive.ard-mcdn.de/video/2026/1121/TV-20261121-1705-5400.webxl.h264.mp4",
+    "adaptivestreaming": "https://adaptive.tagesschau.de/i/video/2026/1121/TV-20261121-1705-5400.,webl.h264,webs.h264,webm.h264,webxl.h264,webxxl.h264,.mp4.csmil/master.m3u8"
+   }
+  }
+ ],
+ "type": "search"
+}

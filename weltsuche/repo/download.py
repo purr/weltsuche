@@ -18,9 +18,9 @@ from .archive import build_from_archive
 from .facts import _s, resolve_package
 from .gitproto import Refs, _ref_name, fetch_pack, ls_refs, resolve_ref
 from .limits import (
-    BIG_OBJECTS, DOWNLOAD_DEADLINE_S, GIT_BLOB_LIMIT, LISTING_RESERVE_S, MAX_BLOB_BYTES, MAX_DOWNLOAD_BYTES,
+    BIG_OBJECTS, GIT_BLOB_LIMIT, LISTING_RESERVE_S, MAX_BLOB_BYTES, MAX_DOWNLOAD_BYTES,
     MAX_FETCH_BLOB_BYTES, MAX_LISTING_BYTES, ON_DEMAND_MAX_FILES, PRUNE_EVERY_S, REFS_TTL_S, REUSE_S,
-    WANTS_PER_FETCH, WORKER_STOP_WAIT_S, _left,
+    WANTS_PER_FETCH, WORKER_STOP_WAIT_S, _left, deadline,
 )
 from .models import Commit, GitError, PackError, _Failed, _Slow, _TooBig, _TooBroad
 from .pack import build_blob_zip, build_from_pack
@@ -220,8 +220,8 @@ async def _download_git(rt, src, refs, name, sha, kind, folder, notes):
             size, objects = await fetch_pack(rt, refs, [sha], pack, deepen=refs.shallow,
                                              filter_spec=f"blob:limit={GIT_BLOB_LIMIT}" if refs.filter else None,
                                              max_objects=BIG_OBJECTS if refs.filter else None,
-                                             deadline_s=min(DOWNLOAD_DEADLINE_S,
-                                                            _left(LISTING_RESERVE_S if refs.filter else 10)))
+                                             deadline_s=deadline("REPO_DOWNLOAD_DEADLINE_S",
+                                                                 LISTING_RESERVE_S if refs.filter else 10))
             fields, more = await _in_thread(stop, build_from_pack, pack, sha, zip_tmp, False, stop)
             omitted = sum(1 for e in fields["files"] if e[3] == "o")
             if omitted:
@@ -242,7 +242,8 @@ async def _download_git(rt, src, refs, name, sha, kind, folder, notes):
             _unlink(pack, zip_tmp)
             try:
                 size, objects = await fetch_pack(rt, refs, [sha], pack, deepen=refs.shallow, filter_spec="blob:none",
-                                                 cap=MAX_LISTING_BYTES, deadline_s=min(DOWNLOAD_DEADLINE_S, _left(8)))
+                                                 cap=MAX_LISTING_BYTES,
+                                                 deadline_s=deadline("REPO_DOWNLOAD_DEADLINE_S", 8))
             except _TooBig as again:
                 raise _Failed(f"{src.label} is too big even to list: the tree-only fetch passed "
                               f"{MAX_LISTING_BYTES / 1e6:.0f} mb ({again})") from None
@@ -365,7 +366,7 @@ async def fill(rt, store, entries, notes, max_files=None):
             pack, zip_tmp, stop = _tmp(store.folder, ".pack"), _tmp(store.folder, ".zip"), threading.Event()
             try:
                 size, _ = await fetch_pack(rt, refs, batch, pack, deepen=False, cap=MAX_DOWNLOAD_BYTES - fetched,
-                                           deadline_s=min(DOWNLOAD_DEADLINE_S, _left(5)))
+                                           deadline_s=deadline("REPO_DOWNLOAD_DEADLINE_S", 5))
                 fetched += size
                 _, dropped = await _in_thread(stop, build_blob_zip, pack, zip_tmp, stop)
                 if dropped:

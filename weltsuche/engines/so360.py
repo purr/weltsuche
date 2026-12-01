@@ -8,11 +8,15 @@ from urllib.parse import urlencode
 
 from selectolax.parser import HTMLParser
 
+from .. import net
 from .common import ParseError, settle, text
 
 NAME = "so360"
 HOME = "https://www.so.com/"
 URL = "https://www.so.com/s"
+# a resolver that misses www.so.com asks dns.google: the system's resolver failed it
+# now and then while dns.google answered in 0.9 s (2026-11-30)
+net.DOH_NAMES.add("so.com")
 
 _OWN = re.compile(r"^https?://(?:[a-z]+\.)?so\.com/|^https?://[a-z.]*\.360\.cn/")
 # the snippet ends with the result's domain and the "feedback" button
@@ -40,12 +44,17 @@ def parse(html):
     return hits
 
 
+def query_params(query):
+    """the query string of a search, sent by search() and opened by browser_url()."""
+    return {"q": query}
+
+
 async def search(http, query, lang, region, n):
-    resp = await http.get(NAME, URL, lang=lang, referer=HOME, params={"q": query}, check=False)
+    resp = await http.get(NAME, URL, lang=lang, referer=HOME, params=query_params(query), check=False)
     return settle(resp, parse, query)[:n]
 
 
 def browser_url(query, lang, region, params=None):
     """the results page, for the real browser when this client is blocked
     (engines.run)."""
-    return f"{URL}?{urlencode({'q': query})}"
+    return f"{URL}?{urlencode(query_params(query))}"

@@ -1,0 +1,78 @@
+{
+ "approximateGroup": {
+  "inputTerm": null,
+  "candidate": [
+   {
+    "rxcui": "1191",
+    "rxaui": "8731093",
+    "score": "9.643001556396484",
+    "rank": "1",
+    "name": "Acetylsalicylsäure",
+    "source": "DRUGBANK"
+   },
+   {
+    "rxcui": "1191",
+    "rxaui": "5478494",
+    "score": "3.310899988651276",
+    "rank": "2",
+    "name": "acetylsalicylic acid",
+    "source": "ATC"
+   },
+   {
+    "rxcui": "1191",
+    "rxaui": "5478495",
+    "score": "3.310899988651276",
+    "rank": "2",
+    "name": "acetylsalicylic acid",
+    "source": "ATC"
+   },
+   {
+    "rxcui": "1191",
+    "rxaui": "5478496",
+    "score": "3.310899988651276",
+    "rank": "2",
+    "name": "acetylsalicylic acid",
+    "source": "ATC"
+   },
+   {
+    "rxcui": "1191",
+    "rxaui": "8437275",
+    "score": "3.310899988651276",
+    "rank": "2",
+    "name": "Acetylsalicylic acid",
+    "source": "DRUGBANK"
+   },
+   {
+    "rxcui": "314293",
+    "rxaui": "12256190",
+    "score": "2.9798099897861485",
+    "rank": "6",
+    "name": "acetylsalicylate sodium",
+    "source": "RXNORM"
+   },
+   {
+    "rxcui": "314293",
+    "rxaui": "1472382",
+    "score": "2.9798099897861485",
+    "rank": "6",
+    "name": "ACETYLSALICYLATE SODIUM",
+    "source": "VANDF"
+   },
+   {
+    "rxcui": "1191",
+    "rxaui": "13043078",
+    "score": "2.892281743696279",
+    "rank": "8",
+    "source": "MMSL"
+   },
+   {
+    "rxcui": "1803004",
+    "rxaui": "12252032",
+    "score": "2.748924695978045",
+    "rank": "9",
+    "name": "5-bromo-2-acetylsalicylic acid",
+    "source": "RXNORM"
+   }
+  ]
+ }
+}

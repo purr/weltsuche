@@ -15,8 +15,8 @@ from selectolax.parser import HTMLParser
 from .. import proc as proc_mod
 from . import grepworker
 from .limits import (
-    CONTEXT_CLIP, GREPAPP_GAP_S, GREP_DEADLINE_S, GREP_KILL_GRACE_S, LINE_CLIP, MAX_PER_FILE, REPLY_BUDGET_CHARS,
-    _left,
+    CONTEXT_CLIP, GREPAPP_GAP_S, GREP_KILL_GRACE_S, LINE_CLIP, MAX_PER_FILE, REPLY_BUDGET_CHARS,
+    deadline, setting,
 )
 from .models import RepoMatch, _Failed
 from .transport import _NET_ERRORS, _json_get, _why
@@ -133,7 +133,7 @@ def grep_store(store, reader, rx, scope, context, limit, deadline_s=None, budget
     worker in the calling thread; grep_isolated runs it in a child process,
     which a pattern that backtracks cannot hold up."""
     budget = REPLY_BUDGET_CHARS if budget is None else budget
-    deadline_s = GREP_DEADLINE_S if deadline_s is None else deadline_s
+    deadline_s = setting("REPO_GREP_DEADLINE_S") if deadline_s is None else deadline_s
     res, job, _ = _grep_plan(store, rx, scope, context, limit, deadline_s, budget)
     collect = _GrepCollector(res, job)
     grepworker._grep_worker(job, lambda oid, where: reader.blob(oid), collect)
@@ -151,7 +151,7 @@ async def grep_isolated(store, rx, scope, context, limit, deadline_s=None, budge
     never the server's event loop. what it found before a kill is kept and
     the stop is named. without a child process (no interpreter to start)
     the grep runs in a thread, and a note says so."""
-    deadline_s = min(GREP_DEADLINE_S, _left(3)) if deadline_s is None else deadline_s
+    deadline_s = deadline("REPO_GREP_DEADLINE_S", 3) if deadline_s is None else deadline_s
     budget = REPLY_BUDGET_CHARS if budget is None else budget
     res, job, zips = await asyncio.to_thread(_grep_plan, store, rx, scope, context, limit, deadline_s, budget)
     if not job["files"]:

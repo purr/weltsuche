@@ -1,16 +1,20 @@
 """fan a query out to several engines, merge and rank what comes back."""
 
 import asyncio
+import contextlib
+import contextvars
 import difflib
 import logging
 import re
+import unicodedata
+import weakref
 from types import SimpleNamespace
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from . import dorks as dorks_mod
 from . import engines, net, nextcalls, searxng
-from .engines.common import word_count
-from .models import EngineStatus, SearchReply
+from .engines.common import plain, query_tokens, tokens_shown, word_count
+from .models import MAX_QUERIES, EngineStatus, SearchReply, bare_doi
 
 log = logging.getLogger("weltsuche.search")
 
@@ -21,7 +25,43 @@ _TRACKING = ("utm_", "fbclid", "gclid", "yclid", "mc_cid", "mc_eid", "_ga", "ref
 # and post.smzdm.com, which both engines listed for one article, merge.
 _VARIANT_LABELS = ("www", "m", "mobile")
 
-SEARCH_MANY_CONCURRENCY = 3
+# every search of a call at once: each engine keeps its own queue and gap
+# whatever the number of searches, and three at a time left the last of
+# research's eight searches "not started" within its 45 s (2026-11-30)
+SEARCH_MANY_CONCURRENCY = MAX_QUERIES
+
+# the time a tool's reply takes to build: its work stops this much before
+# config.py's CALL_DEADLINE_S (server, sitesearch, projects share it)
+CALL_REPLY_S = 5.0
+
+
+def call_work_s(config):
+    """the seconds a tool's own work may take: CALL_DEADLINE_S less CALL_REPLY_S."""
+    return float(config.CALL_DEADLINE_S) - CALL_REPLY_S
+
+
+# what a tool call has finished so far, for the server to answer with when it
+# cuts the call at its deadline: a cut answered with an error alone and lost
+# the searches the call had done (2026-12-01)
+_PARTIAL = contextvars.ContextVar("weltsuche_partial", default=None)
+
+
+@contextlib.contextmanager
+def partial_scope():
+    """the dict a tool call's finished parts go into (keep_partial)."""
+    held = {}
+    token = _PARTIAL.set(held)
+    try:
+        yield held
+    finally:
+        _PARTIAL.reset(token)
+
+
+def keep_partial(**parts):
+    """keep finished parts of the running call, when the server asked for them."""
+    held = _PARTIAL.get()
+    if held is not None:
+        held.update(parts)
 # a search_many call ends within this many SEARCH_ENGINE_DEADLINE_S, and a
 # search with less than SEARCH_START_MIN_S left of it is not started
 SEARCH_MANY_WAVES = 2
@@ -42,9 +82,13 @@ ENGINE_QUEUED = 16
 # global index did while others answered (_escalation). each is begun only
 # with its STEP_MIN_S left of the search's SEARCH_ENGINE_DEADLINE_S, and ends
 # ESCALATION_MARGIN_S before it
-ESCALATION = ("deep", "browser", "searxng")
+ESCALATION = ("browser", "deep", "searxng")
 STEP_MIN_S = {"deep": SEARCH_START_MIN_S, "browser": engines.BROWSER_MIN_S, "searxng": searxng.MIN_LEFT_S}
 ESCALATION_MARGIN_S = 2
+
+# how often a search looks at its engines' runs while it waits for them
+# (_await_runs): the grace for runs still queued starts within this
+RUN_POLL_S = 0.25
 
 # engine runs going on now, by (id(runtime), engine, lang, region, n, query,
 # params). a run past SEARCH_ENGINE_DEADLINE_S is shielded, not cancelled:
@@ -52,6 +96,9 @@ ESCALATION_MARGIN_S = 2
 # again started from nothing (2026-10-30). it lands in engines.run's cache,
 # and the same run asked meanwhile joins it. Runtime.close cancels its own.
 _INFLIGHT = {}
+# the net.Progress of each run in _INFLIGHT (task -> progress): whether it
+# still waits for its turn (search's grace) or was sent
+_PROGRESS = weakref.WeakKeyDictionary()
 
 # binary documents ignore their query (cache busters, trackers): one research
 # call read x.pdf and x.pdf?s as two pages. text formats keep it (.md?plain=1)
@@ -68,6 +115,14 @@ def normalize_url(url):
     labels = p.netloc.lower().split(".")
     host = ".".join(label for i, label in enumerate(labels)
                     if not (label in _VARIANT_LABELS and len(labels) - i > 2))
+    # the sites package imports fetch, which imports this module: imported on first use
+    from .sites.stack_exchange import stackexchange_target
+    question = stackexchange_target(url)
+    if question:
+        # a question with its slug, without it and as /q/<id> is one page: the
+        # stackexchange engine and duckduckgo listed one question both ways, and
+        # research read it twice (eval case dev-so-err-0308010c, 2026-11-28)
+        return f"{host}/questions/{question[1]}"
     path = p.path.rstrip("/") or "/"
     if path.lower().endswith(_STATIC_FILES):
         return host + path
@@ -162,27 +217,192 @@ def parse_lang(config, lang, region):
     return code, region if len(region) == 2 and region.isalpha() else ""
 
 
-def merge(per_engine, max_results, weights=None):
+def _doi(hit):
+    """the hit's doi: its own, or the one its doi.org address names."""
+    return hit.doi or bare_doi(hit.url)
+
+
+def _key(doi, url):
+    return f"doi:{doi}" if doi else normalize_url(url)
+
+
+def hit_key(hit):
+    """what one result is counted as across searches, and in the merge
+    first: its doi (_doi), so a paper that pubmed, europe pmc, crossref and
+    semantic scholar list at four addresses is one result; else its address
+    (normalize_url). the merge also counts a paper's hits by their title
+    (merge)."""
+    return _key(_doi(hit), hit.url)
+
+
+# the fewest words of a title that joins one paper's hits (paper_title):
+# "Introduction", "Editorial" and "Book review" head many papers
+TITLE_MIN_WORDS = 6
+# arxiv's doi of a preprint, beside the doi of record of the paper it became:
+# dblp and openalex listed "Demystifying Oversmoothing in Attention-Based Graph
+# Neural Networks" under 10.48550/arxiv.2305.16102 and under its proceedings'
+# 10.52202/075280-1524 (2026-11-29)
+ARXIV_DOI = "10.48550/arxiv."
+# the least a record that shows none of a query's tokens counts for (merge),
+# as a share of them: the records of a query none shows (one in cjk) keep
+# their engines' order
+RECORD_FLOOR = 0.1
+
+
+def paper_title(title):
+    """`title` as the merge compares papers by it, or "" under
+    TITLE_MIN_WORDS words: tags and html entities decoded (plain), nfkc,
+    case folded, invisible marks out, punctuation and symbols as blank
+    space."""
+    text = unicodedata.normalize("NFKC", plain(title) if "<" in title or "&" in title else title).casefold()
+    # a format character (a zero-width mark, a soft hyphen) sits inside a word
+    text = "".join("" if (kind := unicodedata.category(ch)) == "Cf" else ch if kind[0] in "LMN" else " "
+                   for ch in text)
+    words = " ".join(text.split())
+    return words if word_count(words) >= TITLE_MIN_WORDS else ""
+
+
+# a paper engine's year among the facts its snippet joins by " · ": a year alone (dblp, europe pmc), or a date
+# that starts with one (openalex's 2020-03-18, crossref's 2013-11, pubmed's 2019 Mar-Apr)
+# "1834 citations" is a count, not a year (review 2026-12-01)
+_YEAR_FACT = re.compile(r"((?:1[5-9]|20)\d\d)(?! citation)(?:[- ][\w ,./-]{0,16})?")
+
+
+def paper_year(hit):
+    """the year a paper engine's `hit` gives as one of its snippet's facts,
+    None when none is one."""
+    for fact in hit.snippet.split(" · "):
+        if found := _YEAR_FACT.fullmatch(fact.strip()):
+            return int(found.group(1))
+    return None
+
+
+def _years_agree(year, years):
+    """whether a hit of `year` can be the paper of a title whose hits with a
+    doi give `years`: within one of any (a preprint, its journal issue), or
+    either unknown."""
+    return year is None or not years or any(abs(year - y) <= 1 for y in years)
+
+
+def _titles(listed):
+    """(paper_title -> the doi its hits carry, "" for none, None for two dois
+    of record; arxiv doi -> the one doi of record of its title; paper_title
+    -> the years its hits with a doi give, paper_year) over `listed`,
+    [(engine, [(hit, doi, paper_title)])]. crossref holds Cell Reports' paper
+    10.1016/j.celrep.2013.10.007 and its erratum 10.1016/j.celrep.2013.11.036
+    under one title (read 2026-11-29): a hit without a doi may be either."""
+    found, dated = {}, {}
+    for _, rows in listed:
+        for hit, doi, title in rows:
+            if title:
+                found.setdefault(title, set()).update([doi] if doi else [])
+                if doi and (year := paper_year(hit)) is not None:
+                    dated.setdefault(title, set()).add(year)
+    of_title, moved = {}, {}
+    for title, dois in found.items():
+        records = {d for d in dois if not d.startswith(ARXIV_DOI)}
+        named = records or dois
+        if len(named) == 1:
+            of_title[title] = next(iter(named))
+        else:
+            of_title[title] = None if named else ""
+        if len(records) == 1:
+            moved.update(dict.fromkeys(dois - records, next(iter(records))))
+    return of_title, moved, dated
+
+
+def title_keys(lists, papers):
+    """{id(hit): "title:<paper_title>"} of the merged hits in `lists` (one
+    list a search) that the merge's title rule (_titles) would join across
+    them: a hit an engine of `papers` listed, of a title no two dois of
+    record carry; one without a doi only when its year agrees with theirs
+    (_years_agree). none of a title one list holds twice: its merge kept
+    those apart."""
+    listed = [("", [(h, _doi(h), paper_title(h.title) if papers & set(h.engines) else "") for h in hits])
+              for hits in lists]
+    of_title, _, dated = _titles(listed)
+    keys = {}
+    for _, rows in listed:
+        seen = [title for _, _, title in rows if title]
+        for hit, doi, title in rows:
+            if (title and seen.count(title) == 1 and of_title[title] is not None
+                    and (doi or not of_title[title] or _years_agree(paper_year(hit), dated.get(title, ())))):
+                keys[id(hit)] = f"title:{title}"
+    return keys
+
+
+def merge(per_engine, max_results, weights=None, query="", papers=()):
     """per_engine: list of (engine_name, [Hit]). reciprocal-rank fusion with a
     bonus for agreement between engines; `weights` scales an engine's hits.
-    returns new Hit objects with `engines` set, best first."""
+    the hits of one hit_key are one result, and so is a hit without a doi at
+    the address of one with a doi. so are the hits of one paper_title of the
+    engines in `papers` (_titles): one without a doi takes the doi the others
+    carry when its year agrees with theirs (_years_agree), or joins those
+    that carry none; a title two dois of record carry joins none, nor does an
+    engine's second hit of a title, unless the engine's hits of it before
+    were its preprint (an arxiv doi); an arxiv doi is the one doi of record
+    of its title. for a `query` of two tokens or more
+    (query_tokens), a hit of an engine whose hits are records (RECORDS)
+    counts by the share of them it shows (tokens_shown), at least
+    RECORD_FLOOR. a result names every engine that listed it and keeps the
+    title and url of its best-ranked entry, the longest snippet and the doi.
+    returns new Hit objects, best first."""
     weights = weights or {}
-    merged, scores = {}, {}
-    for name, hits in per_engine:
+    # merged by address before the doi was a key, and still: a web engine's
+    # hit on a pubmed page is the paper pubmed lists there with its doi
+    dois = {normalize_url(h.url): doi for _, hits in per_engine for h in hits if (doi := _doi(h))}
+    listed = [(name, [(h, _doi(h) or dois.get(normalize_url(h.url), ""), paper_title(h.title) if name in papers else "")
+                      for h in hits]) for name, hits in per_engine]
+    of_title, moved, dated = _titles(listed)
+    tokens = query_tokens(query)
+    merged, scores, best = {}, {}, {}
+    # (engine, paper_title) of the hits read so far -> whether each carried an
+    # arxiv doi: one engine's two hits of a title may be two papers, and under
+    # one key the second goes unlisted
+    titled = {}
+    for name, rows in listed:
         weight = weights.get(name, 1.0)
+        # a record api matches fields its hits do not show, and its first
+        # records led a question in words: openfda's Mekinist, ema's Quintanrix
+        # and uniprot's Complement C3 for "type 2 diabetes first line
+        # treatment" (benchmark of 2026-11-28)
+        records = len(tokens) >= 2 and _is_record(name)
         scored = set()
-        for rank, hit in enumerate(hits):
-            key = normalize_url(hit.url)
+        for rank, (hit, own, title) in enumerate(rows):
+            doi = moved.get(own, own)
+            key = _key(doi, hit.url)
+            # an engine that listed a title's preprint lists its proceedings copy beside it: openalex's arxiv and
+            # neurips copies of Scattering GCN stayed two results (cached 2026-11-29, fixed 2026-11-30)
+            if title and not doi and titled.get((name, title), True):
+                # one paper at arxiv's, dblp's and its doi's addresses was
+                # three results (benchmark of 2026-11-28)
+                joined = of_title[title]
+                # a generic title's only doi can be another paper's or an erratum's: the years tell them apart
+                # (review 2026-11-29, fixed 2026-11-30)
+                if joined and _years_agree(paper_year(hit), dated.get(title, ())):
+                    doi, key = joined, _key(joined, hit.url)
+                elif joined == "":
+                    key = f"title:{title}"
+            if title:
+                titled[(name, title)] = titled.get((name, title), True) and own.startswith(ARXIV_DOI)
             if key in scored:
                 # one engine listing a page twice (www. and bare, a tracking
                 # query) scored it twice and outranked pages two engines agreed on (review 2026-11-25)
                 continue
             scored.add(key)
+            score = weight / (rank + 1)
+            if records:
+                score *= max(RECORD_FLOOR, tokens_shown(tokens, f"{hit.title} {hit.snippet}".lower()) / len(tokens))
             entry = merged.get(key)
             if entry is None:
-                entry = merged[key] = hit.model_copy(update={"engines": []})
-                scores[key] = 0.0
-            scores[key] += weight / (rank + 1)
+                entry = merged[key] = hit.model_copy(update={"engines": [], "doi": doi})
+                scores[key], best[key] = 0.0, score
+            elif score > best[key]:
+                # a doi joins different addresses: the one shown is where the
+                # paper ranked best, not where the first engine listed it
+                best[key] = score
+                entry.url, entry.title = hit.url, hit.title or entry.title
+            scores[key] += score
             if name not in entry.engines:
                 entry.engines.append(name)
             if len(hit.snippet) > len(entry.snippet):
@@ -211,8 +431,7 @@ def _domain(d):
     # and matched no hit (review 2026-11-24)
     d = re.split(r"[/?#]", d.split("://", 1)[-1], maxsplit=1)[0].rsplit("@", 1)[-1]
     d = d.split("]", 1)[0].lstrip("[") if d.startswith("[") else d.split(":", 1)[0]
-    d = d.rstrip(".").removeprefix("*.")
-    return d[4:] if d.startswith("www.") else d
+    return d.rstrip(".").removeprefix("*.").removeprefix("www.")
 
 
 # one label of a host name: letters (any script), digits, '_' and inner '-'
@@ -260,8 +479,8 @@ def _on(url, domains):
     return any(host == d or host.endswith("." + d) for d in map(_ascii_name, domains))
 
 
-# engines' own redirect links, host -> path prefix: google's /url? past the
-# few it resolves, brave's /go/v1/. a hit still at one has no known host
+# engines' own redirect links, host -> path prefix: google's /url?, brave's
+# /go/v1/. a hit still at one has no known host
 REDIRECTS = {"search.brave.com": "/go/", "www.google.com": "/url", "google.com": "/url", "www.baidu.com": "/link",
              "baidu.com": "/link", "r.search.yahoo.com": "/", "duckduckgo.com": "/l/", "www.bing.com": "/ck/",
              "yandex.ru": "/clck", "yandex.com": "/clck", "www.so.com": "/link", "so.com": "/link"}
@@ -324,11 +543,12 @@ def _filtered(hits, sites, exclude, filetype):
 
 def _enforced(hits, status, rw, sent_args, args, typed):
     """(the hits that hold the search's filters, its status with a note on
-    those left out and on the site operators it ignored). `rw`: the rewrite
-    of its query (dorks.rewrite), whose leftovers hold, or None for an engine
-    without a dialect (a searxng instance); `sent_args`: the argument filters
-    `args` (sites, exclude, filetype) went out in its query; `typed`: the
-    query's own operators (dorks.filters)."""
+    those left out and on the site operators it ignored, counted in its
+    left_out, ignored and off_sites). `rw`: the rewrite of its query
+    (dorks.rewrite), whose leftovers hold, or None for an engine without a
+    dialect (a searxng instance); `sent_args`: the argument filters `args`
+    (sites, exclude, filetype) went out in its query; `typed`: the query's
+    own operators (dorks.filters)."""
     # what its dialect could not take and what it was not sent hold on every
     # hit: an engine without a dialect got the typed operators as typed and
     # the arguments not at all. file types hold everywhere: filetype:pdf
@@ -350,23 +570,40 @@ def _enforced(hits, status, rw, sent_args, args, typed):
     took = dialect is not None and "site" in dialect.ops
     sent = [s for s in [*(sites if sent_args else []), *(typed["sites"] if took else [])] if s not in only]
     barred = [s for s in [*(exclude if sent_args else []), *(typed["exclude_sites"] if took else [])] if s not in out]
-    ignored = []
-    if sent or barred:
-        held = []
-        for h in kept:
-            why = "site:" if sent and not _on(h.url, sent) else "-site:" if barred and _on(h.url, barred) else ""
-            if why and not engine_redirect(h.url):
-                ignored.append(why)
-            else:
-                held.append(h)
-        kept = held
+
+    def broke(url):
+        # the operator sent that the hit breaks ("site:", "-site:"), or ""
+        if engine_redirect(url):
+            return ""
+        return "site:" if sent and not _on(url, sent) else "-site:" if barred and _on(url, barred) else ""
+
+    # judged on every hit, those of another file type left out above too, so
+    # an engine counted off_sites below is also named as ignoring the operator
+    ignored = [why for why in (broke(h.url) for h in hits) if why]
+    kept = [h for h in kept if not broke(h.url)]
     if len(kept) < len(hits):
+        ops = [op for op in ("site:", "-site:") if op in ignored]
         note = f"{len(hits) - len(kept)} of {len(hits)} hits left out by the site and file type filters"
         if ignored:
-            ops = " and ".join(op for op in ("site:", "-site:") if op in ignored)
-            note += f"; {status.engine} ignored {ops} for {len(ignored)} of them"
-        status = status.model_copy(update={"note": "; ".join(n for n in (status.note, note) if n)})
+            note += f"; {status.engine} ignored {' and '.join(ops)} for {len(ignored)} of them"
+        # _escalation counts an engine off_sites as failed
+        resolved = sum(not engine_redirect(h.url) for h in hits)
+        status = status.model_copy(update={"note": "; ".join(n for n in (status.note, note) if n),
+                                           "left_out": len(hits) - len(kept), "ignored": ops,
+                                           "off_sites": 0 < resolved == len(ignored)})
     return kept, status
+
+
+def _filter_notes(statuses):
+    """the summary's notes on what _enforced did, over every engine and
+    escalation step in `statuses`: the hits left out, then each site
+    operator with the engines that ignored it."""
+    cut = sum(s.left_out for s in statuses)
+    if not cut:
+        return []
+    return [f"{cut} hits left out by the site and file type filters (see engines)",
+            *(f"{op} ignored by {', '.join(names)}" for op in ("site:", "-site:")
+              if (names := [s.engine for s in statuses if op in s.ignored]))]
 
 
 async def _screened(rt, held):
@@ -450,7 +687,7 @@ async def search(rt, query, lang=None, region=None, engines_arg=None, max_result
 
     def takes_time(name):
         # a site engine has no module: its carrier's PARAMS are its own, and
-        # time=week never reached reddit's carrier (review 2026-11-25)
+        # time=week never reached reddit's carrier, when reddit was a site engine (review 2026-11-25)
         carrier = (config.SITE_ENGINES.get(name) or (name, None))[0]
         return "time" in (getattr(engines.MODULES.get(carrier), "PARAMS", None) or {})
 
@@ -462,80 +699,103 @@ async def search(rt, query, lang=None, region=None, engines_arg=None, max_result
 
     deadline = float(config.SEARCH_ENGINE_DEADLINE_S)
 
-    async def bounded(name):
+    def start(name):
+        """(the engine's run, (its time limit, the setting), its query's
+        rewrite), or ((hits, status), None, rw) for an engine not asked."""
         # the query's operators in the engine's own dialect; what it cannot
         # take comes back as filters on its hits (dorks.py)
         carrier = (config.SITE_ENGINES.get(name) or (name, None))[0]
         rw = dorks_mod.rewrite(dork if name in DORK_ENGINES else query, carrier)
         if not rw.query:
-            return [], EngineStatus(engine=name, ok=True, count=0, note="; ".join(rw.notes)), rw
+            return ([], EngineStatus(engine=name, ok=True, count=0, note="; ".join(rw.notes))), None, rw
         asked = engine_params(name)
         if rw.params.get("time") and takes_time(name) and not (asked or {}).get("time"):
             asked = {**(asked or {}), "time": rw.params["time"]}
         task = _flight(rt, name, rw.query, lang, region, n_each, asked)
         if task is None:
-            return [], EngineStatus(engine=name, ok=False, count=0, note=(
+            return ([], EngineStatus(engine=name, ok=False, count=0, note=(
                 f"rate limited here: {ENGINE_QUEUED} runs of {name} are running or waiting in this process; "
-                f"use other engines meanwhile, or call again later with fewer queries")), rw
-        # one engine's queue (spacing behind sibling searches), toll or slow
-        # answer never holds the whole search: past the deadline it answers
-        # as timed out and the others carry the query, while its run goes on
+                f"use other engines meanwhile, or call again later with fewer queries"))), None, rw
         # tor is slower: an onion engine's two hops of circuits, and on first
         # use tor's download and bootstrap
-        limit, setting = ((float(config.ONION_SEARCH_DEADLINE_S), "ONION_SEARCH_DEADLINE_S") if engines.is_onion(name)
-                          else (deadline, "SEARCH_ENGINE_DEADLINE_S"))
-        try:
-            hits, status = await asyncio.wait_for(asyncio.shield(task), limit)
-        except TimeoutError:
-            log.warning("engine %s: no answer within %.0fs for %r", name, limit,
-                        "(an onion search)" if engines.is_onion(name) else query)
-            return [], EngineStatus(engine=name, ok=False, count=0, note=(
-                f"timed out after {limit:.0f}s ({setting}): the engine or its queue was too slow; "
-                f"the others carried the query; its run goes on: the same search asked again gets its answer "
-                f"from the cache")), rw
-        if rw.notes:
-            status = status.model_copy(update={"note": "; ".join(n for n in (status.note, *rw.notes) if n)})
-        return hits, status, rw
+        limit = ((float(config.ONION_SEARCH_DEADLINE_S), "ONION_SEARCH_DEADLINE_S") if engines.is_onion(name)
+                 else (deadline, "SEARCH_ENGINE_DEADLINE_S"))
+        return task, limit, rw
 
-    results = await asyncio.gather(*(bounded(name) for name in names))
+    started_runs = [start(name) for name in names]
+    answers = await _await_runs([(run, limit) for run, limit, _ in started_runs], float(config.SEARCH_QUEUE_GRACE_S))
+    results = []
+    for name, (_, limit, rw), answer in zip(names, started_runs, answers):
+        if answer is _UNSENT:
+            hits, status = [], EngineStatus(engine=name, ok=False, count=0, note=(
+                f"not sent: its turn behind other searches of {name} did not come within {limit[0]:.0f}s "
+                f"({limit[1]}); the others carried the query; call again later with fewer searches"))
+        elif answer is _TIMED_OUT:
+            log.warning("engine %s: no answer within %.0fs for %r", name, limit[0],
+                        "(an onion search)" if engines.is_onion(name) else query)
+            hits, status = [], EngineStatus(engine=name, ok=False, count=0, note=(
+                f"timed out after {limit[0]:.0f}s ({limit[1]}): the engine or its queue was too slow; "
+                f"the others carried the query; its run goes on: the same search asked again gets its answer "
+                f"from the cache"))
+        elif answer is _QUEUED:
+            log.info("engine %s: still queued for %r when the others were done", name, query)
+            # engines._unsent_cut gives back a turn that has not come by the deadline: "its run goes on"
+            # promised a cached answer such runs never sent (review 2026-11-30)
+            hits, status = [], EngineStatus(engine=name, ok=False, count=0, note=(
+                f"still queued: its turn behind other searches of {name} had not come "
+                f"{config.SEARCH_QUEUE_GRACE_S}s after the other engines answered (SEARCH_QUEUE_GRACE_S); the "
+                f"others carried the query; its run waits on until SEARCH_ENGINE_DEADLINE_S: when its turn comes "
+                f"by then, the same search asked again gets its answer from the cache, else it is not sent"))
+        else:
+            hits, status = answer
+            if limit is not None and rw.notes:
+                status = status.model_copy(update={"note": "; ".join(n for n in (status.note, *rw.notes) if n)})
+        results.append((hits, status, rw))
     typed = dorks_mod.filters(query)
     args = (sites, exclude, filetype)
     held = [_enforced(hits, status, rw, status.engine in DORK_ENGINES, args, typed) for hits, status, rw in results]
-    cut = sum(len(hits) - len(kept) for (hits, _, _), (kept, _) in zip(results, held))
     # a clear-web engine's onion results pass the abuse list and the csam filter too
     held = await _screened(rt, held)
     per_engine = [(status.engine, kept) for kept, status in held]
     statuses = [status for _, status in held]
-    if cut:
-        notes.append(f"{cut} hits left out by the site and file type filters (see engines)")
     if params.get("time"):
         # takes_time, which reads a site engine's carrier: by its own module,
         # which it has none of, reddit was named as not applying time=week (review 2026-11-25)
         undated = [n for n in names if not takes_time(n)]
         if undated:
             notes.append(f"time={params['time']} not applied by {', '.join(undated)} (no date filter there)")
-    merged = merge(per_engine, max_results, weights)
+    papers = _paper_engines(config)
+    merged = merge(per_engine, max_results, weights, query, papers)
 
     # the hint reads only the engines the caller asked, so it is taken before
     # the escalation adds its own
     hint = _site_hint(config, lang, region, statuses) if not merged and not any(s.ok for s in statuses) else ""
     why, targets = (_escalation(config, statuses, per_engine, names) if escalate and config.SEARCH_ESCALATION
                     else ("", None))
+    lists, steps = [], []
     if why:
         lists, more, steps = await _escalate(
             rt, why, targets, query, dork, lang, region, names, statuses, max_results, n_each, asked_params, params,
             asked_args, args, typed, started + deadline)
         # merged with the search's own hits: a chinese search whose global
         # index failed keeps baidu's hits next to google's
-        merged = merge([*per_engine, *lists], max_results, weights)
+        merged = merge([*per_engine, *lists], max_results, weights, query, papers)
         statuses = [*statuses, *more]
-        notes.extend(steps)
+    # counted over the escalation's steps too: the salt eval's nta.go.jp pdf
+    # off site:mhlw.go.jp was left out in the deep step, and the summary
+    # counted the search's own engines only (review 2026-11-28)
+    notes.extend([*_filter_notes(statuses), *steps])
     if hint and not merged:
         notes.append(hint)
+    if off := _records_off_topic(config, query, names, merged):
+        notes.append(off)
 
-    answered = [s.engine for s in statuses if s.ok and s.count]
+    # by the hits the filters kept: by its count, an engine whose every hit
+    # was off the sites was named among those the results came from (review 2026-11-28)
+    kept = {name for name, hits in [*per_engine, *lists] if hits}
+    answered = [s.engine for s in statuses if s.ok and s.engine in kept]
     # names only: why each engine did not answer is in its status already
-    empty = [s.engine for s in statuses if s.ok and not s.count]
+    empty = [s.engine for s in statuses if s.ok and s.engine not in kept]
     failed = [s.engine for s in statuses if not s.ok]
     left = [s.engine for s in (*unknown, *skipped)]
     reply = SearchReply(
@@ -560,9 +820,95 @@ async def search(rt, query, lang=None, region=None, engines_arg=None, max_result
     return reply
 
 
+# what _await_runs gives for a run it stopped waiting for: past its time
+# limit, or still queued past the grace
+_TIMED_OUT = object()
+_QUEUED = object()
+# still queued at its own limit: engines._unsent_cut gives its turn back, it is not sent
+_UNSENT = object()
+
+
+async def _await_runs(started, grace):
+    """the answer of each of `started`, [(run, (limit, setting))], in order:
+    its (hits, status); _TIMED_OUT for a run not done within its limit
+    (seconds from now); _QUEUED for a run still waiting for its turn
+    (net.Progress "queued") `grace` seconds after the moment every run still
+    out was queued while another one was done. an entry whose limit is None
+    is an answer already. one engine's queue (spacing behind sibling
+    searches), toll or slow answer never holds the whole search, and a run is
+    never cancelled here: it goes on into the cache, and the same search
+    asked again joins it (_flight)."""
+    loop = asyncio.get_running_loop()
+    begun = loop.time()
+    out = [run if limit is None else None for run, limit in started]
+    waiting = {i: (run, begun + limit[0]) for i, (run, limit) in enumerate(started) if limit is not None}
+    grace_ends = None
+    while waiting:
+        for i, (run, ends) in list(waiting.items()):
+            if run.done():
+                out[i] = run.result()
+                del waiting[i]
+            elif loop.time() >= ends:
+                queued_then = getattr(_PROGRESS.get(run), "phase", "") == "queued"
+                out[i] = _UNSENT if queued_then else _TIMED_OUT
+                del waiting[i]
+        if not waiting:
+            break
+        queued = [i for i, (run, _) in waiting.items() if getattr(_PROGRESS.get(run), "phase", "") == "queued"]
+        # counted over the runs alone: an engine the rewrite left nothing to
+        # search is an answer at once, and with it the grace began while no
+        # run had answered (review 2026-12-01)
+        if len(queued) == len(waiting) < sum(limit is not None for _, limit in started):
+            # started once, the grace is not started again: a run sent meanwhile
+            # is waited for, and those still queued answer when it is done
+            grace_ends = loop.time() + grace if grace_ends is None else grace_ends
+            if loop.time() >= grace_ends:
+                for i in queued:
+                    out[i] = _QUEUED
+                break
+        ends = min(e for _, e in waiting.values())
+        if grace_ends is not None:
+            ends = min(ends, max(grace_ends, loop.time()))
+        await asyncio.wait([run for run, _ in waiting.values()], timeout=max(0.0, min(RUN_POLL_S, ends - loop.time())))
+    return out
+
+
+def _is_record(name):
+    return getattr(engines.MODULES.get(name), "RECORDS", False)
+
+
+def _records_off_topic(config, query, names, merged):
+    """a note for a question in words whose results are records (RECORDS)
+    and none of which shows half of its tokens (query_tokens), when the
+    search asked none of the medical set's engines of papers and trials; ""
+    otherwise."""
+    tokens = query_tokens(query)
+    records = [h for h in merged if h.engines and all(map(_is_record, h.engines))]
+    medical = [e for e in (config.ENGINE_SETS.get("medical") or {}).get("*") or [] if not _is_record(e)]
+    if (len(tokens) < 2 or not records or not medical or set(medical) & set(names)
+            or any(tokens_shown(tokens, f"{h.title} {h.snippet}".lower()) * 2 >= len(tokens) for h in records)):
+        return ""
+    # the record apis match a drug's or a gene's name: "first line treatment of hypertension in older adults" got
+    # only off-topic records from the pharmacology set (2026-11-29, note added 2026-11-30)
+    apis = ", ".join(dict.fromkeys(e for h in records for e in h.engines))
+    return (f"no record shows half of the query's words: the record apis ({apis}) match a drug's, gene's or "
+            f"compound's name, which a question rarely holds; for a question, engines=[\"medical\"] adds "
+            f"{', '.join(medical)}")
+
+
 def _web_engines(config):
-    """the web engines: every member of the deep set, in any language."""
-    return {e for members in (config.ENGINE_SETS.get("deep") or {}).values() for e in members}
+    """the web engines: every member of the deep set, in any language, and
+    the web engines of dorks.py, which names google and marginalia too: out
+    of the deep set since 2026-11-30, a search of google alone that failed
+    did not escalate, and its hint named site:google.com."""
+    return {e for members in (config.ENGINE_SETS.get("deep") or {}).values() for e in members} | set(
+        dorks_mod.WEB_ENGINES)
+
+
+def _paper_engines(config):
+    """the engines whose hits are papers (merge's `papers`): every member of
+    the science set, in any language."""
+    return {e for members in (config.ENGINE_SETS.get("science") or {}).values() for e in members}
 
 
 def _index_engines(config):
@@ -586,17 +932,27 @@ def _escalation(config, statuses, per_engine, names):
     asked failed and nothing came back, or every engine of the global index
     asked failed while other web engines answered, judged by the hits they
     kept when any kept one (SEARCH_ESCALATION_GLOBAL_INDEX), and then only
-    the global index is asked. `per_engine`: [(engine, the hits it kept)];
-    `names`: the engines the search asked."""
+    the global index is asked. an engine that ignored the site operators it
+    was sent on every hit whose address is known (EngineStatus.off_sites)
+    counts as failed. `per_engine`: [(engine, the hits it kept)]; `names`:
+    the engines the search asked."""
     web_names = _web_engines(config)
     web = [s for s in statuses if s.engine in web_names]
     # an onion search's query stays off the clear web, as its next calls do:
     # one with a clear-web engine beside it escalated there (2026-11-27)
     if not web or any(map(engines.is_onion, names)):
         return "", None
-    answered = [s.engine for s in web if s.ok]
+    # an engine that ignored the site operators on every hit answered another
+    # query: counted as an answer, a search only it answered ended empty
+    # without the deep step, and its next calls named the deep set (review
+    # 2026-11-28). a site engine's carrier that does so raises SiteIgnored
+    ignoring = [s.engine for s in web if s.off_sites]
+    answered = [s.engine for s in web if s.ok and s.engine not in ignoring]
     if not answered:
-        return ("" if any(hits for _, hits in per_engine) else "every web engine asked failed"), None
+        if any(hits for name, hits in per_engine if name not in ignoring):
+            return "", None
+        return "every web engine asked failed" + (
+            f" or ignored the site operators ({', '.join(ignoring)})" if ignoring else ""), None
     if not config.SEARCH_ESCALATION_GLOBAL_INDEX:
         return "", None
     index = _index_engines(config)
@@ -607,7 +963,7 @@ def _escalation(config, statuses, per_engine, names):
     # page, or startpage's hits all off the site, passed for the global
     # index's answer and the search stopped at baidu (review 2026-11-27).
     # a search of baidu alone asked no engine of the global index
-    kept = {name for name, hits in per_engine if hits and name in web_names}
+    kept = {name for name, hits in per_engine if hits and name in web_names and name not in ignoring}
     if in_index and not index & (kept or set(answered)):
         others = ", ".join(e for e in answered if e not in index)
         return (f"every engine of the global index failed or found nothing ({', '.join(in_index)}) while {others} "
@@ -620,8 +976,9 @@ async def _escalate(rt, why, targets, query, dork, lang, region, asked, statuses
     """([(engine, hits)], [EngineStatus], notes) of the SEARCH_ESCALATION
     steps of a search that goes on (`why`, from _escalation), in order until
     one gives hits, each within what is left of the search's deadline (`end`,
-    loop time): the deep set's engines not asked yet, then one engine's
-    results page in the real browser, then public searxng instances.
+    loop time), as SEARCH_ESCALATION orders them: one engine's results page
+    in the real browser, the deep set's engines not asked yet (passed over
+    when they all rest), public searxng instances.
     `targets`: the engines the deep and browser steps may ask, None for any.
     `args` and `typed` are the search's filters, as _enforced takes them."""
     loop = asyncio.get_running_loop()
@@ -653,8 +1010,7 @@ async def _escalate(rt, why, targets, query, dork, lang, region, asked, statuses
                 found, got, note = [], [], f"escalation {step}: stopped at the end of SEARCH_ENGINE_DEADLINE_S"
             else:
                 log.exception("search: escalation step %s for %r", step, query)
-                found, got, note = [], [], (f"escalation {step}: internal error, a weltsuche bug (the traceback is "
-                                            f"in weltsuche.log): {net.describe(e)}")
+                found, got, note = [], [], f"escalation {step}: {net.bug(e, 'internal error,')}"
         more.extend(got)
         notes.append(note)
         if any(hits for _, hits in found):
@@ -668,6 +1024,13 @@ async def _deep_step(rt, query, lang, region, asked, targets, n, max_results, pa
     names = [e for e in _deep_engines(rt.config, lang, query) if e not in asked and (targets is None or e in targets)]
     if not names:
         return [], [], "escalation deep: every engine of the deep set was asked already"
+    # resting, each answers from its rest at once, and the step spent its
+    # budget on their fallbacks (2026-11-30)
+    rests = [(name, await rt.breakers.status(engines.breaker_of(engines.MODULES[name], name, region)))
+             for name in names]
+    if all(is_open for _, (is_open, _, _) in rests):
+        return [], [], ("escalation deep: passed over, every engine of the deep set not asked yet rests ("
+                        + ", ".join(f"{name} {left}s" for name, (_, _, left) in rests) + ")")
     bounded = with_limits(rt, SEARCH_ENGINE_DEADLINE_S=budget)
     # a search per engine: each list comes back as its engine ranked it, for
     # the merge with the search's own hits (one search of all gave one merged list)
@@ -787,9 +1150,16 @@ def _flight(rt, name, query, lang, region, n, params):
         return task
     if sum(k[:2] == key[:2] and t.get_loop() is loop for k, t in _INFLIGHT.items()) >= ENGINE_QUEUED:
         return None
-    task = asyncio.ensure_future(engines.run(name, rt.http, rt.breakers, rt.cache, rt.config, query, lang, region,
-                                             n, params))
+    # the run's own Progress, set in its context before the task copies it
+    progress = net.Progress()
+    token = net.PROGRESS.set(progress)
+    try:
+        task = asyncio.ensure_future(engines.run(name, rt.http, rt.breakers, rt.cache, rt.config, query, lang,
+                                                 region, n, params))
+    finally:
+        net.PROGRESS.reset(token)
     _INFLIGHT[key] = task
+    _PROGRESS[task] = progress
 
     def landed(t):
         if _INFLIGHT.get(key) is t:
@@ -809,7 +1179,8 @@ def _site_hint(config, lang, region, statuses):
     engine that timed out, which is slow, not walled: 'site:bing.com' for a
     slow engine sent the model elsewhere (live check 2026-10-31). not for an
     onion engine either: the web engines do not index its site, and the hint
-    named site:<its .onion address> (seen live 2026-11-25)."""
+    named site:<its .onion address> (seen live 2026-11-25). nor for one whose
+    hits are on other sites (_home)."""
     defaults = set(config.ENGINES_BY_LANG.get(lang) or config.ENGINES_BY_LANG["*"])
     for s in statuses:
         if s.ok or s.engine in defaults or s.note.startswith("timed out") or engines.is_onion(s.engine):
@@ -820,13 +1191,31 @@ def _site_hint(config, lang, region, statuses):
     return ""
 
 
+# engines whose hits are pages of other sites than their own: news outlets
+# (gdelt, google_news, bing_news), the publishers behind doi.org (crossref,
+# openalex, datacite), image hosts (bing_images, openverse), dailymed
+# (openfda), the api's own counts (faers), d-nb.info (dnb), archived copies
+# (iuphar, openlibrary_inside on archive.org) and scielo's country sites. a
+# site: search of their host finds none of their hits: gdelt's failed search
+# named site:gdeltproject.org (2026-11-28)
+HITS_ELSEWHERE = frozenset({"gdelt", "google_news", "bing_news", "crossref", "openalex", "datacite", "bing_images",
+                            "openverse", "openfda", "faers", "dnb", "iuphar", "openlibrary_inside", "scielo"})
+
+
 def _home(config, name, region):
+    """the site a failed engine's hits are on, for a site: search in its
+    place: a site engine's first domain, a shop's site for the region, the
+    module's site() (grepapp's hits are on github.com), else its HOME's.
+    "" for a web engine, whose site is a search page, and for the engines
+    of HITS_ELSEWHERE."""
     if name in config.SITE_ENGINES:
         # site_engine reads both shapes: [1][0] of ("startpage", "x.org")
         # was its first letter (review 2026-11-24)
         domains = engines.site_engine(config.SITE_ENGINES[name])[1]
         return domains[0] if domains else ""
     mod = engines.MODULES.get(name)
+    if mod is None or name in HITS_ELSEWHERE or name in _web_engines(config):
+        return ""
     if hasattr(mod, "fallback_domain"):
         return mod.fallback_domain(region)
     url = mod.site(region) if hasattr(mod, "site") else getattr(mod, "HOME", "")
@@ -846,10 +1235,25 @@ class _Bounded:
         return getattr(self._rt, name)
 
 
-def with_limits(rt, **limits):
+def with_limits(rt, *, why=None, **limits):
     """`rt` with the config values in `limits` (FETCH_MANY_DEADLINE_S,
-    SEARCH_ENGINE_DEADLINE_S, ...) in place of its own."""
-    return _Bounded(getattr(rt, "_rt", rt), SimpleNamespace(**{**vars(rt.config), **limits}))
+    SEARCH_ENGINE_DEADLINE_S, ...) in place of its own. `why`, a few words
+    on what set them ("what was left of research's FETCH_MANY_DEADLINE_S"),
+    goes into the config's `limited_by` (setting -> words) for each value
+    this changes, and fetch's messages name it in place of the setting
+    (fetch.limit_name): a read research gave 40 s timed out "within 40s
+    (FETCH_DEADLINE_S)" while FETCH_DEADLINE_S was 120 (2026-11-28). a value
+    changed without a why is named by its setting again, one left as it was
+    keeps the name it had."""
+    config = vars(rt.config)
+    named = dict(config.get("limited_by") or {})
+    for name, value in limits.items():
+        if value != config.get(name):
+            if why:
+                named[name] = why
+            else:
+                named.pop(name, None)
+    return _Bounded(getattr(rt, "_rt", rt), SimpleNamespace(**{**config, **limits, "limited_by": named}))
 
 
 async def search_many(rt, queries, concurrency=SEARCH_MANY_CONCURRENCY, deadline=None):
@@ -872,7 +1276,15 @@ async def search_many(rt, queries, concurrency=SEARCH_MANY_CONCURRENCY, deadline
         return SearchReply(query=q.query, lang=q.lang or "", region=q.region or "", results=[], engines=[],
                            summary=summary, next=nextcalls.calls(("search", again)))
 
-    async def one(q):
+    done = {}
+
+    async def one(i, q):
+        reply = await one_search(q)
+        done[i] = reply
+        keep_partial(searches=[done[k] for k in sorted(done)])
+        return reply
+
+    async def one_search(q):
         # the wait for a turn counts too: eight queries three at a time took
         # three waves of SEARCH_ENGINE_DEADLINE_S, unbounded (review 2026-11-25)
         try:
@@ -889,8 +1301,8 @@ async def search_many(rt, queries, concurrency=SEARCH_MANY_CONCURRENCY, deadline
                                 q.sites, q.exclude_sites, q.filetype, q.time, escalate=True)
         except Exception as e:  # one query's failure must not lose the others' answers; logged with its traceback
             log.exception("search_many: %r", q.query)
-            return failed(q, f"internal error, a weltsuche bug (the traceback is in weltsuche.log): {net.describe(e)}")
+            return failed(q, net.bug(e, "internal error,"))
         finally:
             sem.release()
 
-    return await asyncio.gather(*(one(q) for q in queries))
+    return await asyncio.gather(*(one(i, q) for i, q in enumerate(queries)))

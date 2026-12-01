@@ -5,6 +5,13 @@ description: use when a task asks what something costs or where to buy it - a pr
 
 # weltsuche: shopping
 
+always ask the shop engines, with `region`, `sort` and a price range, and
+answer with a list of offers: shop, price, currency, condition, link.
+never fetch a shop's own search page (`amazon.de/s?k=...`): models did so
+170 times (2026-11-30), and such a page is a wall or a script shell where
+the engine returns parsed offers. fetch a product or ad page only for its
+details, and only one found in a result.
+
 `engines: ["shopping"]` stands for the shops of the query's language and
 region:
 
@@ -51,7 +58,11 @@ asked with the cookies the real browser earned on that store, and each
 store rests on its own. when that fails too the engine answers through web engines with `site:ebay.de` or
 `site:amazon.de` hits (product pages, often without a live price) and says
 so in its note. for a live price `fetch` the product page with
-`fresh: true`. shops with no engine here: kakaku.com (ja), smzdm.com (zh),
+`fresh: true`. never guess an asin or a product id: take it from the
+store's own search (`engines: ["amazon"]`) or a listing. amazon's own
+not-found page (http 404, "Looking for something?") means the address is
+wrong, not that the store walls you (a guessed asin sent a search the wrong
+way, 2026-11-29). shops with no engine here: kakaku.com (ja), smzdm.com (zh),
 danawa.com (ko), pricespy; reach them with `sites` or by fetching their
 search page in the country's language.
 
@@ -81,7 +92,7 @@ the same item in japan, with reviews read (kakaku has no engine):
   {"query": "WH-1000XM5", "lang": "ja", "region": "jp", "engines": ["amazon"]}], "read": 3, "focus": "価格 円"}
 ```
 
-a live listing straight from geizhals' own search page:
+while the geizhals engine rests, its own search page as a fallback:
 
 ```json
 {"tool": "fetch", "url": "https://geizhals.de/?fs=sony+wh-1000xm5", "fresh": true}

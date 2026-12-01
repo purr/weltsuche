@@ -11,7 +11,7 @@ discovery runs once per site (the method that worked is cached a week):
   2. its markup: the platform it runs on and the search api that implies
      (discourse, mediawiki, wordpress, woocommerce, shopify, phpbb,
      vbulletin, xenforo, invision, smf, mybb, discuz, flarum, nodebb, lemmy,
-     mastodon, gitea/forgejo, gitlab, ghost, magento, prestashop, read the
+     mastodon, gitea/forgejo, gitlab, gitflic, ghost, magento, prestashop, read the
      docs, sphinx, mkdocs, mdbook, algolia docsearch, a static json index)
   3. its opensearch descriptor (<link rel="search">): the results template,
      and the suggestions template

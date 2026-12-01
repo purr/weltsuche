@@ -13,7 +13,10 @@ import zlib
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from weltsuche import browser, settings
+from weltsuche.engines.common import ParseError
 from weltsuche.models import FetchReply
 from weltsuche.repo.pack import git_id
 
@@ -87,6 +90,9 @@ class QuietBreakers:
 
     async def open(self, name, seconds, reason):
         self.opened.append((name, seconds, reason))
+
+    async def paces(self):
+        return {}
 
 
 # -- addresses, saved pages and documents ------------------------------------------------
@@ -440,6 +446,7 @@ class Http:
 
     def __init__(self, answer):
         self.answer, self.sent = answer, []
+        self.config = config()
 
     async def request(self, name, method, url, **kw):
         self.sent.append((url, kw))
@@ -479,3 +486,34 @@ class OpenBreakers:
 
 def calls_of(reply_next):
     return [(c.tool, c.args) for c in reply_next]
+
+
+def json_resp(status, text, content=None):
+    return SimpleNamespace(status_code=status, text=text, url="https://e.example/", content=content,
+                           headers=SimpleNamespace(get=lambda k, d=None: d), json=lambda: json.loads(text))
+
+
+class QueueHttp:
+    """answers each request with the next of `answers`, recording the urls
+    and the queue each request is spaced in (net.Http: its bucket, by default
+    the engine's name)."""
+
+    def __init__(self, *answers):
+        self.answers, self.sent, self.buckets = list(answers), [], []
+        self.config = config()
+
+    async def request(self, name, method, url, **kw):
+        self.sent.append((url, kw.get("params")))
+        self.buckets.append(kw.get("bucket") or name)
+        return self.answers.pop(0)
+
+    async def get(self, name, url, **kw):
+        return await self.request(name, "GET", url, **kw)
+
+
+def check_renamed_and_empty(mod, renamed, empty):
+    """an answer whose result list went under another key is drift, and the
+    answer the api gives a query without a match is no results."""
+    with pytest.raises(ParseError, match="another shape than its api documents"):
+        run(mod.search(QueueHttp(json_resp(200, json.dumps(renamed))), "x", "de", None, 5))
+    assert run(mod.search(QueueHttp(json_resp(200, json.dumps(empty))), "x", "de", None, 5)) == []

@@ -115,11 +115,12 @@ def test_url_helpers():
     assert crawl_mod.secret("https://h/x/.env") and not crawl_mod.secret("https://h/manual.pdf")
     assert crawl_mod.trap("https://h/wp-login.php") and crawl_mod.trap("https://h/user/login")
     assert crawl_mod.trap("https://h/x?action=logout") and not crawl_mod.trap("https://h/administrative/docs/")
-    m = links_mod.matcher(r"\.pdf$")
-    assert m("https://h/a.pdf", "") and not m("https://h/a.html", "")
-    words = links_mod.matcher("datasheet manual")
-    assert words("https://h/x", "Service Manual") and not words("https://h/x", "price list")
-    assert links_mod.matcher("c++")("https://h/c++/", "")  # no valid expression: taken as words
+    def which(match, *pairs):
+        return asyncio.run(links_mod.Matcher(match).which(list(pairs)))
+
+    assert which(r"\.pdf$", ("https://h/a.pdf", ""), ("https://h/a.html", "")) == [True, False]
+    assert which("datasheet manual", ("https://h/x", "Service Manual"), ("https://h/x", "price list")) == [True, False]
+    assert which("c++", ("https://h/c++/", "")) == [True]  # no valid expression: taken as words
 
 
 # -- crawl -------------------------------------------------------------------------------
@@ -438,3 +439,17 @@ def test_cut_list_cuts_to_the_limit_and_keeps_ten():
     assert 10 <= len(kept) < 400 and after <= size // 4 and kept[0].url == "https://h.example.net/0000"
     kept, after = crawl_mod.cut_list(reply, "links", size, 10)
     assert len(kept) == 10
+
+
+def test_a_match_that_backtracks_unseen_ends_the_walk_with_an_error(monkeypatch):
+    # crawl filtered with links' matcher in the event loop: (a|aa)+ passed backtracks() and ran there
+    # (security review 2026-12-01)
+    from weltsuche import request as request_mod
+    monkeypatch.setattr(request_mod, "FIND_TIMEOUT_S", 1)
+    page = f'<html><body><a href="/x.pdf">x</a><a href="/next">{"a" * 36}</a></body></html>'
+    started = time.monotonic()
+    reply, calls = run_crawl(monkeypatch, {"https://e.example/": page}, "https://e.example/", match=r"(a|aa)+\.pdf$",
+                             depth=1)
+    assert time.monotonic() - started < 6
+    assert calls == ["https://e.example/"] and reply.links == [] and reply.timed_out
+    assert reply.error.startswith(f"match {r'(a|aa)+\.pdf$'!r} stopped after 1s")

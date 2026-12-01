@@ -450,7 +450,7 @@ async def flights(rt, origin, destination, date, return_date=None, adults=1, chi
     people = f"{adults} adult{'s' if adults > 1 else ''}" + (f", {children} child{'ren' if children > 1 else ''}" if children else "")
     query = (f"{','.join(origins)} -> {','.join(destinations)}, "
              + (f"round trip {out_day} / {back_day}" if back_day else f"one way {out_day}")
-             + f", {people}, {[k for k, v in SEATS.items() if v == seat_code][0]}"
+             + f", {people}, {next(k for k, v in SEATS.items() if v == seat_code)}"
              + (f", max {stops} stop{'s' if stops != 1 else ''}" if stops is not None else "")
              + (f", airlines {','.join(carriers)}" if carriers else "")
              + (f", max {max_price} {currency}" if max_price else "") + f", prices in {currency}")

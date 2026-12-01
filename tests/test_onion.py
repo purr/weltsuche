@@ -7,31 +7,36 @@ import asyncio
 import hashlib
 import io
 import json
+import os
 import tarfile
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from tests.helpers import config, run
+from tests.helpers import PAGES, config, run
 from weltsuche import engines, net, onion, proc, settings, state, tor
 from weltsuche.engines import ahmia, darksearch, notevil
 from weltsuche.models import Hit
 
 FLAGGED = "f" * 56 + ".onion"
+FLAGGED_MD5 = hashlib.md5(FLAGGED.encode()).hexdigest()
 
 
 CLEAN = "c" * 56 + ".onion"
 
 
 def _bundle_archive():
-    """a .tar.gz laid out as the expert bundle is: tor/tor.exe (tor/tor) and data/geoip."""
+    """a .tar.gz laid out as the expert bundle is: tor/tor.exe (tor/tor) and
+    data/geoip, owned by root with the modes of the 16.0.3 bundles (0700 for
+    programs and libraries, 0600 for data)."""
     out = io.BytesIO()
     with tarfile.open(fileobj=out, mode="w:gz") as tar:
-        for name, data in ((f"tor/{'tor.exe' if tor.os.name == 'nt' else 'tor'}", b"program"),
-                           ("data/geoip", b"geo"), ("data/geoip6", b"geo6")):
+        for name, data, mode in ((f"tor/{'tor.exe' if tor.os.name == 'nt' else 'tor'}", b"program", 0o700),
+                                 ("data/geoip", b"geo", 0o600), ("data/geoip6", b"geo6", 0o600)):
             info = tarfile.TarInfo(name)
-            info.size = len(data)
+            info.size, info.mode, info.uid, info.gid = len(data), mode, 0, 0
             tar.addfile(info, io.BytesIO(data))
     return out.getvalue()
 
@@ -77,6 +82,23 @@ def test_a_checked_bundle_is_unpacked_recorded_and_used_again(tmp_path, monkeypa
     # the second use downloads nothing
     monkeypatch.setattr(bundle, "_download", None)
     assert run(bundle.ensure()) == (exe, "")
+
+
+def test_unpacking_gives_the_program_the_archives_mode_with_its_exec_bit(tmp_path, monkeypatch):
+    # linux and macos start tor/tor only with its owner's exec bit, which the
+    # archive holds (0700) and the unpack must apply
+    archive = _bundle_archive()
+    bundle = _bundle(tmp_path, monkeypatch, archive, hashlib.sha256(archive).hexdigest())
+    modes, chmod = {}, os.chmod
+
+    def spy(path, mode, *a, **k):
+        modes["/".join(Path(path).parts[-2:])] = mode
+        return chmod(path, mode, *a, **k)
+
+    monkeypatch.setattr(os, "chmod", spy)
+    run(bundle.ensure())
+    assert modes == {f"tor/{'tor.exe' if os.name == 'nt' else 'tor'}": 0o700, "data/geoip": 0o600,
+                     "data/geoip6": 0o600}
 
 
 def test_every_bundle_platform_has_a_sha256_and_this_one_is_known():
@@ -132,27 +154,102 @@ def test_tor_takes_onion_services_only_and_dies_with_weltsuche(tmp_path, monkeyp
     assert argv[argv.index("--SocksPort") + 1] == f"127.0.0.1:{port} OnionTrafficOnly"
     assert argv[argv.index("--DataDirectory") + 1] == str(tmp_path / "tor" / "data")
     assert argv[argv.index("--ClientOnly") + 1] == "1"
+    # tor's own check for this process, besides the system's tie
+    assert argv[argv.index("__OwningControllerProcess") + 1] == str(os.getpid())
     assert kw["tied"] is True
     # socks5h: the name goes to tor, never to this machine's resolver
     assert session.proxies == {"all": f"socks5h://127.0.0.1:{port}"}
 
 
-def test_tor_is_not_started_when_it_could_outlive_weltsuche(tmp_path, monkeypatch):
-    def no_tie():
-        raise OSError("this process is in no job")
+def _started_tor(tmp_path, monkeypatch, platform, tie):
+    """(argv, keyword arguments) tor would be started with from the bundle on
+    `platform` (os, cpu), proc.child_options giving `tie` (raised when an
+    exception). no process starts."""
+    started = []
+
+    class Child:
+        returncode = None
+        stdout = None
 
     async def exec_(*argv, **kw):
-        raise AssertionError("tor was started without a tie to weltsuche")
+        started.append((argv, kw))
+        return Child()
 
-    monkeypatch.setattr(proc, "child_options", no_tie)
+    async def reader(self, child, ready):
+        return None
+
+    def child_options():
+        if isinstance(tie, Exception):
+            raise tie
+        return tie
+
     monkeypatch.setattr(asyncio, "create_subprocess_exec", exec_)
+    monkeypatch.setattr(tor.Tor, "_read_output", reader)
+    monkeypatch.setattr(proc, "child_options", child_options)
+    monkeypatch.setattr(tor, "platform_key", lambda: platform)
     t = tor.Tor(config(), tmp_path, SimpleNamespace(headers=lambda lang: {}))
+    program = tmp_path / "tor" / tor.BUNDLE_VERSION / "tor" / "tor"
+
+    async def start():
+        await t._start([str(program)], bundled=True)
+        await t._session.close()
+    run(start())
+    return started[0]
+
+
+def test_tor_starts_on_macos_where_only_its_own_check_ties_it_to_weltsuche(tmp_path, monkeypatch):
+    # what proc.child_options raises on macos, where it ended every start in
+    # "refused: tor is not started, it would outlive weltsuche" (found
+    # reading the code, 2026-11-28)
+    argv, kw = _started_tor(tmp_path, monkeypatch, ("macos", "aarch64"),
+                            OSError("a child cannot be tied to this process on darwin"))
+    assert argv[argv.index("__OwningControllerProcess") + 1] == str(os.getpid())
+    # the macos tor loads @executable_path/libevent-2.1.7.dylib: no loader path
+    assert "env" not in kw and "preexec_fn" not in kw
+
+
+def test_the_bundled_tor_on_linux_loads_its_libraries_from_its_own_folder(tmp_path, monkeypatch):
+    def die_with_parent():
+        pass
+
+    argv, kw = _started_tor(tmp_path, monkeypatch, ("linux", "x86_64"), {"preexec_fn": die_with_parent})
+    program = tmp_path / "tor" / tor.BUNDLE_VERSION / "tor" / "tor"
+    assert kw["env"]["LD_LIBRARY_PATH"] == str(program.parent)
+    assert kw["env"]["PATH"] == os.environ["PATH"]
+    assert kw["preexec_fn"] is die_with_parent
+    assert argv[argv.index("__OwningControllerProcess") + 1] == str(os.getpid())
+
+
+def test_a_tor_that_cannot_load_its_libraries_says_why(tmp_path):
+    loader = (b"/home/alice/.local/share/weltsuche/tor/16.0.3/tor/tor: error while loading shared libraries: "
+              b"libz.so.1: cannot open shared object file: No such file or directory\n")
+
+    class Child:
+        returncode = 127
+
+        def __init__(self):
+            self.stdout = asyncio.StreamReader()
+            self.stdout.feed_data(loader)
+            self.stdout.feed_eof()
+
+        async def wait(self):
+            return 127
+
+    async def start():
+        t = tor.Tor(config(), tmp_path, SimpleNamespace(headers=lambda lang: {}))
+        child = Child()
+        t._child, t._started = child, asyncio.get_running_loop().time()
+        t._reader = asyncio.ensure_future(t._read_output(child, t._ready))
+        await t._bootstrapped(None)
+
     with pytest.raises(tor.Refusal) as e:
-        run(t._start(["tor.exe"], bundled=False))
-    assert str(e.value) == "refused: tor is not started, it would outlive weltsuche: this process is in no job"
+        run(start())
+    assert str(e.value) == ("refused: tor ended while starting (code 127): /home/alice/.local/share/weltsuche/tor/16.0.3/"
+                            "tor/tor: error while loading shared libraries: libz.so.1: cannot open shared object file: "
+                            "No such file or directory; weltsuche.log has tor's output (LOG_LEVEL DEBUG)")
 
 
-def _onion_with_list(tmp_path, hashes=(hashlib.md5(FLAGGED.encode()).hexdigest(),)):
+def _onion_with_list(tmp_path, hashes=(FLAGGED_MD5,)):
     """an Onion whose abuse list is in hand: ABUSE_MIN_ENTRIES made-up hashes plus `hashes`."""
     filler = [hashlib.md5(f"filler{i}".encode()).hexdigest() for i in range(onion.ABUSE_MIN_ENTRIES)]
     state.write_json_atomic(tmp_path / onion.ABUSE_FILE, {"version": onion.ABUSE_VERSION, "fetched": time.time(),
@@ -263,6 +360,20 @@ def test_darksearch_and_notevil_parse_their_results():
                          f'<div class="custom-result-url">{CLEAN}/a</div>'
                          f'<div class="custom-result-description">privacy</div></div>') == [
         {"title": "Guide", "url": f"http://{CLEAN}/a", "snippet": "privacy"}]
+
+
+def test_notevil_parses_its_results_page_as_served():
+    # "privacy guide" through tor on 2026-11-28, its csrf tokens zeroed. a
+    # title links to the engine's own vote page; the site is the url line
+    hits = notevil.parse((PAGES / "notevil" / "search.html").read_text(encoding="utf-8"))
+    guide = ("Learn about the Tor network, onion services, privacy technologies, secure communication and online "
+             "safety through informative guides and resources.")
+    assert hits == [{"title": "The Hidden Wiki – Tor Network & Online Privacy Guide", "url": f"http://{host}.onion/",
+                     "snippet": guide}
+                    for host in ("torlink2uegl22vwzop42t4eipy2r2eksk67kvan4vx4r6h77t3cejad",
+                                 "deepweby7hfebhmajqbbc6czejvmc73yoltc5oqwymj6qotd5jhs5sqd",
+                                 "torlink2sxxdu4edhiwrbiokgm34x5sv4jvvvdgtonh4kcqcxj6bthyd",
+                                 "torlink236w27g5hpcuk4qpdosbyswfqbgrxhix34jlpqnpl5umiwyid")]
 
 
 def test_a_reply_slice_of_an_onion_page_is_judged_on_its_own():

@@ -55,6 +55,8 @@ measured 2026-11-24:
   quora      the question page's relay data (the answers, pushed as json)
   imdb       imdb's public graphql api (api.graphql.imdb.com); the page is
              an aws waf challenge
+  kinopoisk  a film, series or person page past yandex's sso redirect, read
+             from the page's schema.org data and its table of facts
   pinterest  pinterest's widget api (board, pinner, saves) and the pin
              page's own title and description
   weibo      the m.weibo.cn api, after weibo's visitor system hands out a
@@ -74,7 +76,14 @@ measured 2026-11-24:
              mobile page (m.blog.naver.com) carries the post itself
   crates.io  a javascript app; its api reads a crate's facts and readme
   pubmed     a cookie check (http 203) for plain clients; ncbi's e-utilities
-             give the citation and abstract as text
+             give the record as xml (citation, authors, abstract, mesh terms,
+             ids), and pmc's jats xml the open full text after it
+  pmc        an article's page and pdf are a javascript cookie wall (2026-11-28);
+             its jats xml through efetch gives title, abstract and body
+  pub2web    eurosurveillance, the microbiology society, annual reviews and
+             others: the article page is a shell its script fills from a
+             fragment (data-fullTexturl), each table from its own page; read
+             the same way, the open copy for a page without a fragment
   amazon     a product page shows a session it does not know an interstitial;
              read through the amazon engine's session (engines/amazon.py)
   airbnb     a room page is a javascript app; its data (facts, ratings) and
@@ -93,5 +102,5 @@ from .table import applicable, match
 from .tiktok import tiktok_scope
 from .youtube import YOUTUBE_CLIENT, _pick_track, youtube_video
 
-__all__ = ["Api", "ApiError", "Load", "YOUTUBE_CLIENT", "_html", "_json", "_pick_track", "_request", "applicable",
+__all__ = ["YOUTUBE_CLIENT", "Api", "ApiError", "Load", "_html", "_json", "_pick_track", "_request", "applicable",
            "match", "tiktok_scope", "youtube_video"]

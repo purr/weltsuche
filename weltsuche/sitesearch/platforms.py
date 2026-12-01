@@ -6,9 +6,10 @@ from urllib.parse import quote, urljoin, urlsplit, urlunsplit
 
 from selectolax.parser import HTMLParser
 
-from .. import jsonshape
+from .. import jsonshape, scriptscan
 from ..engines.common import plain
-from ..projects import INVISIBLE_CHARS
+from ..scriptscan import algolia_config
+from ..text import NO_MARKS
 from .htmlhits import _cut
 from .models import GITLAB_SEARCH, _Drift, Method, SiteHit
 from .opensearch import _int, _obj, _str
@@ -193,7 +194,7 @@ def detect(html, page_url, origin, charset=""):
                           base + "search/suggest.json?q={searchTerms}&resources%5Btype%5D=product%2Ccollection%2Carticle%2Cpage"
                                  "&resources%5Blimit%5D=10&resources%5Boptions%5D%5Bunavailable_products%5D=last",
                           10, "", base + "search?q={searchTerms}&type=product",
-                          {"currency": _find(r'Shopify\.currency\s*=\s*\{\s*"active"\s*:\s*"([A-Z]{3})"', html, 0)}))
+                          {"currency": _find(r'Shopify\.currency\s*=\s*\{\s*"active"\s*:\s*"([A-Z]{3})"', html, re.NOFLAG)}))
         out.append(Method("html", "shopify", "shopify search page", base + "search?q={searchTerms}&type=product", 45, "",
                           base + "search?q={searchTerms}&type=product"))
     if "x-magento-init" in low or "mage/cookies" in low or "magento_" in low:
@@ -289,8 +290,9 @@ def detect(html, page_url, origin, charset=""):
         opts = tree.css_first("script#documentation_options")
         if not content_root and opts is not None:
             content_root = opts.attributes.get("data-url_root") or ""
-            if not content_root and opts.attributes.get("src"):
-                content_root = re.sub(r"_static/documentation_options\.js.*$", "", opts.attributes["src"])
+            src = opts.attributes.get("src")
+            if not content_root and src:
+                content_root = re.sub(r"_static/documentation_options\.js.*$", "", src)
         docs_root = urljoin(page_url, content_root or "./")
         suffix = _find(r"""FILE_SUFFIX\s*:\s*['"]([^'"]*)['"]""", html, re.I, 1)
         builder = _find(r"""BUILDER\s*:\s*['"](\w+)['"]""", html) or ""
@@ -354,83 +356,11 @@ def _json_indexes(html):
 
 # -- algolia docsearch ------------------------------------------------------------------
 
-_Q = r"""\\?["']"""
-_ALG_APP = re.compile(r"(?:app(?:lication)?[_-]?id|algolia[_-]?app(?:lication)?[_-]?id)" + _Q + r"?\s*[:=]\s*" + _Q
-                      + r"([A-Z0-9]{8,12})" + _Q, re.I)
-_ALG_DSN = re.compile(r"https?://([A-Z0-9]{8,12})-dsn\.algolia\.net", re.I)
-_ALG_KEY = re.compile(r"(?:api[_-]?key|search[_-]?(?:only[_-]?)?(?:api[_-]?)?key|algolia[_-]?(?:search[_-]?)?(?:api[_-]?)?key)"
-                      + _Q + r"?\s*[:=]\s*" + _Q + r"([a-f0-9]{32})" + _Q, re.I)
-_ALG_INDEX = re.compile(r"(?:index[_-]?name|algolia[_-]?index(?:[_-]?name)?)" + _Q + r"?\s*[:=]\s*" + _Q
-                        + r"([\w.:-]{1,120})" + _Q, re.I)
-
-
-# app ids looked at around in one page or script. each costs two searches of
-# its 4 kb surroundings: a bundle of 400,000 "appId" values (any widget's)
-# took 153 s, on the event loop, before this bound (2026-11-24)
-ALGOLIA_APPS_MAX = 40
-
-
-def algolia_config(text):
-    """{"app_id", "api_key", "index"} of an algolia (docsearch) config in a
-    page or script: the three values of one config, found close together.
-    the search key is public by design (it ships to every visitor's
-    browser), read-only and restricted to the site's index. cpu-bound on a
-    big bundle: callers run it in a thread."""
-    found = {}
-    for i, m in enumerate(_ALG_APP.finditer(text)):
-        if i >= ALGOLIA_APPS_MAX:
-            break
-        window = text[max(0, m.start() - 2000): m.end() + 2000]
-        key, index = _ALG_KEY.search(window), _ALG_INDEX.search(window)
-        if key and index:
-            return {"app_id": m.group(1).upper(), "api_key": key.group(1), "index": index.group(1)}
-        if not found:
-            found = {"app_id": m.group(1).upper()}
-    dsn = _ALG_DSN.search(text)
-    if dsn and not found:
-        found = {"app_id": dsn.group(1).upper()}
-    if found:
-        # one config on the page: its key and index anywhere
-        key, index = _ALG_KEY.search(text), _ALG_INDEX.search(text)
-        if key and index:
-            found.update(api_key=key.group(1), index=index.group(1))
-    return found
-
-
-_SCRIPT_GOOD = re.compile(r"docsearch|algolia|search|main|app|layout|theme|index|bundle|site|common|entry|client", re.I)
-_SCRIPT_BAD = re.compile(r"webpack|framework|polyfill|runtime|vendor|analytics|gtag|gtm|jquery|cookie|consent|ads|"
-                         r"tracking|sentry|hotjar|recaptcha|chunk-vendors|react-dom", re.I)
-
-
-# a next.js page streams its client components as I[id,["chunk.js", ...],
-# "ExportName"]: the chunks of a component named for search hold its config.
-# tailwindcss.com (2026-11-24): 15 chunks with hashed names, the docsearch
-# key in one of the four of "SearchProvider"
-_RSC_REF = re.compile(r'I\[\d+,\[((?:\\?"[^"\\\]]+\\?",?)*)\],\\?"([\w$]*)\\?"\]')
-_RSC_SEARCH = re.compile(r"search|algolia|docsearch|cmdk|command", re.I)
-
-
 def script_urls(html, page_url, origin):
     """the site's own scripts and preloaded modules, the likeliest home of a
-    search config first: the chunks of a client component named for search,
-    then by file name (search, main, app, layout; not the framework)."""
-    tree = HTMLParser(html)
-    found, named = [], []
-    for node in tree.css("script[src], link[rel=modulepreload][href], link[rel=preload][as=script][href]"):
-        src = node.attributes.get("src") or node.attributes.get("href") or ""
-        url = urljoin(page_url, src.strip())
-        if url.startswith(("http://", "https://")) and _same_registrable(url, origin):
-            found.append(url)
-    for m in _RSC_REF.finditer(html):
-        if _RSC_SEARCH.search(m.group(2)):
-            chunks = re.findall(r'\\?"([^"\\]+)\\?"', m.group(1))
-            # the component's own chunk comes last, the shared ones first
-            named += [urljoin(page_url, c) for c in reversed(chunks)]
-    named = [u for u in dict.fromkeys(named) if u.startswith(("http://", "https://")) and _same_registrable(u, origin)]
-    name = lambda u: urlsplit(u).path.rsplit("/", 1)[-1]  # noqa: E731
-    ranked = sorted(dict.fromkeys(found), key=lambda u: -(2 * bool(_SCRIPT_GOOD.search(name(u)))
-                                                          - 3 * bool(_SCRIPT_BAD.search(name(u)))))
-    return list(dict.fromkeys([*named, *ranked]))
+    search config first (scriptscan.script_urls): those on the site's
+    registrable domain."""
+    return scriptscan.script_urls(html, page_url, lambda url: _same_registrable(url, origin))
 
 
 def algolia_hits(data, n):
@@ -456,10 +386,10 @@ def algolia_hits(data, n):
         snippet = snippet or next((_str(h.get(k)) for k in ("content", "description", "excerpt", "text") if _str(h.get(k))), "")
         if not snippet and hierarchy:
             # a page or heading record has no text of its own: where it sits
-            snippet = "in " + " › ".join(_str(hierarchy.get(f"lvl{i}")) for i in range(0, 2) if _str(hierarchy.get(f"lvl{i}")))
+            snippet = "in " + " › ".join(_str(hierarchy.get(f"lvl{i}")) for i in range(2) if _str(hierarchy.get(f"lvl{i}")))
         # docusaurus ends each heading with a zero-width space (its anchor)
-        title = INVISIBLE_CHARS.sub("", plain(unescape(title)))
-        hits.append(SiteHit(title=title[:300], url=url, snippet=_cut(INVISIBLE_CHARS.sub("", plain(snippet)))))
+        title = plain(unescape(title)).translate(NO_MARKS)
+        hits.append(SiteHit(title=title[:300], url=url, snippet=_cut(plain(snippet).translate(NO_MARKS))))
         if len(hits) >= n:
             break
     return hits, _int(data.get("nbHits"))

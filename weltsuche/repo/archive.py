@@ -89,7 +89,7 @@ def build_from_archive(archive_path, zip_path, stop=None):
     try:
         if is_zip:
             try:
-                _zip_members(archive_path, writer, entries, skipped, stop)
+                _zip_members(archive_path, writer, entries, skipped, notes, stop)
             except _ZIP_ERRORS as e:
                 raise PackError(f"not a readable zip archive ({type(e).__name__}: {e})") from None
         else:
@@ -117,6 +117,10 @@ def build_from_archive(archive_path, zip_path, stop=None):
 def _amount(n):
     """a byte count to read: 3.0 gb, 64 mb, 512 kb."""
     return f"{n / 1e9:.1f} gb" if n >= 1e9 else f"{n / 1e6:.0f} mb" if n >= 1e6 else f"{n / 1e3:.0f} kb"
+
+
+def _past_cap(name):
+    return f"the archive unpacks to more than {_amount(MAX_UNPACKED_BYTES)}; members from {name[:200]} on were not read"
 
 
 def _sniff(path):
@@ -170,7 +174,7 @@ def _decompressed(path, kind):
         if _zstd is None:
             raise PackError("a .tar.zst needs python 3.14 (compression.zstd) to be read")
         return _zstd.open(path, "rb")
-    return open(path, "rb")  # noqa: SIM115 - closed with the tar below
+    return open(path, "rb")  # closed with the tar below
 
 
 def _tar_members(path, kind, writer, entries, skipped, meta, notes, stop):
@@ -188,8 +192,7 @@ def _tar_members(path, kind, writer, entries, skipped, meta, notes, stop):
                 if capped.total + size > MAX_UNPACKED_BYTES:
                     # stopped before the member is skipped: skipping means
                     # inflating it, and a 2 gb member of zeros took 20 s
-                    notes.append(f"the archive unpacks to more than {_amount(MAX_UNPACKED_BYTES)}; members from "
-                                 f"{m.name[:200]} on were not read")
+                    notes.append(_past_cap(m.name))
                     break
                 capped.allow(size + 511)
                 text, latin = _text_name(m.name)
@@ -243,13 +246,14 @@ _TAR_ERRORS = (tarfile.TarError, EOFError, zlib.error, OSError, lzma.LZMAError, 
 MAX_ZIP_DIRECTORY_BYTES = 64_000_000
 
 
-def _zip_members(path, writer, entries, skipped, stop):
+def _zip_members(path, writer, entries, skipped, notes, stop):
     with open(path, "rb") as fh:
         directory = formats.zip_directory_size(fh)
     if directory is not None and directory > MAX_ZIP_DIRECTORY_BYTES:
         raise PackError(f"the zip's directory is {directory / 1e6:.0f} mb (millions of members), more than the "
                         f"{MAX_ZIP_DIRECTORY_BYTES // 1_000_000} mb read here")
-    chars = 0
+    # a zip is held to tar's cap on what it unpacks to in all (security review 2026-12-01)
+    chars = unpacked = 0
     with zipfile.ZipFile(path) as z:
         for i, info in enumerate(z.infolist()):
             if stop is not None and i % 16 == 0 and stop.is_set():
@@ -270,7 +274,10 @@ def _zip_members(path, writer, entries, skipped, stop):
             mode = (info.external_attr >> 16) & 0xFFFF
             if stat.S_ISLNK(mode):
                 try:
-                    target = z.read(info)[:4096].decode("utf-8", "replace")
+                    # z.read inflated a whole member before the cut: 200 mb of zeros peaked at 459 mb
+                    # (security review 2026-12-01)
+                    with z.open(info) as fh:
+                        target = fh.read(4096).decode("utf-8", "replace")
                 except _ZIP_ERRORS:
                     target = ""  # the target is only shown; the link is listed either way
                 entries.append([name, len(target), "", "l", target])
@@ -284,13 +291,21 @@ def _zip_members(path, writer, entries, skipped, stop):
             if info.file_size > MAX_BLOB_BYTES or writer.bytes + info.file_size > MAX_STORE_BYTES:
                 entries.append([name, info.file_size, "", "o", ""])
                 continue
+            budget = MAX_UNPACKED_BYTES - unpacked
+            if info.file_size > budget:
+                notes.append(_past_cap(info.filename))
+                break
             try:
                 with z.open(info) as fh:
                     # bounded: a member's header may lie about its size
-                    data = fh.read(MAX_BLOB_BYTES + 1)
+                    data = fh.read(min(MAX_BLOB_BYTES, budget) + 1)
             except _ZIP_ERRORS as e:
                 skipped[f"unreadable members ({type(e).__name__})"] += 1
                 continue
+            unpacked += len(data)
+            if unpacked > MAX_UNPACKED_BYTES:
+                notes.append(_past_cap(info.filename))
+                break
             if len(data) > MAX_BLOB_BYTES:
                 entries.append([name, len(data), "", "o", ""])
                 continue

@@ -2,7 +2,12 @@
 (api.fda.gov/drug/label.json, no key: 240 requests a minute, 1,000 a day
 per address). a hit is one label (the structured product label dailymed
 shows): brand and generic name, maker, label date, the boxed warning and the
-indication. the link is the label on dailymed, which holds the same spl."""
+indication. the link is the label on dailymed, which holds the same spl.
+
+openfda gives its matches in no order of relevance, so a search asks in
+steps (`searches`, one to three requests) until it has its labels: the
+labels named so first, then those that hold the query as a phrase, then
+those that hold all its words."""
 
 import re
 from datetime import datetime
@@ -15,6 +20,7 @@ HOME = "https://open.fda.gov/"
 # the words match any section of a label, most of which a hit leaves out,
 # so engines.run judges no decoy (review 2026-11-27)
 HIDDEN_MATCHES = True
+RECORDS = True
 API ="https://api.fda.gov/drug/label.json"
 DAILYMED = "https://dailymed.nlm.nih.gov/dailymed/drugInfo.cfm?setid="
 
@@ -27,12 +33,19 @@ _WORD = re.compile(r"[\w.-]+")
 _FIELD = re.compile(r"\b[a-z_][\w.]*:\S")
 
 
-def search_term(query):
-    """openfda's search: every word of the query, quoted, joined by AND. its
-    own syntax (a field:value pair) is passed as it is."""
-    if _FIELD.search(query):
-        return query
-    return " AND ".join(f'"{w}"' for w in _WORD.findall(query)) or query
+def searches(query):
+    """openfda's searches for a query, asked in this order until there are
+    labels enough: the labels whose brand or generic name it is, those that
+    hold it as a phrase, then (for two words or more) those that hold every
+    word. "pembrolizumab" asked once matched 90 labels, pomalidomide's and
+    pemetrexed's first and keytruda's not among the first ten (2026-11-28).
+    its own syntax (a field:value pair) is one search, as it is."""
+    words = _WORD.findall(query)
+    if _FIELD.search(query) or not words:
+        return [query]
+    phrase = " ".join(words)
+    steps = [f'openfda.brand_name:"{phrase}" openfda.generic_name:"{phrase}"', f'"{phrase}"']
+    return steps + ([" AND ".join(f'"{w}"' for w in words)] if len(words) > 1 else [])
 
 
 def _first(label, key):
@@ -66,12 +79,21 @@ def to_hit(label):
 
 
 async def search(http, query, lang, region, n):
-    resp = await http.request(NAME, "GET", API, lang="en", document=False, check=False,
-                              params={"search": search_term(query), "limit": n})
-    if resp.status_code == 404 and '"NOT_FOUND"' in resp.text:
-        # openfda answers a search without a match with 404 and this code;
-        # any other 404 (a moved endpoint) is judged by classify
-        return []
-    net.classify(resp, query, markers=False)
-    with answer_shape():
-        return hits_of(NAME, decode_json(resp, query).get("results") or [], to_hit)
+    labels, seen = [], set()
+    for i, term in enumerate(searches(query)):
+        resp = await http.request(NAME, "GET", API, lang="en", document=False, check=False, spaced=i == 0,
+                                  params={"search": term, "limit": n - len(labels)})
+        if resp.status_code == 404 and '"NOT_FOUND"' in resp.text:
+            # openfda answers a search without a match with 404 and this code;
+            # any other 404 (a moved endpoint) is judged by classify
+            continue
+        net.classify(resp, query, markers=False)
+        with answer_shape():
+            for label in decode_json(resp, query).get("results") or []:
+                set_id = label.get("set_id") if isinstance(label, dict) else None
+                if set_id is None or set_id not in seen:
+                    seen.add(set_id)
+                    labels.append(label)
+        if len(labels) >= n:
+            break
+    return hits_of(NAME, labels[:n], to_hit)

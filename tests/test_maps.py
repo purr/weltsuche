@@ -926,8 +926,8 @@ def test_near_words_in_more_languages():
     assert s("강남역 근처 카페") == ("카페", "강남역")
     assert s("Café am Markt") == ("Café am Markt", "")
     # "near me" is placed by google at its guess of this ip's position; the reply says whose position it is
-    data = list_answer("Starbucks near me", [dentist("Starbucks", 45.5085, -73.5569, 1)],
-                       anchor=["(Custom-Location)", [None, -73.55690, 45.50850], 1, "0x5:0x6"])
+    data = list_answer("Starbucks near me", [dentist("Starbucks", 51.5072, -0.1276, 1)],
+                       anchor=["(Custom-Location)", [None, -0.12760, 51.50720], 1, "0x5:0x6"])
     rt = fake_rt({"www.google.com/search": resp(text=guarded(data))})
     r = run(maps.places(rt, "Starbucks near me", max_results=1))
     assert r.near.startswith("this ip's position as google guesses it") and any("'near me'" in n for n in r.notes)

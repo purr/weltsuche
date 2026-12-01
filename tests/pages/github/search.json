@@ -1,0 +1,49 @@
+{
+ "total_count": 1603,
+ "incomplete_results": false,
+ "items": [
+  {
+   "full_name": "i3/i3",
+   "html_url": "https://github.com/i3/i3",
+   "description": "A tiling window manager for X11",
+   "pushed_at": "2026-11-01T09:36:16Z",
+   "stargazers_count": 10629,
+   "language": "C",
+   "topics": [
+    "bsd",
+    "i3",
+    "i3wm",
+    "linux",
+    "tiling",
+    "tiling-window-manager",
+    "x11"
+   ]
+  },
+  {
+   "full_name": "LGUG2Z/komorebi",
+   "html_url": "https://github.com/LGUG2Z/komorebi",
+   "description": "A tiling window manager for Windows 🍉",
+   "pushed_at": "2026-11-15T01:22:25Z",
+   "stargazers_count": 15426,
+   "language": "Rust",
+   "topics": [
+    "autohotkey",
+    "palestine",
+    "rust",
+    "status-bar",
+    "tiling-window-manager",
+    "whkd",
+    "windows"
+   ]
+  },
+  {
+   "full_name": "fuhsjr00/bug.n",
+   "html_url": "https://github.com/fuhsjr00/bug.n",
+   "description": "Tiling Window Manager for Windows",
+   "pushed_at": "2023-01-05T16:21:58Z",
+   "stargazers_count": 3432,
+   "language": "AutoHotkey",
+   "topics": []
+  }
+ ]
+}

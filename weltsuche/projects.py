@@ -68,9 +68,9 @@ import re
 import time
 from dataclasses import dataclass, field
 from datetime import date
-from urllib.parse import quote, unquote, urljoin, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
-from curl_cffi.requests.exceptions import RequestException
+from curl_cffi.requests.exceptions import RequestException, TooManyRedirects
 from pydantic import BaseModel, Field
 from selectolax.parser import HTMLParser
 
@@ -82,6 +82,7 @@ from . import search as search_mod
 from .engines import github
 from .engines.common import NeedsLogin, ParseError, QueryError, query_tokens
 from .models import FetchRequest
+from .text import CONTROL_CHARS, INVISIBLE_CHARS
 
 log = logging.getLogger("weltsuche.projects")
 
@@ -176,9 +177,6 @@ AFTER_MIN_S = 15
 FINISH_S = 5                # merge, rank and store, after the lookups
 READ_S = 40
 CANCEL_GRACE_S = 3          # how long a cut job's cleanup is waited for
-
-MAX_HOPS = 5
-_REDIRECTS = (301, 302, 303, 307, 308)
 
 # every source by name, and the groups `kinds` takes
 SOURCES = ("github", "gitlab", "codeberg", "gitee", "npm", "crates", "pypi", "awesome", "showhn", "alternativeto",
@@ -393,7 +391,7 @@ def repo_url(url):
     file of it), or None for a url that is no repository page."""
     try:
         parts = urlsplit(_s(url).strip())
-        parts.port  # noqa: B018 - raises ValueError for a port that is no number
+        _ = parts.port  # raises ValueError for a port that is no number
     except ValueError:
         return None
     if parts.scheme not in ("http", "https"):
@@ -495,7 +493,6 @@ def _clip(text, n=300):
 # reply impossible to serialize and every cache write raise
 
 _SURROGATES = re.compile("[\ud800-\udfff]")
-CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
 
 def _s(x):
@@ -513,18 +510,12 @@ def _s(x):
     return CONTROL_CHARS.sub("", x) if CONTROL_CHARS.search(x) else x
 
 
-# zero-width spaces and joiners, direction marks, the byte order mark: a
-# pasted query carries them inside words, where no engine finds the word.
-# sitesearch removes them from titles and snippets with the same set
-INVISIBLE_CHARS = re.compile("[" + "".join(map(chr, [0xAD, *range(0x200B, 0x2010), *range(0x202A, 0x202F),
-                                                   *range(0x2060, 0x2065), 0xFEFF])) + "]")
-
-
 def _asked(x):
     """text the caller asks with (a query, a name, a wording): like _s, but a
     lone surrogate becomes a space, not U+FFFD, which github searched for
     as a word and found nothing (2026-11-24), and invisible characters
-    (zero-width spaces, direction marks) become spaces too."""
+    (zero-width spaces, direction marks) become spaces too; the zero-width
+    (non-)joiners stay, as a persian word is spelled with them."""
     return _s(INVISIBLE_CHARS.sub(" ", _SURROGATES.sub(" ", x)) if isinstance(x, str) else x)
 
 
@@ -783,9 +774,15 @@ class _Run:
     def fail(self, what, e):
         self.failed = True
         self.note(f"{what}: {_reason(e)}")
-        if not isinstance(e, (net.RateLimited, net.Blocked, net.Rejected, net.Resting, net.UnsafeUrl, RequestException,
-                              NeedsLogin, QueryError, ParseError, _Answer, TimeoutError)):
-            log.warning("projects: %s failed", what, exc_info=e)
+        _log_bug(what, e)
+
+
+def _log_bug(what, e):
+    """the traceback of a failure _reason names a weltsuche bug, which its
+    words point to in the log."""
+    if not isinstance(e, (net.RateLimited, net.Blocked, net.Rejected, net.Resting, net.UnsafeUrl, RequestException,
+                          NeedsLogin, QueryError, ParseError, _Answer, TimeoutError)):
+        log.warning("projects: %s failed", what, exc_info=e)
 
 
 def _reason(e):
@@ -811,7 +808,7 @@ def _reason(e):
         return f"timed out: {e}" if str(e) else "timed out"
     if isinstance(e, ParseError):
         return f"unreadable answer: {e}"
-    return f"internal {type(e).__name__}: {_clip(str(e), 300)} (a weltsuche bug; the traceback is in weltsuche.log in the data folder)"
+    return net.bug(e)
 
 
 async def _http(run, url, *, params=None, headers=None, method="GET", json_body=None, document=False, check=False):
@@ -819,37 +816,23 @@ async def _http(run, url, *, params=None, headers=None, method="GET", json_body=
     answer as it is unless `check` (then a wall raises, after the other
     browser profiles).
 
-    redirects are followed here, one hop per request; net.Http vets and
-    pins every hop and checks the address curl connected to (UnsafeUrl when
-    one leads off the public web). a login header goes
-    only where it was meant for: another host, another port or a step down
-    from https to http drops it (the host alone was compared, which kept it
-    on a redirect to http:// of the same host, 2026-11-24)."""
-    headers = dict(headers or {})
-    for _ in range(MAX_HOPS + 1):
-        try:
-            here = _origin(url)
-        except ValueError as e:
-            raise net.UnsafeUrl(f"{_clip(url, 200)}: not a readable address ({e})") from None
-        host = here[1].removeprefix("www.")
-        resp = await run.rt.http.request(
+    net.Http follows the redirects: it vets and pins every hop and checks
+    the address curl connected to (UnsafeUrl when one leads off the public
+    web, or its Location cannot be read), and a login header goes only
+    where it was meant for: another scheme, host or port drops it (the host
+    alone was compared here once, which kept it on a redirect to http:// of
+    the same host, 2026-11-24)."""
+    try:
+        host = _origin(url)[1].removeprefix("www.")
+    except ValueError as e:
+        raise net.UnsafeUrl(f"{_clip(url, 200)}: not a readable address ({e})") from None
+    try:
+        return await run.rt.http.request(
             SESSION, method, url, lang="en", document=document, params=params, json_body=json_body, check=check,
-            extra_headers=headers or None, allow_redirects=False, bucket=f"{SESSION}:{host}", gap=GAPS.get(host))
-        location = resp.headers.get("location")
-        if resp.status_code not in _REDIRECTS or not location:
-            return resp
-        try:
-            target = urljoin(str(resp.url), location)
-            there = _origin(target)
-        except ValueError:
-            raise net.Rejected(f"http {resp.status_code} from {host} to an unreadable address: {_clip(location, 200)!r}") from None
-        upgrade = here[:2] == ("http", there[1]) and there[0] == "https"
-        if there != here and not upgrade:
-            headers.pop("Authorization", None)
-        if resp.status_code == 303:
-            method, json_body = "GET", None
-        url, params = target, None
-    raise net.Rejected(f"more than {MAX_HOPS} redirects, the last to {_clip(url, 200)}")
+            extra_headers=headers or None, bucket=f"{SESSION}:{host}", gap=GAPS.get(host))
+    except TooManyRedirects as e:
+        # a redirect loop is the address's answer, not a network fault worth a retry (_reason)
+        raise net.Rejected(str(e)) from None
 
 
 def _gh_check(resp, signed_in):
@@ -2000,9 +1983,10 @@ def repo_links(text):
 
 
 async def _src_reddit(run, text):
-    """reddit threads through the web engines with site:reddit.com (the
-    "reddit" site engine has one carrier, duckduckgo, which answered with its
-    anomaly page, 2026-11-24), and the repositories the best threads link."""
+    """reddit threads through the web engines with site:reddit.com, which
+    rank the threads the web links to (the "reddit" engine, reddit's own
+    search through redlib, puts recent posts first, 2026-11-29), and the
+    repositories the best threads link."""
     reply = await search_mod.search(run.rt, text, "en", None, None, 10, sites=["reddit.com"])
     run.ran.append(f'reddit "{text}": {reply.summary}')
     failed = [s for s in reply.engines if not s.ok]
@@ -2125,6 +2109,7 @@ async def _seed_name(run, name):
             repo, _ = await _package_repo(run, registry, clean)
         except Exception as e:  # noqa: BLE001 - the next registry may know the name
             run.note(f"like={_clip(name, 80)!r}: {registry}: {_reason(e)}")
+            _log_bug(f"like={name!r}: {registry}", e)
             if not isinstance(e, _Answer):
                 # a registry that did not answer may have named another
                 # project than the next one does: this reply is not kept
@@ -2145,7 +2130,8 @@ async def _seed_page(run, url):
     page = await fetch_mod.fetch(run.rt, url, "en", 2_000_000, raw=True)
     if page.error:
         raise _Answer(f"its page could not be read: {page.error}")
-    found, _ = await asyncio.to_thread(links_mod.extract, page.text, page.via if page.via.startswith("http") else url)
+    # extract gives (links, total, malformed): two names raised ValueError on every homepage (review 2026-12-01)
+    found, _, _ = await asyncio.to_thread(links_mod.extract, page.text, page.via if page.via.startswith("http") else url)
     repo = next((r for r in (repo_url(link.url) for link in found) if r), None)
     if repo:
         run.note(f"like={url}: the page links the repository {repo}, read as the project")
@@ -2757,9 +2743,7 @@ async def find_projects(rt, query, like=None, langs=None, kinds=None, max_result
         reply = await _find(rt, query, like, langs, kinds, max_results)
     except Exception as e:  # the reply names the failure; the log keeps the traceback
         log.exception("projects: %r like %r", _clip(_s(query), 200), _clip(_s(like), 200))
-        reply = ProjectsReply(query=_clip(_s(query), QUERY_MAX_CHARS), like=_clip(_s(like), 200),
-                              error=f"internal {type(e).__name__}: {_clip(str(e), 300)} (a weltsuche bug; the traceback "
-                                    f"is in weltsuche.log in the data folder)")
+        reply = ProjectsReply(query=_clip(_s(query), QUERY_MAX_CHARS), like=_clip(_s(like), 200), error=net.bug(e))
     return _scrubbed(reply)
 
 
@@ -2769,11 +2753,10 @@ def _scrubbed(reply):
     serialized and the server answered with an error instead (2026-11-24)."""
     try:
         return ProjectsReply.model_validate(_scrub(reply.model_dump()))
-    except Exception as e:  # noqa: BLE001 - a bug, logged; the call still answers
+    except Exception as e:  # a bug, logged; the call still answers
         log.exception("projects: the reply does not fit its model")
-        return ProjectsReply(query=_s(reply.query), like=_s(reply.like),
-                             error=f"internal {type(e).__name__}: {_clip(str(e), 300)} (a weltsuche bug; the traceback is "
-                                   f"in weltsuche.log in the data folder)")
+        # _s: this reply is not scrubbed again, and the message may quote the lone surrogate that failed
+        return ProjectsReply(query=_s(reply.query), like=_s(reply.like), error=_s(net.bug(e)))
 
 
 def _inputs(query, like, max_results, notes):
@@ -2806,9 +2789,12 @@ def _inputs(query, like, max_results, notes):
 
 async def _find(rt, query, like, langs, kinds, max_results):
     started = time.monotonic()
+    # within config.py's CALL_DEADLINE_S too: 115 s ran past its 110 s, and the
+    # server's cut could drop what the call had found (review 2026-11-30)
+    total = min(TOTAL_DEADLINE_S, search_mod.call_work_s(rt.config))
 
     def left():
-        return TOTAL_DEADLINE_S - (time.monotonic() - started)
+        return total - (time.monotonic() - started)
 
     notes = []
     query, like, max_results = _inputs(query, like, max_results, notes)
@@ -2916,7 +2902,7 @@ async def _find(rt, query, like, langs, kinds, max_results):
             projects.append(to_project(m))
         except ValueError as e:  # a bug: every field was coerced; the others are still shown
             log.exception("projects: %s does not fit the reply", m.url)
-            run.note(f"{_clip(m.url, 200)}: left out, its fields do not fit the reply (a weltsuche bug: {_clip(str(e), 200)})")
+            run.note(f"{_clip(m.url, 200)}: left out, its fields do not fit the reply: {net.bug(e)}")
     out = reply.model_copy(update={
         "seed": to_project(_seed_merged(seed)) if seed is not None else None,
         "keywords": keywords[:KEYWORDS_MAX], "total": len(ranked), "projects": projects,

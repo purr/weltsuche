@@ -14,13 +14,17 @@ from .instagram import (
     _INSTAGRAM_POST, _THREADS_POST, _THREADS_PROFILE, _THREADS_SHORT, _instagram_embed, _instagram_profile,
     _threads_embed, instagram_page, threads_page,
 )
+from .kinopoisk import kinopoisk_page, kinopoisk_title
 from .linkedin import _linkedin, _linkedin_job, _linkedin_search, linkedin_job, linkedin_jobs
 from .mastodon import _MASTODON_PROFILE, _MASTODON_STATUS, mastodon_page
 from .naver import _naver_blog_post
 from .pinterest import _pinterest, pinterest_pin
-from .pubmed import _PUBMED_ID, pubmed_abstract
+from .pub2web import article as _pub2web, pub2web_article
+from .pubmed import _PUBMED_ID, pmc_article, pmc_record, pubmed_record
 from .quora import quora_page
-from .reddit import _reddit_post, reddit_arctic, reddit_pullpush, reddit_site
+from .reddit import (
+    REDLIB_UNFILTERED, _reddit_post, _reddit_search, reddit_arctic, reddit_pullpush, reddit_redlib, reddit_site,
+)
 from .shops import airbnb_room, airbnb_room_url, amazon_asin, amazon_product
 from .stack_exchange import stackexchange, stackexchange_target
 from .substack import _substack, substack_post
@@ -47,11 +51,14 @@ def _mastodon(url):
 SITES = (
     Site("reddit", ("reddit.com",), (
         Api("reddit itself", reddit_site),
+        # a search of posts: redlib's search page read as posts with their reddit addresses (2026-11-28)
+        Api("redlib search", reddit_redlib, applies=lambda p: _reddit_search(p) is not None),
         # without show_nsfw redlib answers an nsfw post, subreddit or user
         # with its 403 landing page, which parked up to MAX_TRIES instances
         # for 6 h, and hides nsfw posts from listings (2026-10-31 copy). an
         # instance run with REDLIB_SFW_ONLY refuses them anyway
-        Frontend("redlib", _path_with("sort", "t", "q", "restrict_sr", "type"), unfiltered_cookies=(("show_nsfw", "on"),)),
+        Frontend("redlib", _path_with("sort", "t", "q", "restrict_sr", "type"), applies=lambda p: _reddit_search(p) is None,
+                 unfiltered_cookies=REDLIB_UNFILTERED),
         Api("arctic shift archive", reddit_arctic, applies=lambda p: _reddit_post(p) is not None),
         Api("pullpush archive", reddit_pullpush, applies=lambda p: _reddit_post(p) is not None),
     )),
@@ -114,6 +121,9 @@ SITES = (
             applies=lambda p: _IMDB_TITLE.match(p.path) is not None or _IMDB_NAME.match(p.path) is not None),
         Frontend("libremdb", _path_with()),
     )),
+    Site("kinopoisk", ("kinopoisk.ru",), (
+        Api("kinopoisk itself", kinopoisk_page, applies=lambda p: kinopoisk_title(p) is not None),
+    )),
     Site("pinterest pin", (), (
         Api("pinterest widget api", pinterest_pin),
         Load("pinterest itself", _identity),
@@ -168,8 +178,17 @@ SITES = (
         Api("airbnb room data", airbnb_room),
     ), words_in_text=False, match=lambda url: airbnb_room_url(url) is not None),
     Site("pubmed", ("pubmed.ncbi.nlm.nih.gov",), (
-        Api("ncbi e-utilities", pubmed_abstract, applies=lambda p: _PUBMED_ID.match(p.path) is not None),
+        Api("ncbi e-utilities", pubmed_record, applies=lambda p: _PUBMED_ID.match(p.path) is not None),
     )),
+    # an article's page and its pdf: a javascript cookie wall, read by the jina reader only (2026-11-28)
+    Site("pmc", (), (
+        Api("ncbi e-utilities (pmc jats)", pmc_record),
+    ), match=lambda url: pmc_article(url) is not None),
+    # an article page only: a pub2web journal's other pages (a table's, brepols' /doi/ links) are read as
+    # any publisher's page, the open copy behind them included
+    Site("pub2web", (), (
+        Api("pub2web full text", pub2web_article),
+    ), match=_pub2web),
     # any other server whose paths look like mastodon's (/@user, /@user/<id>):
     # its own api first, the page itself when it is no mastodon server.
     # last, so every site above keeps its own /@ paths (medium, tiktok, ...)

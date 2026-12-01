@@ -24,11 +24,11 @@ the sweeps of 2026-11-24 found 8 registered tools and the modules below unregist
 | repo (one repository: overview, tree, files, read, grep) | repo/ (a package since 2026-11-26) | registered |
 | find_projects | projects.py | registered |
 | http_request (the touchdown request) | request.py | registered |
-| inspect (a page's xhr and fetch calls, with replays) | inspect_tool.py | registered 2026-11-26 |
+| inspect (a page's xhr and fetch calls, with replays) | inspect_tool.py | registered 2026-11-26; websockets, `search`, `wait_for`, the capture store and `http_request(from_capture=...)` since 2026-11-28 |
 | paper (metadata and the open full text) | papers.py | registered 2026-11-26; fetch uses it for paywalled publisher pages |
 | the escalation's searxng step, the `next` field | searxng.py, nextcalls.py | used by search.py, and by the failed or empty replies of fetch, search, research, site_search, find_files and http_request |
 | tolls: anubis, akamai bm-verify, amazon "continue shopping", js cookie, meta refresh, js redirect, self-submitting form, google consent page (reject all, since 2026-11-28) | tolls.py, anubis.py | used by net.py, fetch.py, request.py, maps.py and engines/airbnb.py |
-| browser rescue, cookie harvest | browser.py | camoufox; records main-frame document responses, and the xhr and fetch calls through inspect's tap |
+| browser rescue, cookie harvest | browser.py | camoufox; records main-frame document responses, and the xhr and fetch calls and websockets through inspect's tap |
 
 ## checks made for this file
 
@@ -64,6 +64,8 @@ effort: M. where: inside (server.py, app.py, config.example.py, docs). from: Jin
 
 #### 2. archive.today rescue: archive.ph does not resolve here
 
+status 2026-11-28: the dns-over-https fallback is done. `net.vet_url` asks dns.google's json api for a name in `net.DOH_NAMES` (fetch adds archive.today's names) when the system's resolver cannot find it, vets and pins the answer like any other, and the page's notes name the resolver; dns.google answered archive.ph in 0.09 s and a request pinned to that address got archive.ph's front page under its own sni (knowledge.md, section 5). open: the lower-trust note on archive.today's copies, keeping archive.today out of the browser route, and the other memento archives.
+
 why: fetch.py builds `https://archive.ph/newest/{url}` (lines 603 and 982), and archive.ph was NXDOMAIN on some resolvers (see checks), so the last rescue fails on every page with a DNS error. the known cause (sweep 4): archive.today's name servers give bad answers to resolvers that send no EDNS Client Subnet. separately, English Wikipedia blacklisted the archive.today domains around 2026-02-20 after reports that its CAPTCHA page requested a blogger's site every 300 ms and that snapshots had been altered (heise, SC Media; not re-checked).
 
 how:
@@ -82,7 +84,7 @@ how:
 - OpenAlex: since 2026-02-13 keyless calls share $0.10 a day per IP and a search costs $0.001, about 100 searches a day for every client on the network. read `x-ratelimit-remaining-usd` and `x-ratelimit-reset` on every answer and rest the engine below about $0.005 until the reset; resolve DOIs through `/works/doi:<doi>`, which the docs call free; offer an optional key in config.py, and never follow the notice's advice to request a key automatically (that sends an email address).
 - curl_cffi 0.16.3 to 0.17.0 (2026-10-26, curl-impersonate 2.3.0): new targets chrome151 and chrome152, firefox153 to firefox155 and safari270. the pin `>=0.11,<1` allows it: `uv lock --upgrade-package curl_cffi`, then the tests.
 - a per-host transport table in config: news.google.com answered the chrome profile with 503 "Sorry" six times and firefox and safari with 200 (sweep 4), so pin it to firefox (status 2026-11-26: the google_news engine starts with firefox, bing_images with safari, through an engine's own `PROFILE`; no table in config); ecosyste.ms answers browser user agents with 402 (projects.py sends curl's user agent to ecosyste.ms); Codeberg answers a Chrome/131 UA with 403 "old Chrome version", so forges get a neutral UA.
-- camoufox: correct "about 100 mb" in browser.py (2.41 GB here; the camoufox-159 zip alone is 1,266 MB per sweep 3) and `DOWNLOAD_WAIT_S=90`, which cannot cover a first download (status 2026-11-27: browser.py says about 1.3 gb to download and 2.4 gb on disk; the wait and the install folder stay open). move the install into the data folder by setting `camoufox.pkgman.INSTALL_DIR` before the first launch [whether every camoufox code path reads it at call time: unverified].
+- camoufox: correct "about 100 mb" in browser.py (2.41 GB here; the camoufox-159 zip alone is 1,266 MB per sweep 3) and `DOWNLOAD_WAIT_S=90`, which cannot cover a first download (status 2026-11-27: browser.py says about 1.3 gb to download and 2.4 gb on disk; status 2026-11-28: a read that needs the browser waits only while the download's pace says it ends in time, and the reply and engines_status show how far it got). move the install into the data folder by setting `camoufox.pkgman.INSTALL_DIR` before the first launch (checked 2026-11-28: camoufox 0.5.9 binds the folder at import in four modules, and `remove_incompatible_data` deletes a folder that holds files but no `.0.5_FLAG`, so setting it later moves nothing; the install stays where camoufox puts it).
 
 effort: S each. where: inside (engines/grepapp.py, repo/, engines/openalex.py, net.py, browser.py, uv.lock). from: sweeps 2, 3 and 4.
 
@@ -129,6 +131,8 @@ effort: M. where: inside (files.py, crawl.py, links.py). from: Crawl4AI, SearXNG
 
 status 2026-11-26: partly done. the `europepmc` engine (in the new `medical` set) and the `paper` tool: metadata from citation tags, crossref, openalex, europe pmc and arxiv, and the open full text through the article page, openalex, semantic scholar, pmc's jats (ncbi efetch, then europe pmc), biorxiv and medrxiv, arxiv, core and an author's copy. unpaywall is left out on purpose (it wants an email address in every request). open: doaj, openaire, the regional sources, paper_graph, code for a paper, venue flags.
 
+status 2026-11-28: the regional sources are engines in the `science` set's rows of their languages: jstage (ja), cyberleninka (ru), hal (fr), scielo (es, pt); dblp (paying its anubis toll), inspire and zbmath joined its `*` row next to europepmc, and datacite is asked by name. open: doaj (its ranking looked weak: check it first), openaire, cinii, google scholar (not checked), paper_graph, code for a paper, venue flags.
+
 why: the science set is pubmed, arxiv, openalex and crossref, with semanticscholar by name. nothing in it searches full text, finds the open-access PDF of a DOI, covers Japanese, Russian, Portuguese or Spanish literature, walks citations or links a paper to its code.
 
 how:
@@ -146,7 +150,9 @@ effort: M (S per engine, M for paper_graph). where: inside (engines/, a paper_gr
 
 #### 7. dates and freshness on hits and pages
 
-why: `Hit` carries title, URL, snippet and engines, and no date. `Page.date` is trafilatura's guess, which dated Wikipedia's World War II article 2001-11-10 (TODO.md); an author guess the page does not back ("Authority control databases" on the same article) is dropped since 2026-11-24, a date is not checked. `time=` is applied by some engines only, and the reply cannot say how many hits are dated. one `CACHE_TTL_S` (86,400 s) keeps news and prices as long as a manual.
+status 2026-11-28: `Page.date` is kept only when the page declares the date in its metadata (a meta tag, JSON-LD or a `<time datetime>` element); trafilatura's guess is dropped (`fetch._backed_date`). open: everything in the list below.
+
+why: `Hit` carries title, URL, snippet and engines, and no date. `Page.date` was trafilatura's guess, which dated Wikipedia's World War II article 2001-11-10; an author guess the page does not back ("Authority control databases" on the same article) is dropped since 2026-11-24, a date was not checked until 2026-11-28. `time=` is applied by some engines only, and the reply cannot say how many hits are dated. one `CACHE_TTL_S` (86,400 s) keeps news and prices as long as a manual.
 
 how:
 - `Hit.date` and `date_source` (engine API field, parsed from the snippet, or none); "dated N/M" in the summary; a note when `time=` is set and most hits are undated.
@@ -159,6 +165,8 @@ effort: M. where: inside (models.py, search.py, fetch.py, state.py). from: free-
 #### 8. news engines and a news set
 
 status 2026-11-26: done for google news and bing news (the `news` set), with google's link decoding as described below: fetch reads a google news link as the publisher's page and cites its url. open: gdelt, duckduckgo news, tagesschau.
+
+status 2026-11-28: done for gdelt (in the `news` set for `lang: "en"`, 30 s apart in `ENGINE_GAPS`: it answered 11 of 12 requests 20 s to 3 minutes apart with http 429) and tagesschau (for `lang: "de"`; its api reaches back 30 days). open: duckduckgo news.
 
 why: weltsuche has no news engine; `time: "day"` on the web engines is the only freshness tool (playbooks.md, "news and fresh things").
 
@@ -230,7 +238,11 @@ effort: M. where: inside (projects.py). from: sweep 2 (SimRepo, Sourcegraph, MCP
 
 #### 12. touchdown 1: capture a page's API calls and replay them
 
-status 2026-11-26: the light part is done. `inspect(url, wait_s, match, max_calls)` records a page's xhr and fetch calls in camoufox, each with a `replay` for http_request; cookie values become `{cookie:NAME}` and other secrets `{withheld:NAME}`, which http_request fills in only for that session and the host they were captured on, from this process's memory. open: the capture store with HAR files, `from_capture`, websocket frames, `wait_for` and `search=`, the in-page fetch, the script scan, the handoff files.
+status 2026-11-26: the light part is done. `inspect(url, wait_s, match, max_calls)` records a page's xhr and fetch calls in camoufox, each with a `replay` for http_request; cookie values become `{cookie:NAME}` and other secrets `{withheld:NAME}`, which http_request fills in only for that session and the host they were captured on, from this process's memory.
+
+status 2026-11-28: the heavier half is done too. websockets (10 a page, the first 200 frames each kept, 4 shown), `wait_for` (a response url, up to 30 s) and `search=` (the searchbox role, then an input named q, query, search, s, keyword, keywords or term). each inspect is kept in `captures/<id>/` in the data folder, the newest 10: capture.json, capture.har (HAR 1.2, bodies up to 1 MiB each and 20 MiB a capture), cookies.txt (Netscape's format, the site's cookies) and user-agent.txt, the handoff files for gap 15. `inspect(capture="<id>#<n>", part=headers|body|curl|python)` reads a call back (a long body, the curl command and the curl_cffi script go to files beside it, with the values), and `http_request(from_capture="<id>#<n>")` sends it again from disk with only the given arguments changed (`json_body` merged as RFC 7396 says). the replay jar takes cookies within the called host's registrable domain only. checked live: echo.websocket.org's frames, and 14 algolia calls of playwright.dev's search, one of them sent again from new processes. open: the last 30 or so calls kept during every browser rescue, the in-page fetch, endpoint templates, auth hints and GraphQL operation names in the reply, eventsource and the json answers of other resource types, and a patch inside a json array (RFC 7396 replaces an array whole).
+
+status 2026-11-29: the script scan and the storage_state import are built. `inspect(url, scripts=true)` reads the page and up to 8 of its own scripts without running them and lists the api endpoints and the public Algolia, Typesense and Meilisearch keys they name (`script_endpoints`, `search_keys`, each key withheld; scriptscan.py, which sitesearch's Algolia discovery uses too), and stands in when the browser cannot run. `http_request(storage_state=path)` puts the cookies of a Playwright storage_state file into the session's jars for every profile, kept in memory only. the rescue capture, the in-page fetch (`page_fetch`) and the endpoint summary (templates, auth hints, GraphQL names) were built after the line above (TODO.md), so what stays open is eventsource and the json answers of other resource types, and a patch inside a json array.
 
 why: http_request (request.py) sends any request through weltsuche's sessions, profiles and tolls, but the model has to know the endpoint. browser.py records main-frame document responses only, so the API calls a JavaScript app makes stay invisible, and a failed fetch hands the model nothing to continue from.
 
@@ -276,12 +288,14 @@ effort: S-M. where: plugin (agents/, skills/) and app.py. from: free-search-mcp 
 
 #### 15. a separate reverse-engineering MCP from existing servers
 
+status 2026-11-29: not built, as the evaluation of 2026-11-28 (nothing installed) recommends; no new MCP server now: mitmproxy2swagger as a command run when a spec is wanted, from inspect's capture.har; mitmproxy-mcp only once PyPI carries 0.8.x, on python 3.13, per project; Scrapling only if interactive Chromium driving is needed. weltsuche's half is done: inspect writes the handoff files (HAR 1.2, cookies.txt, user-agent.txt; gap 12). what the evaluation found is in the list below, dated.
+
 why: deeper reverse engineering belongs in its own tool, outside weltsuche. capture, replay and spec generation exist as MCP servers already; weltsuche only has to hand over its evidence (gap 12).
 
 how:
-- browser side, Scrapling (BSD-3-Clause, v0.5.1 of 2026-11-04): `uv tool install "scrapling[ai]"`, `scrapling install` (it downloads its browsers; about 1.3 GB according to one blog [unverified]), then `claude mcp add scrapling -s user -- scrapling-mcp` over stdio. the tools that matter: browser_open (also with a cdp_url), browser_fetch (network_idle; solve_cloudflare with a timeout of 60 s or more), browser_network_requests and browser_network_request(id), browser_save_state and browser_load_state. its HTTP mode refuses to start without `--auth-token`. check telemetry and Windows support before adopting it: its docs mention neither [unverified].
-- non-browser clients: mitmproxy 12.3.1 with snapspecter/mitmproxy-mcp v0.8.0 (MIT, 137 stars): get_traffic_summary, search_traffic, inspect_flow (with a curl equivalent), replay_flow through curl_cffi, extract_session_variable, get_api_patterns, export_openapi_spec, detect_auth_pattern, generate_scraper_code(target_framework="curl_cffi"); skip fuzz_endpoint. `mitmdump --mode local:<exe>` captures one Windows process [admin rights or WinDivert: unverified]; issue #8270 (WebSockets in Windows local mode) is open. never put camoufox behind it: the proxy opens its own TLS connection, so the site sees mitmproxy's ClientHello instead of Firefox's.
-- specs: `mitmproxy2swagger -i capture.har -o spec.yml -p https://api.site.example`, edit, run again; keep `--examples` and `--headers` off, since they copy values into the spec.
+- browser side, Scrapling (BSD-3-Clause, v0.5.1 of 2026-11-04): `uv tool install "scrapling[ai]"`, `scrapling install` (it downloads Playwright's Chromium, checked 2026-11-28; about 1.3 GB according to one blog [unverified]), then `claude mcp add scrapling -s user -- scrapling-mcp` over stdio. the tools that matter: browser_open (also with a cdp_url), browser_fetch (network_idle; solve_cloudflare with a timeout of 60 s or more), browser_network_requests and browser_network_request(id), browser_save_state and browser_load_state. its HTTP mode refuses to start without `--auth-token`. checked 2026-11-28: 17 MCP tools, no telemetry found, Windows not in its CI, network requests kept in memory only, no websockets, no HAR or cookies.txt export.
+- non-browser clients: mitmproxy 12.3.1 with snapspecter/mitmproxy-mcp v0.8.0 (MIT, 137 stars; 0.8.0 is on GitHub since 2026-11-06, while PyPI has 0.6.1, which requires python below 3.14, checked 2026-11-28; 25 tools; its sqlite store is never pruned): get_traffic_summary, search_traffic, inspect_flow (with a curl equivalent), replay_flow through curl_cffi, extract_session_variable, get_api_patterns, export_openapi_spec, detect_auth_pattern, generate_scraper_code(target_framework="curl_cffi"); skip fuzz_endpoint. `mitmdump --mode local:<exe>` captures one Windows process through WinDivert, which runs privileged (a UAC prompt, checked 2026-11-28); issue #8270 (WebSockets in Windows local mode) is open. never put camoufox behind it: the proxy opens its own TLS connection, so the site sees mitmproxy's ClientHello instead of Firefox's.
+- specs: `mitmproxy2swagger -i capture.har -o spec.yml -p https://api.site.example`, edit, run again; keep `-e` (`--examples`) and `-hd` (`--headers`) off, since in 0.15.0 they copy the real values into the spec (checked 2026-11-28).
 - optional: reverse-api-engineer (MIT, v0.16.0) writes a typed client from a HAR. it starts agent sessions of its own, which ignore Claude Code's settings and CLAUDE.md by default: extra tokens, and the generated code runs locally, so review it.
 - Playwright MCP (Apache-2.0, 0.0.86) stays the interactive browser for logins and forms (reference.md lists it). no Chrome or Edge is installed here, so run it with `--browser firefox` after `npx playwright install firefox`, and never auto-approve browser_run_code_unsafe, which its README calls RCE-equivalent.
 - leave out: unbrowse (telemetry on by default; routes from other people's nodes cost fees), CloakBrowser (a closed Chromium build that needs a license key for every launch and calls cloakbrowser.dev), browser-use (`ANONYMIZED_TELEMETRY` on by default, needs Chrome), chrome-devtools-mcp (usage statistics on by default, Chrome only), Sourcebot v6 (telemetry cannot be turned off).
@@ -320,6 +334,8 @@ how:
 effort: M. where: inside (search.py, research.py, engines/brave.py). from: free-search-mcp, wigolo, ddgs, Jina node-DeepResearch, SearXNG (scoring), mcp-searxng, 4get, Brave Search MCP.
 
 #### 18. adaptive pacing, quota headers and parser drift warnings
+
+status 2026-11-28: the first two items are built. each engine's searches are paced: a rate limit or a block doubles the engine's gap up to `PACING_MAX_GAP_S` (300 s), `PACING_EASE_AFTER` (10) searches without one halve it, shared by every process through state.db (sqlite), and engines_status lists the paced engines. one quota reader in net.py (`net.quota`) reads `RateLimit`, `RateLimit-Remaining`, `X-RateLimit-*` and discogs' headers and rests an engine or host whose quota is spent before the 429 comes. open: the drift watch (TODO.md: its two api shapes need one live look each first), the hedged rescue and the copy of sweep 4's probes.
 
 why: spacing is fixed: `ENGINE_GAP_S` 5 s plus 0.4 to 1.6 s of jitter, rests of 600, 3,600 and 120 s. brave, duckduckgo and yandex rested quickly while five sessions searched (2026-09-29); brave got a fixed gap of its own, `ENGINE_GAPS` (15 s, as google_news), which config.example.py calls only a floor. several APIs announce their remaining quota in headers that only some modules read.
 
@@ -372,9 +388,11 @@ effort: S. where: inside (engines/patents.py, a "patents" set or the science set
 
 status 2026-11-26: partly done: the `openlibrary` engine (the `books` set). open: open library's search inside books, the internet archive, the dnb's sru. google books stays out (keyless quota 0, 2026-11-26).
 
+status 2026-11-28: done. openlibrary_inside (open library's search inside books) and internetarchive (archive.org's texts by catalogue record) joined openlibrary in the `books` set, and dnb (the german national library's sru) its row for `lang: "de"`. the full-text index has no page numbers (open library's own code, 2026-11-28), so a hit opens the scan with archive.org's search for the phrase, as open library's own results do; the link in the how below is corrected to that.
+
 why: there is no book engine, and only the full text of scanned books answers "which book contains this sentence".
 
-how: Open Library `GET https://openlibrary.org/search.json?q=&fields=key,title,author_name,first_publish_year,isbn,ia,ebook_access,language&limit=20` and `GET https://openlibrary.org/search/inside.json?q="<quote>"` (5,059 hits for "Hans Castorp"; a hit opens as `https://archive.org/details/<ia>/page/n<page>`). its docs allow 1 request a second without identification and 3 with it (name the application, never a person). Internet Archive `https://archive.org/advancedsearch.php?q=title:(<q>)&fl[]=identifier&fl[]=title&rows=50&output=json` covers books, audio, video and software. the German National Library's SRU for de, at and ch: `https://services.dnb.de/sru/dnb?version=1.1&operation=searchRetrieve&query=tit=<title>&recordSchema=oai_dc&maximumRecords=20` (916 records in the test). leave out Google Books without a key and Anna's Archive (see "not to build on").
+how: Open Library `GET https://openlibrary.org/search.json?q=&fields=key,title,author_name,first_publish_year,isbn,ia,ebook_access,language&limit=20` and `GET https://openlibrary.org/search/inside.json?q="<quote>"` (5,059 hits for "Hans Castorp"; a hit opens as `https://archive.org/details/<ia>?q=<phrase>`, since the index knows no page: corrected 2026-11-28, the sweep had `/page/n<page>`). its docs allow 1 request a second without identification and 3 with it (name the application, never a person). Internet Archive `https://archive.org/advancedsearch.php?q=title:(<q>)&fl[]=identifier&fl[]=title&rows=50&output=json` covers books, audio, video and software. the German National Library's SRU for de, at and ch: `https://services.dnb.de/sru/dnb?version=1.1&operation=searchRetrieve&query=tit=<title>&recordSchema=oai_dc&maximumRecords=20` (916 records in the test). leave out Google Books without a key and Anna's Archive (see "not to build on").
 
 effort: S. where: inside (engines/). from: SearXNG (openlibrary), sweep 4.
 
@@ -399,6 +417,8 @@ effort: M. where: inside (search.py, config.example.py). from: Brave Search MCP,
 #### 25. images
 
 status 2026-11-26: partly done: the `bing_images` engine (the `images` set), asked first as safari, since chrome got empty answers and decoy images. open: openverse, wikimedia commons, thumbnails as image content.
+
+status 2026-11-28: done for openverse (pages of 20 for anonymous clients, rested by its retry-after on a 5xx) and wikicommons (images only, `filetype:bitmap|drawing`), both in the `images` set with each image's licence. open: thumbnails as image content.
 
 why: there is no image search, which product identification, places and diagrams need.
 

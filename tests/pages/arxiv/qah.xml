@@ -1,0 +1,120 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<feed xmlns:opensearch="http://a9.com/-/spec/opensearch/1.1/" xmlns:arxiv="http://arxiv.org/schemas/atom" xmlns="http://www.w3.org/2005/Atom">
+  <id>https://arxiv.org/api/Q0+dNBr0uUWmVLLUwP4hAchDlBk</id>
+  <title>arXiv Query: search_query=all:quantum AND all:anomalous AND all:Hall AND all:effect AND all:magnetic AND all:topological AND all:insulator&amp;id_list=&amp;start=0&amp;max_results=3</title>
+  <updated>2026-11-28T13:35:20Z</updated>
+  <link href="https://arxiv.org/api/query?search_query=all:quantum+AND+(all:anomalous+AND+(all:Hall+AND+(all:effect+AND+(all:magnetic+AND+(all:topological+AND+all:insulator)))))&amp;start=0&amp;max_results=3&amp;id_list=" type="application/atom+xml"/>
+  <opensearch:itemsPerPage>2</opensearch:itemsPerPage>
+  <opensearch:totalResults>550</opensearch:totalResults>
+  <opensearch:startIndex>0</opensearch:startIndex>
+  <entry>
+    <id>http://arxiv.org/abs/1409.6715v4</id>
+    <title>Quantum anomalous Hall effect in magnetic topological insulators</title>
+    <updated>2015-06-22T18:57:15Z</updated>
+    <link href="https://arxiv.org/abs/1409.6715v4" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/1409.6715v4" rel="related" type="application/pdf" title="pdf"/>
+    <summary>The search for topologically non-trivial states of matter has become an important goal for condensed matter physics. Here, we give a theoretical introduction to the quantum anomalous Hall (QAH) effect based on magnetic topological insulators in two-dimension (2D) and three-dimension (3D). In 2D topological insulators, magnetic order breaks the symmetry between the counter-propagating helical edge states, and as a result, the quantum spin Hall effect can evolve into the QAH effect. In 3D, magnetic order opens up a gap for the topological surface states, and chiral edge state has been predicted to exist on the magnetic domain walls. We present the phase diagram in thin films of a magnetic topological insulator and review the basic mechanism of ferromagnetic order in magnetically doped topological insulators. We also review the recent experimental observation of the QAH effect. We discuss more recent theoretical work on the coexistence of the helical and chiral edge states, multi-channel chiral edge states, the theory of the plateau transition, and the thickness dependence in the QAH effect.</summary>
+    <category term="cond-mat.mes-hall" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cond-mat.mtrl-sci" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cond-mat.str-el" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2014-09-23T19:54:04Z</published>
+    <arxiv:comment>13 pages, 11 figures. Invited Review to Physica Scripta, Nobel Physica Symposium on New Forms of Matter: Topological Insulators and Superconductors</arxiv:comment>
+    <arxiv:primary_category term="cond-mat.mes-hall"/>
+    <arxiv:journal_ref>Phys. Scr. T164, 014003 (2015)</arxiv:journal_ref>
+    <author>
+      <name>Jing Wang</name>
+    </author>
+    <author>
+      <name>Biao Lian</name>
+    </author>
+    <author>
+      <name>Shou-Cheng Zhang</name>
+    </author>
+    <arxiv:doi>10.1088/0031-8949/2015/T164/014003</arxiv:doi>
+    <link rel="related" href="https://doi.org/10.1088/0031-8949/2015/T164/014003" title="doi"/>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/1605.08829v1</id>
+    <title>Experimental Observation of the Quantum Anomalous Hall Effect in a Magnetic Topological Insulator</title>
+    <updated>2016-05-28T01:45:20Z</updated>
+    <link href="https://arxiv.org/abs/1605.08829v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/1605.08829v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>The quantized version of the anomalous Hall effect has been predicted to occur in magnetic topological insulators, but the experimental realization has been challenging. Here, we report the observation of the quantum anomalous Hall (QAH) effect in thin films of Cr-doped (Bi,Sb)2Te3, a magnetic topological insulator. At zero magnetic field, the gate-tuned anomalous Hall resistance reaches the predicted quantized value of h/e^2,accompanied by a considerable drop of the longitudinal resistance. Under a strong magnetic field, the longitudinal resistance vanishes whereas the Hall resistance remains at the quantized value. The realization of the QAH effect may lead to the development of low-power-consumption electronics.</summary>
+    <category term="cond-mat.mes-hall" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2016-05-28T01:45:20Z</published>
+    <arxiv:comment>11 pages, 4 figures</arxiv:comment>
+    <arxiv:primary_category term="cond-mat.mes-hall"/>
+    <arxiv:journal_ref>Science 340, 167 (2013)</arxiv:journal_ref>
+    <author>
+      <name>Cui-Zu Chang</name>
+    </author>
+    <author>
+      <name>Jinsong Zhang</name>
+    </author>
+    <author>
+      <name>Xiao Feng</name>
+    </author>
+    <author>
+      <name>Jie Shen</name>
+    </author>
+    <author>
+      <name>Zuocheng Zhang</name>
+    </author>
+    <author>
+      <name>Minghua Guo</name>
+    </author>
+    <author>
+      <name>Kang Li</name>
+    </author>
+    <author>
+      <name>Yunbo Ou</name>
+    </author>
+    <author>
+      <name>Pang Wei</name>
+    </author>
+    <author>
+      <name>Li-Li Wang</name>
+    </author>
+    <author>
+      <name>Zhong-Qing Ji</name>
+    </author>
+    <author>
+      <name>Yang Feng</name>
+    </author>
+    <author>
+      <name>Shuaihua Ji</name>
+    </author>
+    <author>
+      <name>Xi Chen</name>
+    </author>
+    <author>
+      <name>Jinfeng Jia</name>
+    </author>
+    <author>
+      <name>Xi Dai</name>
+    </author>
+    <author>
+      <name>Zhong Fang</name>
+    </author>
+    <author>
+      <name>Shou-Cheng Zhang</name>
+    </author>
+    <author>
+      <name>Ke He</name>
+    </author>
+    <author>
+      <name>Yayu Wang</name>
+    </author>
+    <author>
+      <name>Li Lu</name>
+    </author>
+    <author>
+      <name>Xu-Cun Ma</name>
+    </author>
+    <author>
+      <name>Qi-Kun Xu</name>
+    </author>
+    <arxiv:doi>10.1126/science.1234414</arxiv:doi>
+    <link rel="related" href="https://doi.org/10.1126/science.1234414" title="doi"/>
+  </entry>
+</feed>

@@ -119,8 +119,7 @@ def parse_path(path):
     text = str(path).strip()
     if len(text) > MAX_JSON_PATH:
         raise PathError(f"json_path is {len(text):,} characters; at most {MAX_JSON_PATH:,}")
-    if text.startswith("$"):
-        text = text[1:]
+    text = text.removeprefix("$")
     steps, pos = [], 0
     while pos < len(text):
         m = _STEP.match(text, pos)

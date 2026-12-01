@@ -1,4 +1,9 @@
-"""not evil, an onion search engine, through tor (onion.py)."""
+"""not evil, an onion search engine, through tor (onion.py), at HOME.
+checked through tor on 2026-11-28, two other doors to it were left out: the
+address the clear-web page notevil.website gives (notevilugs2d6…) is on
+ahmia's abuse list, and anubis (anubisrmxruiuxyw…) serves this same index,
+the same hits for the same query, with ads that all link addresses on that
+list."""
 
 from selectolax.lexbor import LexborHTMLParser
 

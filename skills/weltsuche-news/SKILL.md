@@ -1,6 +1,6 @@
 ---
 name: weltsuche-news
-description: use when a task needs news or anything dated - what happened today, this week or in a period, recent coverage of a company, person or event, how different countries report a story, a press release, the date a page was published, an old or removed version of a page, an article that has since changed or gone (404), or a page as it looked on a given day in the wayback machine or archive.today. tools - search with engines news (google_news, bing_news) and time, dork_search news preset, research, fetch with route wayback or archive_today, http_request on the wayback cdx api.
+description: use when a task needs news or anything dated - what happened today, this week or in a period, recent coverage of a company, person or event, how different countries report a story, a press release, the date a page was published, an old or removed version of a page, an article that has since changed or gone (404), or a page as it looked on a given day in the wayback machine or archive.today. tools - search with engines news (google_news, bing_news, gdelt, tagesschau) and time, dork_search news preset, research, fetch with route wayback or archive_today, http_request on the wayback cdx api.
 ---
 
 # weltsuche: news and archived pages
@@ -8,11 +8,20 @@ description: use when a task needs news or anything dated - what happened today,
 ## news
 
 `engines: ["news"]` asks google news and bing news of the query's
-language and country. `time` (`day`, `week`, `month`, `year`) works on
-both, except that bing news has no year filter and says so. google news
-links are google redirects with the publisher in the snippet; bing news
-gives the publishers' own links. `fresh: true` on the fetches skips the
-day-long cache.
+language and country; with `lang: "de"` also tagesschau, and gdelt
+when named (`engines: ["gdelt"]`). `time` (`day`, `week`, `month`, `year`) works on all of them,
+except that bing news has no year filter and says so; gdelt and tagesschau
+reach back three months and 30 days, so a longer `time` covers their whole
+window. google news links are google redirects with the publisher in the
+snippet; bing news gives the publishers' own links. `fresh: true` on the
+fetches skips the day-long cache.
+
+gdelt searches its english translations of news in 65 languages: one
+english query finds the outlets of every country, and its operators narrow
+it (`flood sourcelang:german`, `sourcecountry:austria`, `domain:`). it
+refuses most requests (11 of 12 and then 4 of 4 answered http 429 on
+2026-11-28), so it is in no set; ask it by name and expect a rest. tagesschau gives the ard's stories
+first, then videos whose snippet names the stream for a transcriber.
 
 the same story reads differently per country: one query per language in
 one call, each written natively, with `region` where a language has
@@ -58,7 +67,7 @@ a week of coverage in three countries:
 {"tool": "research", "queries": [
   {"query": "Volkswagen Werksschließung", "lang": "de", "engines": ["news"], "time": "week"},
   {"query": "Volkswagen plant closure", "lang": "en", "engines": ["news"], "time": "week"},
-  {"query": "大众 工厂 关闭", "lang": "zh", "engines": ["news"], "time": "week"}], "read": 6, "focus": "auto"}
+  {"query": "大众 工厂 关闭", "lang": "zh", "engines": ["news"], "time": "week"}], "read": 4, "focus": "auto"}
 ```
 
 a page as it was in june 2019:

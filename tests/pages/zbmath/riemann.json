@@ -1,0 +1,417 @@
+{
+ "result": [
+  {
+   "biographic_references": [],
+   "contributors": {
+    "authors": [
+     {
+      "aliases": [],
+      "checked": "1",
+      "codes": [
+       "csordas.george"
+      ],
+      "name": "Csordas, George"
+     },
+     {
+      "aliases": [],
+      "checked": "1",
+      "codes": [
+       "varga.richard-s"
+      ],
+      "name": "Varga, Richard S."
+     }
+    ],
+    "author_references": [],
+    "editors": []
+   },
+   "database": "Zbl",
+   "datestamp": "0001-01-01T00:00:00Z",
+   "document_type": {
+    "code": "j",
+    "description": "journal article"
+   },
+   "editorial_contributions": [
+    {
+     "language": "English",
+     "reviewer": {
+      "author_code": "briggs.william-e",
+      "reviewer_id": "204",
+      "name": "William E. Briggs",
+      "sign": "William E. Briggs (Boulder)"
+     },
+     "text": "zbMATH Open Web Interface contents unavailable due to conflicting licenses.",
+     "contribution_type": "editorial"
+    }
+   ],
+   "id": 4160870,
+   "identifier": "0707.11062",
+   "keywords": [
+    "real entire function",
+    "real zeros",
+    "Riemann \\(\\xi \\)-function",
+    "Riemann hypothesis",
+    "Laguerre-Pólya class"
+   ],
+   "language": {
+    "languages": [
+     "English"
+    ],
+    "addition": [
+     null
+    ]
+   },
+   "license": [],
+   "links": [
+    {
+     "identifier": "10.1016/0196-8858(90)90013-O",
+     "type": "doi",
+     "url": "https://doi.org/10.1016/0196-8858(90)90013-O"
+    }
+   ],
+   "msc": [
+    {
+     "code": "11M26",
+     "scheme": "msc2020",
+     "text": "Nonreal zeros of \\(\\zeta (s)\\) and \\(L(s, \\chi)\\); Riemann and other hypotheses"
+    },
+    {
+     "code": "11M06",
+     "scheme": "msc2020",
+     "text": "\\(\\zeta (s)\\) and \\(L(s, \\chi)\\)"
+    },
+    {
+     "code": "30D20",
+     "scheme": "msc2020",
+     "text": "Entire functions of one complex variable (general theory)"
+    }
+   ],
+   "references": [
+    {
+     "doi": "zbMATH Open Web Interface contents unavailable due to conflicting licenses.",
+     "position": "zbMATH Open Web Interface contents unavailable due to conflicting licenses.",
+     "text": "zbMATH Open Web Interface contents unavailable due to conflicting licenses.",
+     "zbmath": {
+      "author_codes": [
+       "boas.ralph-philip-jun"
+      ],
+      "document_id": 3093575,
+      "msc": [
+       "30-01",
+       "30-02",
+       "30D30"
+      ],
+      "prefix": "Zbl",
+      "series_id": 4240,
+      "year": "1954"
+     }
+    }
+   ],
+   "source": {
+    "book": [],
+    "pages": "328-357",
+    "series": [
+     {
+      "acronym": null,
+      "issn": [
+       {
+        "number": "0196-8858",
+        "type": "print"
+       }
+      ],
+      "issue": "3",
+      "issue_id": 175139,
+      "parallel_title": null,
+      "part": null,
+      "publisher": "Elsevier (Academic Press), San Diego, CA",
+      "series_id": 831,
+      "short_title": "Adv. Appl. Math.",
+      "title": "Advances in Applied Mathematics",
+      "volume": "11",
+      "year": "1990"
+     }
+    ],
+    "source": "Adv. Appl. Math. 11, No. 3, 328-357 (1990)."
+   },
+   "states": [
+    [
+     "o",
+     "has open version"
+    ],
+    [
+     "r",
+     "item has references"
+    ],
+    [
+     "c",
+     "is cited"
+    ]
+   ],
+   "title": {
+    "addition": null,
+    "original": null,
+    "subtitle": null,
+    "title": "Necessary and sufficient conditions and the Riemann hypothesis"
+   },
+   "year": "1990",
+   "zbmath_url": "https://zbmath.org/4160870"
+  },
+  {
+   "biographic_references": [],
+   "contributors": {
+    "authors": [
+     {
+      "aliases": [],
+      "checked": "1",
+      "codes": [
+       "odlyzko.andrew-m"
+      ],
+      "name": "Odlyzko, Andrew M."
+     }
+    ],
+    "author_references": [],
+    "editors": []
+   },
+   "database": "Zbl",
+   "datestamp": "0001-01-01T00:00:00Z",
+   "document_type": {
+    "code": "a",
+    "description": "serial article"
+   },
+   "editorial_contributions": [
+    {
+     "language": "English",
+     "reviewer": {
+      "author_code": null,
+      "reviewer_id": "3280",
+      "name": "Winfried B. Müller",
+      "sign": "W.B.Müller (Klagenfurt)"
+     },
+     "text": "[For the entire collection see Zbl 0752.00049.]\n\n\nThe paper gives an excellent survey on relations between primes, quantum chaos and computers.\n\n\nOut from a historical sketch it is shown how primes are connected to the Riemann zeta function. Euclid proved that there are infinitely many primes, and Euler proved that the sum of their reciprocals diverges. Finally the prime number theorem was established (Gauss, Legendre, Hadamard, de la Valleé Poussin) and Riemann's observation that the zeros of the zeta function determine the distribution of primes put the interest on the zeros of the zeta function. The Riemann hypothesis describing the position of the nontrivial zeros of the zeta function all on a ``critical line'' motivated extensive computer calculations. In 1986 J. van de Lune et al. proved the Riemann hypothesis for the first \\(1.5\\times 10^ 9\\) zeros on a Cyber 205 computer. The most efficient algorithm to calculate zeros of the zeta function has been given by the author and A. Schönhage in 1988.",
+     "contribution_type": "review"
+    }
+   ],
+   "id": 177274,
+   "identifier": "0779.11064",
+   "keywords": [
+    "survey",
+    "primes",
+    "quantum chaos",
+    "Riemann zeta function",
+    "prime number theorem",
+    "Riemann hypothesis",
+    "nontrivial zeros"
+   ],
+   "language": {
+    "languages": [
+     "English"
+    ],
+    "addition": [
+     null
+    ]
+   },
+   "license": [],
+   "links": [
+    {
+     "identifier": "A002410",
+     "type": "oeis",
+     "url": "https://oeis.org/A002410"
+    }
+   ],
+   "msc": [
+    {
+     "code": "11Y11",
+     "scheme": "msc2020",
+     "text": "Primality"
+    },
+    {
+     "code": "11-02",
+     "scheme": "msc2020",
+     "text": "Research exposition (monographs, survey articles) pertaining to number theory"
+    },
+    {
+     "code": "11N05",
+     "scheme": "msc2020",
+     "text": "Distribution of primes"
+    },
+    {
+     "code": "11M06",
+     "scheme": "msc2020",
+     "text": "\\(\\zeta (s)\\) and \\(L(s, \\chi)\\)"
+    },
+    {
+     "code": "11M26",
+     "scheme": "msc2020",
+     "text": "Nonreal zeros of \\(\\zeta (s)\\) and \\(L(s, \\chi)\\); Riemann and other hypotheses"
+    }
+   ],
+   "references": [],
+   "source": {
+    "book": [
+     {
+      "book_id": 107942,
+      "isbn": [],
+      "publisher": "Washington, DC: Board on Mathematical Sciences",
+      "year": "1990"
+     }
+    ],
+    "pages": "35-46",
+    "series": [],
+    "source": "Number theory, Proc. Symp., Washington/DC (USA) 1989, 35-46 (1990)."
+   },
+   "states": [
+    [
+     "s",
+     "item with single author"
+    ],
+    [
+     "c",
+     "is cited"
+    ]
+   ],
+   "title": {
+    "addition": null,
+    "original": null,
+    "subtitle": null,
+    "title": "Primes, quantum chaos, and computers"
+   },
+   "year": "1990",
+   "zbmath_url": "https://zbmath.org/177274"
+  },
+  {
+   "biographic_references": [],
+   "contributors": {
+    "authors": [
+     {
+      "aliases": [],
+      "checked": "0",
+      "codes": [
+       "srednicki.mark"
+      ],
+      "name": "Srednicki, Mark"
+     }
+    ],
+    "author_references": [],
+    "editors": []
+   },
+   "database": "Zbl",
+   "datestamp": "2011-08-19T13:06:34Z",
+   "document_type": {
+    "code": "j",
+    "description": "journal article"
+   },
+   "editorial_contributions": [
+    {
+     "language": "English",
+     "reviewer": {
+      "author_code": null,
+      "reviewer_id": null,
+      "name": null,
+      "sign": null
+     },
+     "text": "Summary: The local Riemann hypothesis states that the zeros of the Mellin transform of a harmonic-oscillator eigenfunction (on a real or \\(p\\)-adic configuration space) have real part 1/2. For the real case, we show that the imaginary parts of these zeros are the eigenvalues of the Berry-Keating Hamiltonian \\(\\hat H_{BK} = (\\hat x \\hat p + \\hat p \\hat x)/2\\) projected onto the subspace of oscillator eigenfunctions of a lower level. This gives a spectral proof of the local Riemann hypothesis for the reals, in the spirit of the Hilbert-Pólya conjecture. The \\(p\\)-adic case is also discussed.",
+     "contribution_type": "summary"
+    }
+   ],
+   "id": 5940656,
+   "identifier": "1221.81061",
+   "keywords": [],
+   "language": {
+    "languages": [
+     "English"
+    ],
+    "addition": [
+     null
+    ]
+   },
+   "license": [],
+   "links": [
+    {
+     "identifier": "10.1088/1751-8113/44/30/305202",
+     "type": "doi",
+     "url": "https://doi.org/10.1088/1751-8113/44/30/305202"
+    },
+    {
+     "identifier": "1104.1850",
+     "type": "arxiv",
+     "url": "https://arxiv.org/abs/1104.1850"
+    }
+   ],
+   "msc": [
+    {
+     "code": "81Q05",
+     "scheme": "msc2020",
+     "text": "Closed and approximate solutions to the Schrödinger, Dirac, Klein-Gordon and other equations of quantum mechanics"
+    },
+    {
+     "code": "11M26",
+     "scheme": "msc2020",
+     "text": "Nonreal zeros of \\(\\zeta (s)\\) and \\(L(s, \\chi)\\); Riemann and other hypotheses"
+    }
+   ],
+   "references": [],
+   "source": {
+    "book": [],
+    "pages": "Article ID 305202, 9 p.",
+    "series": [
+     {
+      "acronym": null,
+      "issn": [
+       {
+        "number": "1751-8113",
+        "type": "print"
+       },
+       {
+        "number": "1751-8121",
+        "type": "electronic"
+       }
+      ],
+      "issue": "30",
+      "issue_id": 284253,
+      "parallel_title": null,
+      "part": null,
+      "publisher": "IOP Publishing, Bristol",
+      "series_id": 4965,
+      "short_title": "J. Phys. A, Math. Theor.",
+      "title": "Journal of Physics A: Mathematical and Theoretical",
+      "volume": "44",
+      "year": "2011"
+     }
+    ],
+    "source": "J. Phys. A, Math. Theor. 44, No. 30, Article ID 305202, 9 p. (2011)."
+   },
+   "states": [
+    [
+     "s",
+     "item with single author"
+    ],
+    [
+     "o",
+     "has open version"
+    ],
+    [
+     "c",
+     "is cited"
+    ]
+   ],
+   "title": {
+    "addition": null,
+    "original": null,
+    "subtitle": null,
+    "title": "The Berry-Keating Hamiltonian and the local Riemann hypothesis"
+   },
+   "year": "2011",
+   "zbmath_url": "https://zbmath.org/5940656"
+  }
+ ],
+ "status": {
+  "execution": "successful request",
+  "execution_bool": true,
+  "internal_code": "ok",
+  "last_id": null,
+  "nr_total_results": 2048,
+  "nr_request_results": 3,
+  "query_execution_time_in_seconds": 0.1752634048461914,
+  "status_code": 200,
+  "time_stamp": "2026-11-28T13:52:13Z"
+ }
+}

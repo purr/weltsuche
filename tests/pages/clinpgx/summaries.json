@@ -1,0 +1,113 @@
+{
+ "data": [
+  {
+   "objCls": "SummaryAnnotation",
+   "id": 1446903007,
+   "name": "rs7439366 (UGT2B7); codeine (level 3 Dosage)",
+   "levelOfEvidence": {
+    "id": 827923056,
+    "resource": "Level of Evidence",
+    "synonyms": [],
+    "term": "3",
+    "termId": "levelsOfEvidence:827923056",
+    "valid": true
+   },
+   "location": {
+    "displayName": "rs7439366",
+    "genes": [
+     {
+      "objCls": "Gene",
+      "id": "PA361",
+      "symbol": "UGT2B7"
+     }
+    ]
+   },
+   "types": [
+    "Dosage"
+   ],
+   "allelePhenotypes": [
+    {
+     "allele": "CC",
+     "phenotype": "Patients with the CC genotype may require an increased dose of codeine as compared to patients with the TT genotype. Other genetic and clinical factors may also influence dose of codeine. "
+    },
+    {
+     "allele": "CT",
+     "phenotype": "No information is available for the CT genotype. "
+    }
+   ]
+  },
+  {
+   "objCls": "SummaryAnnotation",
+   "id": 1183616718,
+   "name": "CYP2D6*1, CYP2D6*1xN, CYP2D6*2, CYP2D6*2xN, CYP2D6*3, CYP2D6*4, CYP2D6*5, CYP2D6*6, CYP2D6*10, CYP2D6*17, CYP2D6*29, CYP2D6*36, CYP2D6*41; codeine (level 1A Metabolism/PK)",
+   "levelOfEvidence": {
+    "id": 827923052,
+    "resource": "Level of Evidence",
+    "synonyms": [],
+    "term": "1A",
+    "termId": "levelsOfEvidence:827923052",
+    "valid": true
+   },
+   "location": {
+    "displayName": "CYP2D6*1, CYP2D6*2, CYP2D6*3, CYP2D6*4, CYP2D6*5, CYP2D6*6, CYP2D6*10, CYP2D6*17, CYP2D6*29, CYP2D6*36, CYP2D6*41",
+    "genes": [
+     {
+      "objCls": "Gene",
+      "id": "PA128",
+      "symbol": "CYP2D6"
+     }
+    ]
+   },
+   "types": [
+    "Metabolism/PK"
+   ],
+   "allelePhenotypes": [
+    {
+     "allele": "*1",
+     "phenotype": "The CYP2D6*1 allele is assigned as a normal function allele by CPIC. Patients carrying the *1 allele in combination with alleles that result in a normal metabolizer phenotype may have decreased metabolism of codeine as compared to patients carrying two increased function alleles or an increased func"
+    },
+    {
+     "allele": "*1xN",
+     "phenotype": "The CYP2D6*1xN alleles (*1x2 and *1x≥3) are assigned as increased function alleles by CPIC. Patients carrying the *1xN allele in combination with a normal or increased function allele or a decreased function allele with an activity value of 0.5 may have increased metabolism of codeine as compared to"
+    }
+   ]
+  },
+  {
+   "objCls": "SummaryAnnotation",
+   "id": 1451288200,
+   "name": "CYP2D6*1, CYP2D6*1xN, CYP2D6*2, CYP2D6*2xN; codeine; Pain (level 1A Toxicity)",
+   "levelOfEvidence": {
+    "id": 827923052,
+    "resource": "Level of Evidence",
+    "synonyms": [],
+    "term": "1A",
+    "termId": "levelsOfEvidence:827923052",
+    "valid": true
+   },
+   "location": {
+    "displayName": "CYP2D6*1, CYP2D6*2",
+    "genes": [
+     {
+      "objCls": "Gene",
+      "id": "PA128",
+      "symbol": "CYP2D6"
+     }
+    ]
+   },
+   "types": [
+    "Toxicity"
+   ],
+   "allelePhenotypes": [
+    {
+     "allele": "*1",
+     "phenotype": "The CYP2D6*1 allele is assigned as a normal function allele by CPIC. Patients carrying the *1 allele in combination with alleles that result in a normal metabolizer phenotype may have decreased risk of toxicity when treated with codeine as compared to patients carrying two increased function alleles"
+    },
+    {
+     "allele": "*1xN",
+     "phenotype": "The CYP2D6*1xN alleles (*1x2 and *1x≥3) are assigned as increased function alleles by CPIC. Patients carrying a *1xN allele with an activity value of 3 or greater in combination with a normal, increased, decreased or no function allele may have an increased risk of toxicity when treated with codeine"
+    }
+   ]
+  }
+ ],
+ "status": "success"
+}

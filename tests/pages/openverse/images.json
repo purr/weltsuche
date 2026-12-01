@@ -1,0 +1,50 @@
+{
+ "result_count": 240,
+ "page_count": 48,
+ "page_size": 5,
+ "page": 1,
+ "results": [
+  {
+   "id": "979a6645-f438-4718-ba27-50df06fb965a",
+   "title": "Eiffel Tower at dusk 2",
+   "foreign_landing_url": "https://www.flickr.com/photos/29314071@N00/761420786",
+   "url": "https://live.staticflickr.com/1427/761420786_e41d675604_b.jpg",
+   "creator": "franz88",
+   "license": "by-nc-sa",
+   "license_version": "2.0",
+   "provider": "flickr",
+   "source": "flickr",
+   "width": 1024,
+   "height": 937,
+   "mature": false
+  },
+  {
+   "id": "891bf128-60fc-4216-b380-6a5347fffa32",
+   "title": "Eiffel Tower at dusk",
+   "foreign_landing_url": "https://www.flickr.com/photos/29314071@N00/761420734",
+   "url": "https://live.staticflickr.com/1077/761420734_e7e90e7f09_b.jpg",
+   "creator": "franz88",
+   "license": "by-nc-sa",
+   "license_version": "2.0",
+   "provider": "flickr",
+   "source": "flickr",
+   "width": 685,
+   "height": 1024,
+   "mature": false
+  },
+  {
+   "id": "6506a980-fdf0-47ef-8b56-49f2c38a8c8c",
+   "title": "Eiffel Tower",
+   "foreign_landing_url": "https://www.flickr.com/photos/25509772@N00/15399104561",
+   "url": "https://live.staticflickr.com/3889/15399104561_78609f1f23_b.jpg",
+   "creator": "Eustaquio Santimano",
+   "license": "by-nc-sa",
+   "license_version": "2.0",
+   "provider": "flickr",
+   "source": "flickr",
+   "width": 681,
+   "height": 1024,
+   "mature": false
+  }
+ ]
+}

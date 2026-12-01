@@ -5,7 +5,8 @@
     python -m weltsuche fetch URL             one page, text as it would reach the model
     python -m weltsuche call TOOL '{...}'     one mcp tool with json arguments, its reply as a model gets it
     python -m weltsuche status                engines resting, cache size, tor, where the data lives
-    python -m weltsuche check                 prove the install works, change nothing
+    python -m weltsuche check                 prove the install works, change no setting
+    python -m weltsuche drift                 what searxng and 4get changed in the engines weltsuche shares with them
 
 run from a checkout with `uv run python -m weltsuche ...`; uv builds the
 environment on first use. `--data DIR` picks the data directory (the plugin
@@ -25,7 +26,7 @@ from pathlib import Path
 
 from mcp.server.fastmcp.exceptions import ToolError
 
-from . import engines, proc, settings, ui
+from . import drift, engines, ocr, proc, settings, ui
 from .engines import github
 from .fetch import fetch
 from .runtime import Runtime
@@ -34,7 +35,10 @@ from .server import build, serve
 
 log = logging.getLogger("weltsuche.app")
 
-REQUIRED = ("mcp", "curl_cffi", "trafilatura", "selectolax", "pypdf", "charset_normalizer", "pydantic")
+# onnxruntime is not here: it has no build for macos on intel, where the ocr
+# line of `check` says so instead of failing the install
+REQUIRED = ("mcp", "curl_cffi", "trafilatura", "selectolax", "pypdf", "charset_normalizer", "pydantic", "pypdfium2",
+            "rapidocr", "PIL", "numpy", "olefile", "xlrd")
 
 # exit codes: 0 fine, 1 a check or a command failed, 2 the command line or
 # the config file is wrong (argparse exits 2 for usage errors itself)
@@ -70,7 +74,7 @@ def _arguments(text):
 
 def _parser():
     p = argparse.ArgumentParser(prog="weltsuche", description="multilingual web search and page reading, as an mcp server for claude code")
-    p.add_argument("--data", metavar="DIR", help=f"data directory: config.py, state, cache, cookies, log (default: {settings.DEFAULT_DATA})")
+    p.add_argument("--data", metavar="DIR", help=f"data directory: config.py, state, cache, cookies, ocr models, log (default: {settings.DEFAULT_DATA})")
     p.add_argument("--debug", action="store_true", help="log everything, and to stderr too")
     sub = p.add_subparsers(dest="command", required=True, metavar="COMMAND")
     sub.add_parser("serve", help="run the mcp server over stdio (claude code starts this)")
@@ -94,7 +98,9 @@ def _parser():
     c.add_argument("arguments", nargs="?", default="{}", type=_arguments,
                    help="the arguments as one json object, e.g. '{\"query\": \"uv workspaces\"}'")
     sub.add_parser("status", help="engines resting, cache size, where the data lives")
-    sub.add_parser("check", help="prove the install works, change nothing")
+    sub.add_parser("check", help="prove the install works, change no setting")
+    sub.add_parser("drift", help="what searxng and 4get changed in the engines weltsuche shares with them since the "
+                                 "last look (one api request each); read before debugging a parser")
     return p
 
 
@@ -194,6 +200,12 @@ def check(config, config_path, unknown, data_dir):
         (ui.ok if signed_in else ui.warn)("github", "signed in through the gh cli" if signed_in else
                                           "gh cli missing or not logged in: anonymous, no github_code (gh auth login)")
 
+    try:
+        ui.ok("ocr", ocr.status())
+    except ocr.OcrError as e:
+        # scans and images go unread, everything else works: a warning, not a failed install
+        ui.warn("ocr", str(e))
+
     # the faults load() and Runtime refuse, also for a config that did not come through load()
     problems += [("config", fault) for fault in settings.config_faults(config)]
     # check itself runs uncapped, so the line also says what a command gets
@@ -225,9 +237,15 @@ def _print_search(res):
         (ui.ok if s.ok and s.count else ui.warn)(s.engine, line)
     ui.write("\n")
     for rank, r in enumerate(res.results, 1):
-        ui.write(f"{rank:>2}. {r.title}\n    {r.url}\n    [{', '.join(r.engines)}] {r.snippet[:220]}\n")
+        # a paper's doi, which a hit carries since 2026-11-28, was in the json reply only
+        doi = f"  doi:{r.doi}" if r.doi else ""
+        ui.write(f"{rank:>2}. {r.title}\n    {r.url}{doi}\n    [{', '.join(r.engines)}] {r.snippet[:220]}\n")
     ui.write("\n")
     ui.info("summary", res.summary)
+
+
+# a report line's kind, as ui prints it (drift.Report)
+_LINES = {"ok": ui.ok, "info": ui.info, "warn": ui.warn, "fail": ui.fail}
 
 
 def _print_page(page):
@@ -267,17 +285,26 @@ async def _command(args, config, data_dir):
                 sys.stderr.write(f"weltsuche: call {args.tool}: {e}\n")
                 return FAILED
             blocks = out[0] if isinstance(out, tuple) else out
-            text = "\n".join(b.text for b in blocks if getattr(b, "text", None) is not None)
+            text = "\n".join(t for b in blocks if (t := getattr(b, "text", None)) is not None)
             ui.write(text + "\n")
             # a refused argument or a failed tool is a reply with an error at
             # its top, which exited 0 like an answer (review 2026-11-25)
             return FAILED if _top_error(text) else OK
+        if args.command == "drift":
+            report = await drift.watch(rt, data_dir)
+            for kind, label, detail in report.lines:
+                _LINES[kind](label, detail)
+            return FAILED if report.failed else OK
         # status
         ui.info("data", str(data_dir))
         ui.info("engines", ", ".join(engines.names(config)))
         ui.info("engine sets", ", ".join(config.ENGINE_SETS))
         for name, b in (await rt.engine_breakers()).items():
             (ui.warn if b.open else ui.ok)(name, f"resting {b.seconds_left}s: {b.reason}" if b.open else f"ok, last request {b.last_request_ago_s}s ago")
+        for name, pace in (await rt.breakers.paces()).items():
+            ui.warn(f"{name} paced", f"searches {pace.gap_s:.0f}s apart, up from {pace.floor_s:.0f}s after "
+                                     f"{engines.strikes(pace.strikes)} ({pace.streak} searches since); last: "
+                                     f"{pace.reason}")
         c = await rt.cache.stats()
         ui.info("cache", f"{c['files']} entries, {c['bytes'] / 1e6:.1f} MB")
         ui.info("tor", await rt.onion.status())
@@ -316,6 +343,8 @@ def run(argv=None):
                  config_path)
     if unknown:
         log.warning("settings: %s sets keys weltsuche does not know: %s", config_path, ", ".join(unknown))
+    # the recognizers that download on first use are kept with the rest of the data
+    ocr.use_folder(data_dir / "ocr")
     try:
         if args.command == "check":
             return check(config, config_path, unknown, data_dir)

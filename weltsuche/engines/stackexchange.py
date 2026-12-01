@@ -33,7 +33,8 @@ def to_hit(item, site):
              "accepted" if item.get("is_accepted") else "",
              f"{item.get('answer_count', 0)} answers" if not answer else "",
              "tags: " + ", ".join(item["tags"]) if item.get("tags") else ""]
-    return {"title": html.unescape(item.get("title") or ""), "url": f"https://{site}.com/questions/{item.get('question_id')}",
+    # the id read strictly: an item without it was a hit linking questions/None (test 2026-11-28)
+    return {"title": html.unescape(item.get("title") or ""), "url": f"https://{site}.com/questions/{item['question_id']}",
             "snippet": " · ".join(f for f in facts if f)}
 
 
@@ -59,4 +60,6 @@ async def search(http, query, lang, region, n):
             # it, up to the longest rest weltsuche takes
             await http.breakers.open(NAME, min(int(data["backoff"]), http.config.BREAKER_BLOCK_S),
                                "the stack exchange api asked for a pause")
-        return hits_of(NAME, data.get("items") or [], lambda item: to_hit(item, site))
+        # read strictly: an empty answer has its items list too (seen 2026-11-28), so
+        # one without it is drift, not "no results"
+        return hits_of(NAME, data["items"], lambda item: to_hit(item, site))

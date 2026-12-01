@@ -1,0 +1,215 @@
+{
+ "status": "ok",
+ "message-type": "work-list",
+ "message-version": "1.0.0",
+ "message": {
+  "facets": {},
+  "total-results": 6654717,
+  "items": [
+   {
+    "DOI": "10.70534/fsfl5817",
+    "type": "proceedings-article",
+    "is-referenced-by-count": 0,
+    "title": [
+     "Clinical Utility Index Leveraging Results From Clinical Trial Simulation for Safety and Efficacy Outcomes Derived From Longitudinal Models"
+    ],
+    "author": [
+     {
+      "given": "Brian",
+      "family": "Jermain",
+      "sequence": "first"
+     },
+     {
+      "given": "Karey",
+      "family": "Kowalski",
+      "sequence": "additional"
+     },
+     {
+      "given": "Marlon",
+      "family": "Liyanage",
+      "sequence": "additional"
+     },
+     {
+      "given": "Tim",
+      "family": "Nicholas",
+      "sequence": "additional"
+     }
+    ],
+    "container-title": [
+     "Clinical Utility Index Leveraging Results From Clinical Trial Simulation for Safety and Efficacy Outcomes Derived From Longitudinal Models"
+    ],
+    "issued": {
+     "date-parts": [
+      [
+       2026
+      ]
+     ]
+    },
+    "URL": "https://doi.org/10.70534/fsfl5817"
+   },
+   {
+    "DOI": "10.13188/2373-1044.1000058",
+    "type": "journal-article",
+    "is-referenced-by-count": 0,
+    "title": [
+     "Efficacy and Safety of Low-Dose Aspirin for Venous Ulcers: Randomized Clinical Trial"
+    ],
+    "container-title": [
+     "Journal of Clinical and Investigative Dermatology"
+    ],
+    "original-title": [
+     "Efficacy and Safety of Low-Dose Aspirin for Venous Ulcers: Randomized Clinical Trial"
+    ],
+    "issued": {
+     "date-parts": [
+      [
+       2019,
+       12,
+       30
+      ]
+     ]
+    },
+    "URL": "https://doi.org/10.13188/2373-1044.1000058"
+   },
+   {
+    "DOI": "10.1111/dom.14760/v1/review1",
+    "type": "peer-review",
+    "is-referenced-by-count": 0,
+    "title": [
+     "Review for \"Efficacy and safety outcomes of dulaglutide by baseline HbA1c: A post hoc analysis of the REWIND trial\""
+    ],
+    "issued": {
+     "date-parts": [
+      [
+       2022,
+       2,
+       24
+      ]
+     ]
+    },
+    "URL": "https://doi.org/10.1111/dom.14760/v1/review1"
+   },
+   {
+    "abstract": "<jats:sec id=\"background\"> <jats:title>Background</jats:title> <jats:p>For patients with locally advanced or metastatic urothelial carcinoma (la/mUC), prognosis is poor and effective treatment options are limited. Erdafitinib is an oral fibroblast growth factor receptor (FGFR) kinase inhibitor approved by the FDA for the treatment of adults with la/mUC harboring FGFR alterations whose disease progressed following at least 1 prior line of therapy, including a PD-1 or PD-L(1) inhibitor, based on the phase 3, randomized THOR trial (NCT03390504, Cohort 1).</jats:p></jats:sec>",
+    "DOI": "10.36469/001c.120954",
+    "type": "journal-article",
+    "is-referenced-by-count": 2,
+    "title": [
+     "Matching-Adjusted Indirect Comparison of the Efficacy and Safety of Erdafitinib vs Enfortumab Vedotin in Patients with Locally Advanced Metastatic Urothelial Carcinoma"
+    ],
+    "author": [
+     {
+      "given": "Suzy",
+      "family": "Van Sanden",
+      "sequence": "first"
+     },
+     {
+      "given": "Ayman",
+      "family": "Youssef",
+      "sequence": "additional"
+     },
+     {
+      "given": "Simona",
+      "family": "Baculea",
+      "sequence": "additional"
+     },
+     {
+      "given": "Keith",
+      "family": "Stubbs",
+      "sequence": "additional"
+     }
+    ],
+    "container-title": [
+     "Journal of Health Economics and Outcomes Research"
+    ],
+    "issued": {
+     "date-parts": [
+      [
+       2024,
+       8,
+       20
+      ]
+     ]
+    },
+    "URL": "https://doi.org/10.36469/001c.120954"
+   },
+   {
+    "DOI": "10.1038/s41571-023-00836-0",
+    "type": "journal-article",
+    "is-referenced-by-count": 1,
+    "title": [
+     "THOR provides new data on the efficacy of erdafitinib"
+    ],
+    "author": [
+     {
+      "given": "Diana",
+      "family": "Romero",
+      "sequence": "first"
+     }
+    ],
+    "container-title": [
+     "Nature Reviews Clinical Oncology"
+    ],
+    "issued": {
+     "date-parts": [
+      [
+       2023,
+       11,
+       2
+      ]
+     ]
+    },
+    "URL": "https://doi.org/10.1038/s41571-023-00836-0"
+   },
+   {
+    "abstract": "<jats:title>Abstract</jats:title>\n                  <jats:sec>\n                    <jats:title>Background</jats:title>\n                    <jats:p>Fibroblast growth factor receptors inhibitors (FGFRi) are approved treatments for various malignancies. FGFRi-associated retinopathy is a class effect of FGFRi, including erdafitinib, pemigatinib, infigratinib, and rogaratinib.</jats:p></jats:sec>",
+    "DOI": "10.1093/oncolo/oyag174",
+    "type": "journal-article",
+    "is-referenced-by-count": 1,
+    "title": [
+     "Incidence and outcomes of FGFR inhibitor-associated retinopathy of patients treated with oral erdafitinib across the clinical trial program"
+    ],
+    "author": [
+     {
+      "given": "Anne",
+      "family": "O’Hagan",
+      "sequence": "first"
+     },
+     {
+      "given": "Arlene",
+      "family": "Siefker-Radtke",
+      "sequence": "additional"
+     },
+     {
+      "given": "Yohann",
+      "family": "Loriot",
+      "sequence": "additional"
+     },
+     {
+      "given": "Kris",
+      "family": "Deprince",
+      "sequence": "additional"
+     }
+    ],
+    "container-title": [
+     "The Oncologist"
+    ],
+    "issued": {
+     "date-parts": [
+      [
+       2026,
+       5,
+       13
+      ]
+     ]
+    },
+    "URL": "https://doi.org/10.1093/oncolo/oyag174"
+   }
+  ],
+  "items-per-page": 40,
+  "query": {
+   "start-index": 0,
+   "search-terms": "erdafitinib clinical trial efficacy safety outcomes"
+  }
+ }
+}

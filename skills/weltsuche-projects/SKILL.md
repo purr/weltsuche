@@ -12,7 +12,8 @@ three tools, by how much you already know:
 3. one repository or package in hand: `repo`.
 
 `search` with engine sets fills the gaps: `["code"]` (github, codeberg,
-gitlab; github and gitee for `zh`), `["codesearch"]` (github_code, which
+gitlab; github and gitee for `zh`; github, gitflic, codeberg and gitlab for
+`ru`), `["codesearch"]` (github_code, which
 needs the github login, and grepapp for an exact string with no login),
 `["packages"]` (npm, crates), `["dev"]` (what developers write per language:
 hacker news and stack overflow, juejin, csdn and v2ex for zh, qiita and zenn

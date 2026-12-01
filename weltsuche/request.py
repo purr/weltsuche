@@ -32,35 +32,59 @@ what it does beyond a plain http client, and why:
   in a script bundle). an answer not shown whole carries a `response_id`:
   passing it back reads the same answer again (another offset, view, find,
   json_path) without sending the request twice, which matters for a POST.
+- `storage_state` brings the caller's own logins, when LOGIN_IMPORT is on: a
+  playwright storage state file in the data folder's logins/ or listed in
+  LOGIN_FILES, read once (_load_login: a
+  local regular file, no network or device path, every path the walk builds
+  judged before it is looked at, strict json of playwright's shape,
+  bounded). its cookies go into the jars of a session of its own (not the
+  default) for every profile, as a login (net.Http.logins): in memory alone,
+  the session's cookie file neither read nor written while the process
+  runs; requests to the login's sites alone, any other host refused before
+  anything is sent (net.Http._hop); no toll paid and no warm-up. curl sends
+  each cookie only to its own domain and path, and a reply shows
+  {cookie:NAME} where an answer echoes a value of the login, renewed or
+  not, masked before anything of the answer is cut, paged or decoded
+  further (review 2026-11-29), and {withheld:NAME} where it hands out a
+  value under a secret's name, a token, a code or a csrf field, masked in
+  the session's later replies too (_keep_secrets, review 2026-12-01).
 - what an answer can do to this process is bounded: a `find` regex runs in a
   child python that is killed past FIND_TIMEOUT_S (python's re holds the gil
   while it matches), the reading of a body runs in daemon threads of its
   own, the json shown stops at jsonshape.JSON_MAX_DEPTH levels, and the whole reply
-  fits REPLY_MAX_CHARS whatever the server sent.
+  fits REPLY_MAX_CHARS whatever the server sent. an answer is masked for at
+  most MASK_MAX_SECRETS values with MASK_MAX_ESCAPES characters to spell
+  escaped, their patterns compiled in such a thread (_ready_mask).
 - never raises: every failure is named in `error` (dns, timeout, tls,
   refused, an http status with an excerpt of its body, a wall) and every cut
   in `notes`.
 """
 
 import asyncio
+import contextlib
+import contextvars
+import ctypes
 import functools
 import json as jsonlib
 import logging
+import math
+import ntpath
 import os
 import re
 import secrets
+import stat
 import sys
 import threading
 import time
 import warnings
 import weakref
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from dataclasses import dataclass, field
-from html.entities import codepoint2name
+from html.entities import html5
 from http import HTTPStatus
 from io import BytesIO
-from typing import Any
-from urllib.parse import unquote, urlencode, urljoin, urlsplit, urlunsplit
+from typing import Any, cast
+from urllib.parse import parse_qsl, unquote, urlencode, urljoin, urlsplit, urlunsplit
 
 from curl_cffi import CurlECode, CurlOpt
 from curl_cffi.requests.exceptions import ImpersonateError, RequestException
@@ -70,9 +94,13 @@ from selectolax.parser import HTMLParser
 from . import fetch as fetch_mod
 from . import formats, net, nextcalls, state, tolls
 from . import proc as proc_mod
-from .models import NextCall
+from .models import URL_MAX_CHARS, NextCall
 from .jsonshape import NAME_CHARS, XSSI, PathError, clip, dumps, parse_json, parse_path, pick, scrub, shape
 from .text import decode_html, visible_text
+
+if sys.platform == "win32":
+    import msvcrt
+    from ctypes import wintypes
 
 log = logging.getLogger("weltsuche.request")
 
@@ -115,6 +143,23 @@ MAX_HEADER_NAME = 256
 REQUEST_HEADER_CHARS = 8192
 MAX_COOKIES = 50
 MAX_COOKIES_SHOWN = 50
+# a browser keeps a cookie whose name and value hold 4096 octets at most (rfc
+# 6265bis, read 2026-11-29): a storage_state cookie's name and value together,
+# and the value the cookies argument gives, are held to as many characters
+COOKIE_CHARS = 4096
+# storage_state: the file, the path that names it, and what of it is taken.
+# chromium keeps at most 3300 cookies in all (cookie_monster.cc's
+# kMaxCookies), rfc 6265bis an attribute such as a path of 1024 octets and a
+# cookie's life of 400 days (both read 2026-11-29)
+STATE_MAX_BYTES = 5_000_000
+STATE_PATH_CHARS = 1024
+STATE_MAX_COOKIES = 3300
+STATE_MAX_ORIGINS = 1000
+COOKIE_PATH_CHARS = 1024
+DOMAIN_CHARS = 253
+COOKIE_MAX_AGE_S = 400 * 86400
+# the links (junctions, symlinks) followed on the way to the file, as posix's SYMLOOP_MAX
+STATE_MAX_LINKS = 40
 EXCERPT_CHARS = 300
 FIND_CONTEXT = 160
 FIND_MAX_MATCHES = 2000
@@ -178,6 +223,71 @@ _WITHHELD_REF = re.compile(r"\{withheld:([A-Za-z0-9_.-]{1,80})\}")
 # a cookie value filled into a header ({cookie:NAME}) is masked in the reply
 # from this length on: a shorter one ("1", "de") stands in every page
 MASK_MIN_CHARS = 8
+# the values one answer is watched for: the cookies its headers name, the
+# withheld values it sends and its login's for the sites it went to. a call
+# past it is not sent, or its answer not shown, as it could not all be checked
+MASK_MAX_SECRETS = 200
+# the characters of those values that their other spellings escape (every
+# one but an ascii letter or digit), summed: each costs about 0.33 ms to
+# compile (measured 2026-11-29), and 200 values of 64 such characters held
+# the event loop 4.6 s before their patterns were compiled in a thread
+# (_ready_mask). a call past it is refused as one past MASK_MAX_SECRETS
+MASK_MAX_ESCAPES = 8192
+# a secret whose repeats are longer than this (its longest border, a part that
+# both begins and ends some beginning of it: "&&&…", "abab…") gets no regex
+# search of its spellings, whose backtracking runs along every repeat: one
+# of "&" * 999 + "x" over 60 kb of "&" held the event loop for seconds
+# (review 2026-11-29). a login value of that kind is not imported; any other
+# secret of that kind is masked as it is written, not in its other spellings
+MASK_MAX_BORDER = 16
+# the sessions of one process that may hold a login (storage_state) at once
+MAX_LOGIN_SESSIONS = 8
+# the folder of the data folder whose files storage_state reads, besides
+# LOGIN_FILES (_login_path)
+LOGINS_FOLDER = "logins"
+# a name of a field, parameter or header whose value a login session's reply
+# shows as {withheld:NAME} (_secret_name, its words joined by "_"): its last
+# word, or a word ending in token or secret
+_SECRET_KEY = re.compile(r"(?:^|_)(?:\w*token|\w*secret|code|ticket|session|\w*sess_?id|\w*session_?id|sid|csrf|xsrf|"
+                         r"auth|authorization|jwt|password|passwd|api_?key)$")
+# the secrets a login session's answers handed out (_keep_secrets) that its
+# later replies are masked for, the newest kept: with the login's cookies
+# well within MASK_MAX_SECRETS
+LOGIN_MAX_SECRETS = 100
+# the paths macos's autofs mounts a host for as soon as they are looked at
+# (its -hosts map at /net, and /Network): a network path by another name
+_AUTOMOUNTS = ("/net/", "/network/") if sys.platform == "darwin" else ()
+# a storage_state cookie's fields as playwright writes them
+# (BrowserContext.storage_state, 1.62), each with the json kind it must have
+_STATE_FIELDS = {"name": str, "value": str, "domain": str, "path": str, "expires": float, "httpOnly": bool,
+                 "secure": bool, "sameSite": str}
+_KIND_NAMES = {str: "text", float: "a finite number", bool: "true or false"}
+_SAME_SITE = ("Strict", "Lax", "None")
+# a cookie's domain as browsers keep it: a host name in ascii (punycode) or an
+# ipv4 address, with a leading dot for a domain cookie
+_COOKIE_DOMAIN = re.compile(r"\.?[a-z0-9_-]+(?:\.[a-z0-9_-]+)*")
+# a junction's target as os.readlink gives it, \\?\D:\... (measured
+# 2026-11-29): a local drive in the long form
+_LONG_LOCAL = re.compile(r"\\\\\?\\(?=[A-Za-z]:\\)")
+_DRIVE_REMOTE = 4  # GetDriveTypeW's answer for a network drive
+_NETWORK_PATH = ("refused: storage_state names a network or device path (\\\\server\\share, //server/share, "
+                 "\\\\?\\, \\\\.\\, a network drive); only a file on this machine's own disks is read: on windows, "
+                 "opening a network path sends the account's login hash (ntlm) to that machine")
+
+
+def _named_references():
+    """each character html's named references write, with the names (html5's,
+    html 4's among them) without their ";", which a parser does not always need."""
+    named = {}
+    for name, text in html5.items():
+        if len(text) == 1:
+            named.setdefault(text, set()).add(name.rstrip(";"))
+    return {ch: sorted(names) for ch, names in named.items()}
+
+
+# php's htmlentities(ENT_HTML5) writes "+" as &plus;, "/" as &sol; and "=" as
+# &equals;, names html 4's codepoint2name does not know (review 2026-11-29)
+_NAMED = _named_references()
 
 _MODE_NOTE = {
     "page": "sent as a page load (sec-fetch-mode navigate)",
@@ -277,6 +387,8 @@ with warnings.catch_warnings():
         # where `text` starts in the text it pages (offset), when it is a
         # page of one: _fit moves next_offset by it when it cuts the text
         _page_start: int | None = PrivateAttr(default=None)
+        # the call went through a jar that holds a login: no query of its urls in weltsuche.log
+        _login: bool = PrivateAttr(default=False)
 
 
 class _Refused(Exception):
@@ -302,6 +414,17 @@ class _State:
     jars: dict = field(default_factory=dict)
     # (session, origin) -> {name: value} inspect withheld from its reply
     withheld: dict = field(default_factory=dict)
+    # jar name -> the (site, name) of each cookie a storage_state put into it,
+    # its site the registrable domain: their values, as their sites renew
+    # them, are masked in every reply of the session (_hold_login), no other
+    # cookie's
+    logins: dict = field(default_factory=dict)
+    # jar name -> {value: "{withheld:NAME}"} of what the login's answers handed
+    # out under a secret's name (_login_secrets): masked in every later reply
+    # of the session too, the newest LOGIN_MAX_SECRETS kept
+    secrets: dict = field(default_factory=dict)
+    # session (jar name) -> its calls out at the moment (_sending)
+    sending: Counter = field(default_factory=Counter)
 
 
 # keyed by the process's net.Http, so a test's runtime starts with nothing
@@ -334,18 +457,42 @@ def _hold(filled, value, placeholder):
         filled[base] = placeholder
 
 
-@functools.lru_cache(maxsize=256)
-def _spelled(secret, binary):
-    """a regex of every spelling an echo of `secret` takes: each character
-    as it is, or escaped the way json (\\u002B, \\/, \\n), a url (%2B, + for
-    a space) or html (&#43;, &#x2B;, &amp;) writes it, the hex in either
-    case; ascii letters and digits as they are, since no writer escapes
-    them (a group for each made a 1,500-character jwt compile in 0.28 s,
-    0.01 s without, measured 2026-11-28). a list of whole spellings missed
-    the writers that escape some characters only (.net's json writes "+"
-    as \\u002B, gson "=" as \\u003d, python's quote keeps "/"), and the raw
-    views showed the value (review 2026-11-28). a bytes regex when
-    `binary`."""
+class _Filled(dict):
+    """each value a call sent mapped to its placeholder (_hold), with the
+    patterns its mask compiled for it, kept for that call alone: shared
+    caches of 1,024 patterns were evicted by more than about 5 calls masked
+    at once, each compiling its patterns again for every field (2026-11-30)."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.text_patterns: dict[str, re.Pattern[str]] = {}
+        self.bytes_patterns: dict[str, re.Pattern[bytes]] = {}
+
+    def text_pattern(self, secret) -> re.Pattern[str]:
+        pattern = self.text_patterns.get(secret)
+        if pattern is None:
+            pattern = self.text_patterns[secret] = _text_pattern(secret)
+        return pattern
+
+    def bytes_pattern(self, secret) -> re.Pattern[bytes]:
+        pattern = self.bytes_patterns.get(secret)
+        if pattern is None:
+            pattern = self.bytes_patterns[secret] = _bytes_pattern(secret)
+        return pattern
+
+
+def _spelled(secret):
+    """the regex source of every spelling an echo of `secret` takes: each
+    character as it is, or escaped the way json (\\u002B, \\/, \\n), a url
+    (%2B, + for a space) or html (&#43;, &#x2B;, &amp;) writes it, the hex in
+    either case; ascii letters and digits as they are, since no writer
+    escapes them (a group for each made a 1,500-character jwt compile in
+    0.28 s, 0.01 s without, measured 2026-11-28). a list of whole spellings
+    missed the writers that escape some characters only (.net's json writes
+    "+" as \\u002B, gson "=" as \\u003d, python's quote keeps "/"), and the
+    raw views showed the value (review 2026-11-28). compiled for text and
+    for bytes by _text_pattern and _bytes_pattern, kept by each call's
+    _Filled."""
     parts = []
     for ch in secret:
         if ch.isascii() and ch.isalnum():
@@ -353,9 +500,13 @@ def _spelled(secret, binary):
             continue
         code = ord(ch)
         units = ch.encode("utf-16-be", "surrogatepass").hex()
+        octets = ch.encode("utf-8", "surrogatepass")
+        # a numeric reference's ";" is optional to an html parser (&#43 is "+"),
+        # and a url carried in another url's query is percent-encoded twice
+        # (%252B): both passed the mask (review 2026-11-29)
         alts = {re.escape(ch), "".join(r"\\u(?i:%s)" % units[i:i + 4] for i in range(0, len(units), 4)),
-                "".join("%%(?i:%02x)" % b for b in ch.encode("utf-8", "surrogatepass")),
-                "&#0*%d;" % code, "&#(?i:x0*%x);" % code}
+                "".join("%%(?i:%02x)" % b for b in octets), "".join("%%25(?i:%02x)" % b for b in octets),
+                "&#0*%d;?" % code, "&#(?i:x0*%x);?" % code}
         short = jsonlib.dumps(ch)[1:-1]
         if len(short) == 2:  # json's \" \\ \n and the like
             alts.add(re.escape(short))
@@ -363,45 +514,193 @@ def _spelled(secret, binary):
             alts.add(r"\\/")  # php's json_encode
         elif ch == " ":
             alts.add(r"\+")  # a form's space
-        if code in codepoint2name:
-            alts.add("&%s;" % codepoint2name[code])
+        if ch in _NAMED:
+            alts.add("&(?:%s);?" % "|".join(_NAMED[ch]))
         parts.append("(?:%s)" % "|".join(sorted(alts)))
-    source = "".join(parts)
-    return re.compile(source.encode("utf-8", "surrogatepass") if binary else source)
+    return "".join(parts)
 
 
-def _filled(rt, session, origin, value, filled, where):
+def _text_pattern(secret) -> re.Pattern[str]:
+    return re.compile(_spelled(secret))
+
+
+def _bytes_pattern(secret) -> re.Pattern[bytes]:
+    return re.compile(_spelled(secret).encode("utf-8", "surrogatepass"))
+
+
+@functools.lru_cache(maxsize=1024)
+def _anchor(secret):
+    """the longest run of ascii letters and digits in `secret`: every
+    spelling _spelled matches holds it as it is, so a text without it holds
+    no echo of the secret ("" for a secret without a letter or digit)."""
+    return max(re.findall(r"[A-Za-z0-9]+", secret), key=len, default="")
+
+
+@functools.lru_cache(maxsize=4096)
+def _border(text):
+    """the longest border of any beginning of `text`: a part that both
+    begins and ends it (knuth, morris and pratt's prefix function). long for
+    text that repeats itself ("&&&…", "abab…"), a few characters for a
+    token."""
+    fail, k = [0] * len(text), 0
+    for i in range(1, len(text)):
+        while k and text[i] != text[k]:
+            k = fail[k - 1]
+        if text[i] == text[k]:
+            k += 1
+        fail[i] = k
+    return max(fail, default=0)
+
+
+def _withheld_for(rt, session, origin, capture_values):
+    """the values a {withheld:NAME} of a call of `session` to `origin` may
+    name: what inspect kept in this process, and `capture_values`
+    ({(session, origin): {name: value}}, a capture's own values that
+    http_request(from_capture=) rebuilt from disk), which win. passed per
+    call, not kept: a capture read back must not replace what a later
+    inspect of the site kept."""
+    return {**_state(rt).withheld.get((session, origin), {}), **(capture_values or {}).get((session, origin), {})}
+
+
+def _filled(held, session, origin, value, filled, where):
     """`value` (a string, or a list or object of them) with every
-    {withheld:NAME} replaced by what inspect kept for `session` and `origin`;
-    `filled` maps each value sent to its placeholder, for the reply's mask.
-    _Refused for a name inspect kept nothing under there."""
+    {withheld:NAME} replaced by its value in `held` (_withheld_for's, for
+    `session` and `origin`); `filled` maps each value sent to its
+    placeholder, for the reply's mask. _Refused for a name `held` lacks."""
     if isinstance(value, dict):
-        return {k: _filled(rt, session, origin, v, filled, where) for k, v in value.items()}
+        return {k: _filled(held, session, origin, v, filled, where) for k, v in value.items()}
     if isinstance(value, list):
-        return [_filled(rt, session, origin, v, filled, where) for v in value]
+        return [_filled(held, session, origin, v, filled, where) for v in value]
     if not isinstance(value, str) or "{withheld:" not in value:
         return value
-    held = _state(rt).withheld.get((session, origin), {})
 
     def sub(m):
         if m.group(1) not in held:
             raise _Refused(f"{where} names the withheld value {m.group(1)!r}, which inspect kept for no call of "
-                           f"session {session!r} to {origin} in this process; inspect the page again")
+                           f"session {session!r} to {origin} in this process; inspect the page again, or send "
+                           f"its call with from_capture='<capture>#<n>', which takes the capture's own values")
         _hold(filled, held[m.group(1)], m.group(0))
         return held[m.group(1)]
     return _WITHHELD_REF.sub(sub, value)
 
 
+def _masked_text(text: str, filled) -> str:
+    """`text` with every withheld value sent written as its placeholder
+    again, in each spelling _spelled matches, the longest first. a secret is
+    looked for only in a text that holds its _anchor, a scan at memchr's
+    pace: 300 secrets over 5 mb took 3.3 s of regex before (measured
+    2026-11-29). one that repeats itself past MASK_MAX_BORDER, or holds no
+    letter or digit to look for first (every text took its regex, review
+    2026-11-29), is replaced only as it is written."""
+    for secret in sorted(filled, key=len, reverse=True):
+        anchor = _anchor(secret)
+        if anchor and anchor not in text:
+            continue
+        if _as_written(secret):
+            text = text.replace(secret, filled[secret])
+        else:
+            text = filled.text_pattern(secret).sub(lambda m, p=filled[secret]: p, text)
+    return text
+
+
+def _masked_bytes(data: bytes, filled) -> bytes:
+    """_masked_text of bytes, its spellings in utf-8."""
+    for secret in sorted(filled, key=len, reverse=True):
+        anchor = _anchor(secret).encode()
+        if anchor and anchor not in data:
+            continue
+        placeholder = filled[secret].encode("utf-8")
+        if _as_written(secret):
+            data = data.replace(secret.encode("utf-8", "surrogatepass"), placeholder)
+        else:
+            data = filled.bytes_pattern(secret).sub(lambda m, p=placeholder: p, data)
+    return data
+
+
+def _masked_edges(data: bytes, filled, head):
+    """`data`, a body cut short, with a beginning of a value it ends in (as
+    written, MASK_MIN_CHARS or more) written as the value's placeholder, and
+    with `head` (a part of a body, http 206) an end of one it begins with
+    too: two ranges that split a login's echo between them showed it whole
+    to a caller that joined them (review 2026-11-30)."""
+    for secret in sorted(filled, key=len, reverse=True):
+        value, placeholder = secret.encode("utf-8", "surrogatepass"), filled[secret].encode("utf-8")
+        for k in range(min(len(value) - 1, len(data)), MASK_MIN_CHARS - 1, -1):
+            if data[-k] == value[0] and data.endswith(value[:k]):
+                data = data[:-k] + placeholder
+                break
+        for k in range(min(len(value) - 1, len(data)), MASK_MIN_CHARS - 1, -1) if head else ():
+            if data[k - 1] == value[-1] and data.startswith(value[-k:]):
+                data = placeholder + data[k:]
+                break
+    return data
+
+
+def _login_headers(caller):
+    """_Refused for a header a session that holds a login takes from no
+    caller: Host sent its cookies, for the url's host, to another tenant
+    behind the same front end, and two Range reads of an echo split it
+    where the mask saw neither half whole (review 2026-11-30)."""
+    named = sorted({k for k in caller if k.lower() in ("host", "range", "if-range")})
+    if named:
+        raise _Refused(f"a session that holds a login (storage_state) takes no {', '.join(named)} header from the "
+                       f"caller")
+
+
+def _login_method(rt, method):
+    """_Refused for a method a session that holds a login may not send
+    (LOGIN_METHODS): a page the model reads could talk it into a logged-in
+    POST on the login's own sites (2026-11-30)."""
+    allowed = [str(m).strip().upper() for m in rt.config.LOGIN_METHODS]
+    if method not in allowed:
+        listed = ", ".join(allowed[:-1]) + " and " + allowed[-1] if len(allowed) > 1 else "".join(allowed) or "nothing"
+        raise _Refused(f"a session that holds a login (storage_state) sends {listed} alone (LOGIN_METHODS); "
+                       f"{method} is not among them")
+
+
+def _as_written(secret):
+    """whether `secret` is masked only as it is written (_masked_text)."""
+    return not _anchor(secret) or _border(secret) > MASK_MAX_BORDER
+
+
+def _escapes(secret):
+    """the characters of `secret` that _spelled spells escaped too: none for one masked as written."""
+    return 0 if _as_written(secret) else sum(1 for ch in secret if not (ch.isascii() and ch.isalnum()))
+
+
+def _compile_masks(filled, secrets):
+    for secret in secrets:
+        filled.text_pattern(secret)
+
+
+async def _ready_mask(filled):
+    """_Refused past MASK_MAX_SECRETS values or MASK_MAX_ESCAPES escaped
+    characters to watch an answer for; else the text pattern of each,
+    compiled in a reading thread of its own within RENDER_TIMEOUT_S, for
+    the masks the event loop runs (the reply's url, headers, redirects):
+    compiled there, 200 values of 64 punctuation characters held it 4.6 s
+    (measured 2026-11-29)."""
+    _check_secrets(filled)
+    secrets = [secret for secret in filled if not _as_written(secret)]
+    if not secrets:
+        return
+    try:
+        await _offload(RENDER_TIMEOUT_S, _compile_masks, filled, secrets)
+    except TimeoutError:
+        raise _Refused(f"preparing the check of the answer for the {len(filled)} values it may echo took over "
+                       f"{RENDER_TIMEOUT_S}s") from None
+    except _Busy as e:
+        raise _Refused(f"preparing the check of the answer for the values it may echo: {e} earlier answers are "
+                       f"still being read, each past RENDER_TIMEOUT_S; retry in a few minutes") from None
+
+
 def _masked(value, filled):
-    """`value` (any part of a reply, or an answer's bytes) with every
-    withheld value sent written as its placeholder again, in each spelling
-    _spelled matches, the longest first."""
-    if isinstance(value, (str, bytes)):
-        binary = isinstance(value, bytes)
-        for secret in sorted(filled, key=len, reverse=True):
-            placeholder = filled[secret].encode("utf-8") if binary else filled[secret]
-            value = _spelled(secret, binary).sub(lambda m, p=placeholder: p, value)
-        return value
+    """`value` (any part of a reply, or an answer's bytes) masked as
+    _masked_text masks a text, every string inside it too."""
+    if isinstance(value, str):
+        return _masked_text(value, filled)
+    if isinstance(value, bytes):
+        return _masked_bytes(value, filled)
     if isinstance(value, list):
         return [_masked(v, filled) for v in value]
     if isinstance(value, dict):
@@ -411,9 +710,26 @@ def _masked(value, filled):
     return value
 
 
-def _mask_reply(reply, filled):
+def _masked_reply(reply, filled):
+    """a copy of `reply`, every field masked for `filled`."""
+    return reply.model_copy(update={name: _masked(getattr(reply, name), filled) for name in type(reply).model_fields})
+
+
+async def _mask_reply(reply, filled):
+    """`reply` masked for `filled` in a reading thread of its own, within
+    RENDER_TIMEOUT_S: on the event loop, 1,000 cookie references held it for
+    254 s (review 2026-11-29). a reply not masked in that time is answered
+    without anything the server said (fails closed)."""
+    if not filled:
+        return
+    try:
+        masked = await _offload(RENDER_TIMEOUT_S, _masked_reply, reply, filled)
+    except (TimeoutError, _Busy):
+        masked = HttpReply(method=reply.method, session=reply.session, profile=reply.profile,
+                           error=f"not shown: checking the answer for the values it may echo (cookies its headers "
+                                 f"name, withheld values, a login) took over {RENDER_TIMEOUT_S}s")
     for name in type(reply).model_fields:
-        setattr(reply, name, _masked(getattr(reply, name), filled))
+        setattr(reply, name, getattr(masked, name))
 
 
 def jar_name(session):
@@ -541,8 +857,8 @@ def _target(url, params):
     url = str(url or "").strip()
     if not url:
         raise _Refused("no url")
-    if len(url) > 16000:
-        raise _Refused(f"the url is {len(url):,} characters long; at most 16,000 are sent")
+    if len(url) > URL_MAX_CHARS:
+        raise _Refused(f"the url is {len(url):,} characters long; at most {URL_MAX_CHARS:,} are sent")
     if any(ord(c) < 0x20 or ord(c) == 0x7F for c in url):
         raise _Refused("the url holds control characters (a line break, a tab)")
     head = url.split("/")[0]
@@ -660,14 +976,575 @@ def _cookie_args(cookies):
         name, value = str(name).strip(), _scalar(value)
         if len(name) > MAX_HEADER_NAME or not _TOKEN.fullmatch(name):
             raise _Refused(f"cookie name {clip(name, 60)!r} is not one a browser keeps")
-        if any(c in value for c in ";\r\n\0") or len(value) > 4096:
-            raise _Refused(f"cookie {name}: a value holds no ';', line break or NUL, and at most 4096 characters")
+        if any(c in value for c in ";\r\n\0") or len(value) > COOKIE_CHARS:
+            raise _Refused(f"cookie {name}: a value holds no ';', line break or NUL, and at most {COOKIE_CHARS} "
+                           f"characters")
         try:
             value.encode("latin-1")
         except UnicodeEncodeError:
             raise _Refused(f"cookie {name}: characters outside latin-1; percent-encode them") from None
         out[name] = value
     return out
+
+
+# -- storage_state: the caller's own logins ------------------------------------------
+
+@dataclass
+class _Login:
+    """what a storage_state file gives: `cookies` as net.Http.import_cookies
+    takes them, the reasons the others were left out (a Counter), the
+    origins whose localStorage is not imported, the fields not read."""
+    cookies: list
+    skipped: Counter
+    origins: int
+    unread: list
+
+
+def _network_path(path):
+    """whether `path` names a share or a device rather than a file on this
+    machine's disks: \\\\server\\share and //server/share, \\\\?\\ and \\\\.\\
+    (devices, pipes, volumes) and nt's own \\??\\, and on macos the paths
+    autofs mounts a host for (_AUTOMOUNTS). told from the text alone, before
+    anything is opened."""
+    head = path[:4].replace("/", "\\")
+    if head.startswith(("\\\\", "\\??\\")):
+        return True
+    unix = path.replace("\\", "/").lower()
+    return any(unix.startswith(mount) or unix == mount.rstrip("/") for mount in _AUTOMOUNTS)
+
+
+def _local_drive(drive):
+    """_Refused for a windows drive that is a network share (a mapped drive)."""
+    if sys.platform == "win32" and drive and ctypes.windll.kernel32.GetDriveTypeW(drive + "\\") == _DRIVE_REMOTE:
+        raise _Refused(_NETWORK_PATH)
+
+
+def _parts(path):
+    drive, rest = os.path.splitdrive(path)
+    return drive, [p for p in re.split(r"[\\/]+", rest) if p]
+
+
+def _resolved(path):
+    """(the file `path` names, with every link on the way replaced by its
+    target, its os.lstat). the walk goes from the root one name at a time:
+    os.lstat opens no link it meets, and a link's target (os.readlink) is
+    judged before any path through it is opened, so a junction or symlink
+    that points at a share is refused without a connection to it."""
+    drive, todo = _parts(path)
+    current, links = drive + os.sep, 0
+    while todo:
+        name = todo.pop(0)
+        if name == ".":
+            continue
+        if name == "..":
+            current = os.path.dirname(current)
+            continue
+        candidate = os.path.join(current, name)
+        if _network_path(candidate):
+            # /./net/host, /Users/../net/host, a link to ../../net/host: judged
+            # as the walk builds them, before autofs mounts one (review 2026-11-29)
+            raise _Refused(_NETWORK_PATH)
+        st = _lstat(candidate)
+        if not (stat.S_ISLNK(st.st_mode) or os.path.isjunction(candidate)):
+            current = candidate
+            continue
+        links += 1
+        if links > STATE_MAX_LINKS:
+            raise _Refused(f"storage_state: more than {STATE_MAX_LINKS} links on the way to the file")
+        try:
+            target = os.readlink(candidate)
+        except OSError as e:
+            raise _Refused(f"storage_state: a link on the way cannot be read ({e.strerror or type(e).__name__})") from None
+        if _LONG_LOCAL.match(target):
+            target = target[4:]
+        if _network_path(target):
+            raise _Refused(_NETWORK_PATH + " (a link on the way points there)")
+        drive, names = _parts(os.path.join(current, target))
+        _local_drive(drive)
+        current, todo = drive + os.sep, names + todo
+    return current, _lstat(current)
+
+
+def _lstat(path):
+    try:
+        return os.lstat(path)
+    except FileNotFoundError:
+        raise _Refused("storage_state: there is no file at that path") from None
+    except OSError as e:
+        raise _Refused(f"storage_state: the path cannot be followed ({e.strerror or type(e).__name__})") from None
+
+
+def _allowed_login(path, home, listed):
+    """whether the absolute, normalized `path` lies inside the folder `home`
+    (the data folder's logins/) or is one of the files `listed` (LOGIN_FILES)."""
+    key = os.path.normcase(path)
+    folder = os.path.normcase(os.path.normpath(home))
+    try:
+        if key != folder and os.path.commonpath([key, folder]) == folder:
+            return True
+    except ValueError:
+        pass  # on another drive than the folder: not inside it
+    return _listed_login(path, listed)
+
+
+def _listed_login(path, listed):
+    """whether the absolute, normalized `path` is one of the files `listed` (LOGIN_FILES)."""
+    key = os.path.normcase(path)
+    return any(key == os.path.normcase(os.path.normpath(os.path.expanduser(str(f)))) for f in listed)
+
+
+def _login_path(text, home, listed):
+    """the storage_state file as a path on this machine's own disks, with
+    its os.lstat; _Refused for anything else, judged before it is opened.
+    a relative path is taken inside `home`, and a path neither inside it nor
+    one of `listed` (_allowed_login) is refused alike whatever lies there."""
+    raw = str(text).strip()
+    if len(raw) > STATE_PATH_CHARS:
+        raise _Refused(f"storage_state: the path is {len(raw):,} characters; at most {STATE_PATH_CHARS:,}")
+    if not raw or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        raise _Refused("storage_state: give the path of a file, without line breaks or other control characters")
+    path = os.path.expanduser(raw)
+    if _network_path(path):
+        raise _Refused(_NETWORK_PATH)
+    path = os.path.normpath(os.path.join(home, path))
+    # any file the model named was read, and a missing one told apart from an unreadable one (review 2026-12-01)
+    if not _allowed_login(path, home, listed):
+        raise _Refused("storage_state: only a file in the data folder's logins folder, or one LOGIN_FILES in "
+                       "config.py lists, is read; this path is neither")
+    if sys.platform == "win32" and ntpath.isreserved(path):
+        raise _Refused("refused: storage_state names a device or a file stream (CON, NUL, COM1, name:stream), "
+                       "no file")
+    _local_drive(os.path.splitdrive(path)[0])
+    resolved, st = _resolved(path)
+    # a link inside logins/ led the read to any file: where the walk ends is judged too, the folder's own
+    # links resolved alike; a file LOGIN_FILES lists stays allowed as listed (security review 2026-12-01)
+    if not _listed_login(path, listed) and not any(
+            _allowed_login(resolved, folder, listed) for folder in (home, _resolved(home)[0])):
+        raise _Refused("storage_state: the path leads by a link out of the data folder's logins folder, to no "
+                       "file LOGIN_FILES in config.py lists; it is not read")
+    return resolved, st
+
+
+def _read_login_file(path, st):
+    """the bytes of the regular file `path` (its os.lstat `st`), read from
+    one open of it: at most STATE_MAX_BYTES. a pipe, a device or a folder is
+    refused before it is opened (a fifo's open waits for a writer) and,
+    should one have taken the file's place since, once it is open."""
+    if not stat.S_ISREG(st.st_mode):
+        raise _Refused("storage_state names no regular file (a folder, a pipe or a device)")
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as e:
+        raise _Refused(f"storage_state: the file cannot be opened ({e.strerror or type(e).__name__})") from None
+    try:
+        opened = os.fstat(fd)
+        if not stat.S_ISREG(opened.st_mode):
+            raise _Refused("storage_state names no regular file (a folder, a pipe or a device)")
+        # a component swapped for a link or junction between the walk and the open
+        # led the open elsewhere, unseen (2026-11-30)
+        if sys.platform == "win32" and os.path.normcase(_opened_path(fd)) != os.path.normcase(path):
+            raise _Refused("storage_state: the file opened is not the one the path led to when it was checked (a "
+                           "link or junction on the way changed meanwhile)")
+        if opened.st_size > STATE_MAX_BYTES:
+            raise _Refused(f"storage_state: the file is {opened.st_size:,} bytes; at most {STATE_MAX_BYTES:,} are read")
+        chunks, size = [], 0
+        while size <= STATE_MAX_BYTES:
+            # os.read takes a buffer of the size asked for at once: 5 mb for a
+            # file of a few kb failed with MemoryError on a machine short of
+            # memory (seen 2026-11-29)
+            chunk = os.read(fd, min(1 << 16, STATE_MAX_BYTES + 1 - size))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            size += len(chunk)
+    finally:
+        os.close(fd)
+    if size > STATE_MAX_BYTES:
+        raise _Refused(f"storage_state: the file grew past {STATE_MAX_BYTES:,} bytes while it was read")
+    return b"".join(chunks)
+
+
+def _opened_path(fd):
+    """the path windows opened `fd` at, every link on the way followed
+    (GetFinalPathNameByHandleW); _Refused for a network path."""
+    get = ctypes.WinDLL("kernel32", use_last_error=True).GetFinalPathNameByHandleW
+    get.argtypes = [wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD]
+    get.restype = wintypes.DWORD
+    buf = ctypes.create_unicode_buffer(32_768)
+    n = get(msvcrt.get_osfhandle(fd), buf, len(buf), 0)  # FILE_NAME_NORMALIZED, VOLUME_NAME_DOS
+    if not n or n >= len(buf):
+        raise _Refused(f"storage_state: where the opened file lies cannot be read (windows error "
+                       f"{ctypes.get_last_error()})")
+    final = buf.value
+    if final.upper().startswith("\\\\?\\UNC\\"):
+        raise _Refused(_NETWORK_PATH + " (the file opened lies there)")
+    return final.removeprefix("\\\\?\\")
+
+
+def _no_constant(name):
+    raise ValueError(f"{name} is no json number")
+
+
+def _unique_keys(pairs):
+    keys = [k for k, _ in pairs]
+    if len(set(keys)) != len(keys):
+        raise ValueError("an object names one key twice")
+    return dict(pairs)
+
+
+def _strict_json(raw):
+    """the json value of the file's bytes, read strictly: utf-8, no NaN or
+    Infinity, no key twice in an object. the errors name where the file
+    went wrong, never what it holds."""
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError as e:
+        raise _Refused(f"storage_state: the file is no utf-8 text (byte {e.start:,})") from None
+    try:
+        return jsonlib.loads(text, parse_constant=_no_constant, object_pairs_hook=_unique_keys)
+    except jsonlib.JSONDecodeError as e:
+        raise _Refused(f"storage_state: the file is no json ({e.msg}: line {e.lineno}, column {e.colno})") from None
+    except RecursionError:
+        raise _Refused("storage_state: the file nests deeper than python's json reader goes") from None
+    except ValueError as e:  # _no_constant's, _unique_keys', or a number of more than 4,300 digits
+        raise _Refused(f"storage_state: the file is no strict json ({clip(e, 160)})") from None
+
+
+def _kind_ok(value, kind):
+    if kind is bool:
+        return isinstance(value, bool)
+    if kind is float:
+        try:
+            return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+        except OverflowError:
+            return False  # an integer too large for a float (1e400 written out): ended the call as an internal error
+    return isinstance(value, kind)
+
+
+def _sendable(text):
+    """whether a cookie's name, value or path can stand in a Cookie header
+    and curl's cookie line: no control character (a tab would split the
+    line), no ';', and utf-8 can write it (a lone surrogate cannot)."""
+    if any(ord(c) < 0x20 or ord(c) == 0x7F or c == ";" for c in text):
+        return False
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _left_out(c, now):
+    """why a browser would not send the checked cookie `c`, or ""."""
+    name, value, domain, path = c["name"], c["value"], c["domain"].strip().lower(), c["path"]
+    if c.get("partitionKey"):
+        return "partitioned (a browser sends them only under another site's page)"
+    if 0 < c["expires"] <= now:
+        return "expired"
+    if not name or "=" in name or len(name) + len(value) > COOKIE_CHARS or not (_sendable(name) and _sendable(value)):
+        return "with a name or value no Cookie header carries"
+    if not path.startswith("/") or len(path) > COOKIE_PATH_CHARS or not _sendable(path):
+        return "with a path no browser keeps"
+    if len(domain) > DOMAIN_CHARS or not _COOKIE_DOMAIN.fullmatch(domain):
+        return "with a domain no browser keeps"
+    if domain.startswith(".") and not net.cookie_domain_ok("x" + domain, domain[1:]):
+        # a cookie for every site under com, co.uk or github.io: no browser keeps one
+        return "for a public suffix"
+    if len(value) >= MASK_MIN_CHARS and _border(value) > MASK_MAX_BORDER:
+        # its echo could be masked only as it is written (_masked): left out, it cannot leak
+        return "with a value too repetitive to watch answers for"
+    return ""
+
+
+def _checked_entry(c, where, fields):
+    """_Refused unless `c` is an object holding each of `fields` (name: kind)
+    with its kind; names the field, never its value."""
+    if not isinstance(c, dict):
+        raise _Refused(f"storage_state: {where} is no object")
+    for key, kind in fields.items():
+        if key not in c:
+            raise _Refused(f"storage_state: {where} has no {key}")
+        if not _kind_ok(c[key], kind):
+            raise _Refused(f"storage_state: {where}.{key} is not {_KIND_NAMES[kind]}")
+
+
+def _login(doc):
+    """a parsed storage state as a _Login; _Refused for json of another shape."""
+    if not isinstance(doc, dict) or "cookies" not in doc:
+        raise _Refused("storage_state: the file is no playwright storage state (an object with cookies and origins)")
+    cookies, origins = doc["cookies"], doc.get("origins", [])
+    if not isinstance(cookies, list) or not isinstance(origins, list):
+        raise _Refused("storage_state: cookies and origins are lists")
+    if len(cookies) > STATE_MAX_COOKIES:
+        raise _Refused(f"storage_state: {len(cookies):,} cookies; at most {STATE_MAX_COOKIES:,} (a browser keeps no more)")
+    if len(origins) > STATE_MAX_ORIGINS:
+        raise _Refused(f"storage_state: {len(origins):,} origins; at most {STATE_MAX_ORIGINS:,}")
+    unread = {k for k in doc if k not in ("cookies", "origins")}
+    for i, o in enumerate(origins):
+        _checked_entry(o, f"origins[{i}]", {"origin": str})
+        entries = o.get("localStorage", [])
+        if not isinstance(entries, list):
+            raise _Refused(f"storage_state: origins[{i}].localStorage is no list")
+        for j, entry in enumerate(entries):
+            _checked_entry(entry, f"origins[{i}].localStorage[{j}]", {"name": str, "value": str})
+        unread |= {k for k in o if k not in ("origin", "localStorage")}
+    out, skipped, now = [], Counter(), time.time()
+    for i, c in enumerate(cookies):
+        _checked_entry(c, f"cookies[{i}]", _STATE_FIELDS)
+        if c["sameSite"] not in _SAME_SITE:
+            raise _Refused(f"storage_state: cookies[{i}].sameSite is none of {', '.join(_SAME_SITE)}")
+        unread |= {k for k in c if k not in _STATE_FIELDS and k != "partitionKey"}
+        why = _left_out(c, now)
+        if why:
+            skipped[why] += 1
+            continue
+        expires = c["expires"]
+        out.append({"name": c["name"], "value": c["value"], "domain": c["domain"].strip().lower(), "path": c["path"],
+                    "expires": -1 if expires <= 0 else min(expires, now + COOKIE_MAX_AGE_S), "secure": c["secure"]})
+    return _Login(out, skipped, len(origins), sorted(unread))
+
+
+def _load_login(text, home, listed):
+    """the storage_state file `text` names, read and checked (_login_path,
+    _read_login_file, _strict_json, _login): runs in a worker thread. `home`
+    is the data folder's logins folder, made here if it is missing, and
+    `listed` LOGIN_FILES."""
+    os.makedirs(home, mode=0o700, exist_ok=True)
+    return _login(_strict_json(_read_login_file(*_login_path(text, home, listed))))
+
+
+def _profile_jars(rt, base, profile):
+    """the jar names of the session `base` under every browser profile, and
+    under `profile` when one is forced (chrome124): those its requests use."""
+    return {rt.http.session_name(base, p) for p in [*rt.http.profiles(), *([profile] if profile else [])]}
+
+
+def _login_room(rt, base):
+    """_Refused when MAX_LOGIN_SESSIONS other sessions hold a login: each
+    keeps a copy of its file's cookies in every profile's jar for the life
+    of the process."""
+    holding = {name.split("@", 1)[0] for name in _state(rt).logins}
+    if base not in holding and len(holding) >= MAX_LOGIN_SESSIONS:
+        raise _Refused(f"{len(holding)} sessions hold a login in this process already (MAX_LOGIN_SESSIONS); "
+                       f"fresh_session=true on one of them ends its login")
+
+
+async def _import_login(rt, base, profile, login):
+    """the storage_state's cookies into every jar of the session, as a login
+    (net.Http.logins: in memory alone, sent to the login's sites alone),
+    each jar remembering the site and name of every cookie of the login:
+    _hold_login masks those, renewed under another domain or path too."""
+    names = _profile_jars(rt, base, profile)
+    keys = {(net._site_of(c["domain"].lstrip(".")), c["name"]) for c in login.cookies}
+    for name in sorted(names):
+        await rt.http.import_cookies(name, login.cookies, login=True)
+        _state(rt).logins.setdefault(name, set()).update(keys)
+    _state(rt).jars.setdefault(base, set()).update(names)
+
+
+def _count(n, word):
+    return f"{n} {word}" if n == 1 else f"{n} {word}s"
+
+
+def _login_notes(session, login, sites):
+    """the notes of a login put into `session`, which now sends to `sites` (net.Http.logins) alone."""
+    domains = _unique(c["domain"] for c in login.cookies)
+    notes = [f"storage_state: {_count(len(login.cookies), 'cookie')} for {_count(len(domains), 'domain')} "
+             f"({_names(domains, 12) or 'none'}) put into the jars of session {session!r} for this process alone: "
+             f"they, and every cookie their sites set in this session, stay in memory and are never written to disk; "
+             f"curl sends each only to its own domain and path, as a browser does, and a reply shows {{cookie:NAME}} "
+             f"where an answer echoes a value. the session sends to {_names(sorted(sites), 12) or 'no site'} alone "
+             f"from now on (another host is refused before anything is sent), pays no toll and warms up nowhere"]
+    if login.skipped:
+        notes.append("storage_state: not imported: " + "; ".join(f"{n} {why}" for why, n in login.skipped.items()))
+    if login.origins:
+        notes.append(f"storage_state: the localStorage of {_count(login.origins, 'origin')} is not imported: "
+                     f"http_request runs no page script that would read it")
+    if login.unread:
+        notes.append(f"storage_state: fields not read: {_names(login.unread)}")
+    return notes
+
+
+def _login_of(rt, sname):
+    """the login the jar `sname` holds, as (the site and name of each of its
+    cookies, the jar, the secrets its answers handed out), or None. taken as
+    a request goes out: fresh_session replaces the session
+    (net.Http.drop_session) and forgets the login, and the values the
+    request's answer renews land in the jar it went out with, which the
+    reply is masked for."""
+    keys = _state(rt).logins.get(sname)
+    if not keys:
+        return None
+    return keys, rt.http.session(sname).cookies.jar, _state(rt).secrets.setdefault(sname, {})
+
+
+def _login_refs(caller, login):
+    """_Refused for a {cookie:NAME} of one of the login's own cookies (_login_of's
+    `login`): its value went into a header the caller chose, a Referer or
+    another one a site or a proxy logs (review 2026-12-01)."""
+    own = {name for _, name in login[0]}
+    for name, value in caller.items():
+        refs = _COOKIE_REF.findall(value) if isinstance(value, str) else []
+        taken = next((ref for ref in refs if ref in own), None)
+        if taken is not None:
+            raise _Refused(f"header {name} names the cookie {clip(taken, NAME_CHARS)!r}, one of the session's login "
+                           f"(storage_state): a login's cookies go out in the Cookie header alone")
+
+
+@contextlib.contextmanager
+def _sending(rt, base):
+    """counts a call of the session `base` out while it lasts: a login is not
+    imported into a session with one out (_run)."""
+    _state(rt).sending[base] += 1
+    try:
+        yield
+    finally:
+        _state(rt).sending[base] -= 1
+        if not _state(rt).sending[base]:
+            del _state(rt).sending[base]
+
+
+def _hold_login(login, sites, filled):
+    """into `filled`, which masks the reply, the values the jar of `login`
+    (_login_of's) holds of its cookies for `sites` (registrable domains,
+    the call's): those of a site and a name a storage_state put into the
+    jar, whatever domain or path a renewal gave them. a login never passed
+    through the model, and an answer that echoes it (an api's request log, a
+    page that prints its session) shows {cookie:NAME} instead. a site's
+    other cookies are none of them: one a site set, of "&" * 999 + "x", held
+    the event loop for seconds (review 2026-11-29). held before a request
+    goes out and again once its answers came (_run, _reread): a site renews
+    its session cookie in the answer that echoes it, a token refresh or an
+    sso redirect, and keyed by its domain and path a renewal under Domain=
+    went unmasked (review 2026-11-29). the secrets the login's answers
+    handed out (_keep_secrets) are held whatever the site."""
+    if login is None:
+        return
+    keys, jar, handed = login
+    for value, placeholder in list(handed.items()):
+        _hold(filled, value, placeholder)
+    of = {}
+    for c in jar:
+        if len(c.value or "") < MASK_MIN_CHARS:
+            continue
+        domain = (c.domain or "").lstrip(".").lower()
+        if domain not in of:
+            of[domain] = net._site_of(domain)
+        if of[domain] in sites and (of[domain], c.name) in keys:
+            _hold(filled, c.value or "", "{cookie:%s}" % c.name)
+
+
+def _secret_name(name):
+    """whether the field, parameter or header `name` (any case, camelCase,
+    snake_case or kebab-case) names a secret: access_token, idToken, jwt,
+    code, X-CSRF-Token, PHPSESSID, client_secret, apiKey and the like."""
+    words = re.sub(r"[^a-z0-9]+", "_", re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", str(name)).lower()).strip("_")
+    return _SECRET_KEY.search(words) is not None
+
+
+def _handed_out(body, content_type, urls, headers):
+    """{value: "{withheld:NAME}"} of what an answer of a login session hands
+    out under a secret's name (_secret_name), MASK_MIN_CHARS or more: the
+    query and fragment parameters of `urls` (the hops, the redirects' and the
+    Location header's targets), the response `headers`, and in the body a
+    json value's fields at any depth, an html page's form fields and meta
+    tags, or a urlencoded text. a pure function for a reading thread
+    (_keep_secrets)."""
+    found = {}
+
+    def take(name, value):
+        if isinstance(value, str) and len(value) >= MASK_MIN_CHARS and _secret_name(name):
+            found[value] = "{withheld:%s}" % (re.sub(r"[^A-Za-z0-9_.-]", "_", str(name))[:80] or "secret")
+
+    for url in urls:
+        try:
+            parts = urlsplit(url)
+        except ValueError:
+            continue  # a url urlsplit cannot read carries no parameter it could name
+        for piece in (parts.query, parts.fragment):
+            for name, value in parse_qsl(piece):
+                take(name, value)
+    for name, value in headers:
+        take(name, value)
+    kind, raw, value, _ = _classify(body, content_type, _Filled())
+    if kind == "json":
+        todo = [value]
+        while todo:
+            item = todo.pop()
+            pairs = item.items() if isinstance(item, dict) else enumerate(item) if isinstance(item, list) else ()
+            for name, v in pairs:
+                if isinstance(v, (dict, list)):
+                    todo.append(v)
+                elif isinstance(name, str):
+                    take(name, v)
+    elif kind == "html":
+        tree = HTMLParser(raw)
+        for el in tree.css("input[name], textarea[name]"):
+            take(el.attributes.get("name") or "", el.attributes.get("value") if el.tag == "input" else el.text())
+        for m in tree.css("meta[content]"):
+            a = m.attributes
+            take(a.get("name") or a.get("property") or a.get("http-equiv") or "", a.get("content"))
+    elif kind == "text" and len(raw) <= FORMS_CHARS * 8 and "=" in raw and not any(ch.isspace() for ch in raw.strip()):
+        for name, v in parse_qsl(raw.strip()):  # an oauth token endpoint's urlencoded answer
+            take(name, v)
+    return found
+
+
+async def _keep_secrets(login, ex, filled):
+    """the secrets an answer of the login session `login` (_login_of's) hands
+    out (_handed_out) into `filled`, which masks the reply, and into the
+    session's own list, which masks every later reply of it (_hold_login):
+    the newest LOGIN_MAX_SECRETS. a bearer token in an api's json, an oauth
+    code in a redirect and a csrf token in a form went to the model as they
+    were (review 2026-12-01). _Refused when the answer cannot be read for
+    them within RENDER_TIMEOUT_S."""
+    resp = ex.resp
+    urls = [ex.url, *(url for hop in ex.hops for url in hop[1:])]
+    headers, ctype = [], ""
+    if resp is not None:
+        headers = [(k, v or "") for k, v in resp.headers.multi_items() if k.lower() != "set-cookie"]
+        urls.append(resp.headers.get("location") or "")
+        ctype = resp.headers.get("content-type") or ""
+    try:
+        found = await _offload(RENDER_TIMEOUT_S, _handed_out, ex.body, ctype, urls, headers)
+    except TimeoutError:
+        raise _Refused(f"reading the answer for the secrets it hands out took over {RENDER_TIMEOUT_S}s") from None
+    except _Busy as e:
+        raise _Refused(f"reading the answer for the secrets it hands out: {e} earlier answers are still being read, "
+                       f"each past RENDER_TIMEOUT_S; retry in a few minutes") from None
+    handed = login[2]
+    for value, placeholder in found.items():
+        if filled.get(value, placeholder) != placeholder:
+            continue  # a cookie of the login or a withheld value: masked under its own name already
+        handed.pop(value, None)
+        handed[value] = placeholder
+        _hold(filled, value, placeholder)
+    for value in list(handed)[:max(0, len(handed) - LOGIN_MAX_SECRETS)]:
+        del handed[value]
+
+
+def _check_secrets(filled):
+    """_Refused past MASK_MAX_SECRETS values to watch an answer for (the
+    cookie references of the call's headers, the withheld values it sends
+    and its login's cookies), or past MASK_MAX_ESCAPES characters of theirs
+    to spell escaped. 1,000 cookie references made one call take 295 s, 254
+    of them on the event loop (review 2026-11-29)."""
+    if len(filled) > MASK_MAX_SECRETS:
+        raise _Refused(f"{len(filled)} values to watch the answer for (the cookies its headers name, withheld "
+                       f"values, the session's login), more than the {MASK_MAX_SECRETS} an answer is checked for "
+                       f"(MASK_MAX_SECRETS); fresh_session=true ends a login")
+    escapes = sum(_escapes(secret) for secret in filled)
+    if escapes > MASK_MAX_ESCAPES:
+        raise _Refused(f"the values to watch the answer for (the cookies its headers name, withheld values, the "
+                       f"session's login) hold {escapes:,} characters a writer may escape, more than the "
+                       f"{MASK_MAX_ESCAPES:,} an answer is checked for (MASK_MAX_ESCAPES); fresh_session=true ends "
+                       f"a login")
+
+
+def _sites_of(ex):
+    """the registrable domains an exchange's requests went to: its last url and every redirect's."""
+    return {net._site_of(_host_of(u)) for u in [ex.url, *(h[1] for h in ex.hops), *(h[2] for h in ex.hops)]}
 
 
 @dataclass
@@ -821,9 +1698,20 @@ class _Exchange:
     caller: dict = field(default_factory=dict)
     data: Any = None
     ctype: Any = None
+    # (status, from, to) of each redirect followed, the urls whole: cut only
+    # once the reply is masked (_hop_line), a cut one showed part of a login's value
     hops: list = field(default_factory=list)
     cookies: list = field(default_factory=list)
     notes: list = field(default_factory=list)
+    # the cookie jar the call went out with (_run): a login's stays its, also
+    # once fresh_session replaced the session meanwhile
+    jar: Any = None
+
+
+def _hop_line(hop, filled):
+    """a redirect of `reply.redirects`: its urls masked, then cut (review 2026-11-29)."""
+    status, a, b = hop
+    return f"{status} {clip(_masked_text(a, filled), HOP_URL_CHARS)} -> {clip(_masked_text(b, filled), HOP_URL_CHARS)}"
 
 
 def _set_cookie_names(resp):
@@ -880,7 +1768,7 @@ def _partial(e, max_bytes, timeout_s, method):
 
 
 async def _exchange(rt, base, profile, method, url, caller, data, ctype, mode, follow, spaced, max_bytes,
-                    bound=frozenset(), via="", withheld=False):
+                    bound=frozenset(), via="", withheld=False, jar=None):
     """one request and the redirects after it, each hop checked (_checked);
     net.Http vets and pins it before it is sent and checks it again once
     connected. a
@@ -889,9 +1777,16 @@ async def _exchange(rt, base, profile, method, url, caller, data, ctype, mode, f
     and the headers in `bound` (lower-case names), filled from that host's
     cookies. `via` says what led to `url` in a refusal of it (a toll's page).
     `withheld`: the url or body carries values inspect withheld, which stay
-    out of weltsuche.log and off any other origin."""
+    out of weltsuche.log and off any other origin. a session that holds a
+    login sends to its sites alone: a hop to another one is refused before it
+    goes out (net.Http._hop), and the answer is the redirect before it.
+    `jar` is the login's cookie jar the call was vetted with (_login_of), or
+    None for a call vetted as a plain one: every hop goes out under it
+    (net.LOGIN_JAR), so a fresh_session meanwhile ends the exchange at its
+    next hop, and so does a login imported meanwhile into a jar `jar` is
+    None for."""
     caller = dict(caller)
-    ex = _Exchange(url=url, method=method, caller=caller, data=data, ctype=ctype)
+    ex = _Exchange(url=url, method=method, caller=caller, data=data, ctype=ctype, jar=jar)
     sname = rt.http.session_name(base, profile)
     _state(rt).jars.setdefault(base, set()).add(sname)
     drops = net.CROSS_ORIGIN_DROPS | bound
@@ -910,8 +1805,10 @@ async def _exchange(rt, base, profile, method, url, caller, data, ctype, mode, f
         # curl stops a transfer past this (a known content-length at once, a
         # chunked one when it gets there) and hands back what it had
         rt.http.session(sname).curl_options[CurlOpt.MAXFILESIZE_LARGE] = max_bytes
-        before = net._snapshot(rt.http.session(sname).cookies.jar)
+        # None for a login's jar: nothing of its answer is saved, also once fresh_session ended it meanwhile
+        before = rt.http.snapshot(sname)
         cut = error = ""
+        token = net.LOGIN_JAR.set(jar)
         try:
             # with `impersonate` given, net.Http neither rotates nor warms up,
             # and with allow_redirects off it pays no toll: this function
@@ -952,6 +1849,8 @@ async def _exchange(rt, base, profile, method, url, caller, data, ctype, mode, f
             # net.Http._send never wrote back the cookies it set: the jar had
             # them, the next process did not
             await rt.http.save_cookies(sname, before)
+        finally:
+            net.LOGIN_JAR.reset(token)
         ex.resp, ex.body, ex.cut = resp, resp.content or b"", cut
         ex.cookies += _set_cookie_names(resp)
         if error:
@@ -964,12 +1863,13 @@ async def _exchange(rt, base, profile, method, url, caller, data, ctype, mode, f
             nxt = urljoin(url, location)
         except ValueError as e:
             # "Location: http://[x" ended the call as an internal error, the
-            # redirect's answer lost (2026-11-24)
-            ex.hops.append(f"{resp.status_code} {clip(url, HOP_URL_CHARS)} -> {clip(location, HOP_URL_CHARS)}")
-            ex.error, ex.kind = (f"refused: the http {resp.status_code} redirect to {clip(location)!r} cannot be "
+            # redirect's answer lost (2026-11-24). not cut here: the reply is
+            # masked first, and _fit cuts it after
+            ex.hops.append((resp.status_code, url, location))
+            ex.error, ex.kind = (f"refused: the http {resp.status_code} redirect to {location!r} cannot be "
                                  f"read ({e}); not followed"), "refused"
             return ex
-        ex.hops.append(f"{resp.status_code} {clip(url, HOP_URL_CHARS)} -> {clip(nxt, HOP_URL_CHARS)}")
+        ex.hops.append((resp.status_code, url, nxt))
         if (resp.status_code in (301, 302) and method == "POST") or (resp.status_code == 303 and method not in ("GET", "HEAD")):
             ex.notes.append(f"http {resp.status_code} turned the {method} into a GET without its body, as browsers do")
             method, data, ctype = "GET", None, None
@@ -983,7 +1883,8 @@ async def _exchange(rt, base, profile, method, url, caller, data, ctype, mode, f
         if gone:
             ex.notes.append(f"not carried on to {clip(_host_of(nxt), NAME_CHARS)}: {', '.join(gone)} (meant for {host})")
         url = nxt
-    ex.error, ex.kind = f"too many redirects: more than {net.MAX_REDIRECTS}, the last to {clip(url)}", "redirects"
+    # the url whole: the reply is masked before _fit cuts it
+    ex.error, ex.kind = f"too many redirects: more than {net.MAX_REDIRECTS}, the last to {url}", "redirects"
     return ex
 
 
@@ -996,8 +1897,12 @@ async def _pay_tolls(rt, base, profile, ex, again, filled, withheld=False):
     paid by sending the POST twice. a toll that cannot be paid, or is back
     right after its payment, is left in `ex.toll`. `filled` masks the
     withheld values in the log; `withheld`: the url or body carries some,
-    and a body holding them goes to no other origin, as in _exchange."""
+    and a body holding them goes to no other origin, as in _exchange. a
+    session that holds a login pays no toll: a payment's own redirects
+    posted the toll's form on to the login's site, its cookies with it
+    (review 2026-11-29); the toll's page is the answer, with a note."""
     sname = rt.http.session_name(base, profile)
+    login = sname in _state(rt).logins or rt.http.confines(ex.jar)
     paid, seen = [], set()
     while ex.resp is not None and ex.method == "GET" and not ex.error:
         html = net.toll_html(ex.resp)
@@ -1006,13 +1911,19 @@ async def _pay_tolls(rt, base, profile, ex, again, filled, withheld=False):
         except Exception as e:  # noqa: BLE001 - detect reads hostile pages: a fault there is no toll, the page is the answer
             # a meta refresh to "http://[x" made urljoin raise inside detect,
             # which ended the call as an internal error (2026-11-24)
-            log.warning("request: reading %s for a toll failed: %s: %s", net._short(_masked(ex.url, filled)),
-                        type(e).__name__, e)
-            ex.notes.append(f"the page could not be read for a toll ({type(e).__name__}: {clip(e)}); taken as it is")
+            log.warning("request: reading %s for a toll failed: %s: %s", _logged(_masked_text(ex.url, filled), login),
+                        type(e).__name__, _log_text(_masked_text(str(e), filled), login))
+            ex.notes.append(f"the page could not be read for a toll ({type(e).__name__}: "
+                            f"{clip(_masked_text(str(e), filled))}); taken as it is")
             break
         if kind is None:
             break
         what = tolls.describe(kind)
+        if login:
+            ex.notes.append(f"the {what} at {_host_of(ex.url)} is not {'paid' if kind in tolls.PAID else 'followed'}: "
+                            f"a session that holds a login (storage_state) pays no toll and follows none; its page "
+                            f"is the answer")
+            break
         if (paid and kind in tolls.PAID and kind == paid[-1]) or ex.url in seen:
             ex.toll = f"the {what} again right after {'paying' if kind in tolls.PAID else 'following'} it"
             break
@@ -1028,9 +1939,9 @@ async def _pay_tolls(rt, base, profile, ex, again, filled, withheld=False):
         except RequestException as e:
             ex.toll = f"the {what}, not paid: network error: {net.describe(e)}"
             break
-        except Exception as e:  # noqa: BLE001 - a fault in paying a toll ends the payments, not the request
-            log.exception("request: paying the %s at %s failed", kind, net._short(_masked(ex.url, filled)))
-            ex.toll = f"the {what}, not paid: internal {type(e).__name__}: {clip(e)}"
+        except Exception as e:  # a fault in paying a toll ends the payments, not the request
+            log.exception("request: paying the %s at %s failed", kind, _logged(_masked_text(ex.url, filled), login))
+            ex.toll = f"the {what}, not paid: {net.bug(e)}"
             break
         paid.append(kind)
         target = next_url or ex.url
@@ -1095,17 +2006,23 @@ def _is_html(ctype, body):
     return False
 
 
-def _binary_note(body, ctype):
+def _binary_note(body, ctype, filled):
+    head = _masked_bytes(body[:4096], filled)
     note = (f"a binary body ({clip(ctype, 80) or 'no content type'}, {len(body):,} bytes), not shown as text; "
-            f"it starts with {body[:16].hex(' ')}")
+            f"it starts with {head[:16].hex(' ')}")
     if "pdf" in ctype or body[:5] == b"%PDF-":
         note += "; a pdf: fetch reads its text"
     return note
 
 
-def _classify(body, content_type):
+def _classify(body, content_type, filled):
     """(kind, raw text, parsed json or None, notes) of a body. kind is
-    "empty", "binary", "json", "html" or "text"."""
+    "empty", "binary", "json", "html" or "text". the text is masked for
+    `filled` once it is unpacked and decoded, before any view, page or cut
+    is made of it: masked as bytes, a gzip body sent without saying so was
+    unpacked after the mask (review 2026-11-29). this runs in _render's
+    thread, within RENDER_TIMEOUT_S: a mask that does not end in that time
+    leaves the reply without its body."""
     ctype = content_type.split(";")[0].strip().lower()
     notes = []
     if not body:
@@ -1119,9 +2036,9 @@ def _classify(body, content_type):
                          + (f"; {why} (MAX_BYTES)" if why else ""))
     if not _texty(ctype):
         if not _looks_text(body):
-            return "binary", "", None, [*notes, _binary_note(body, ctype)]
+            return "binary", "", None, [*notes, _binary_note(body, ctype, filled)]
         notes.append(f"served as {clip(ctype, 80)}, but the bytes are text: shown as text")
-    raw = decode_html(body, content_type)
+    raw = _masked_text(decode_html(body, content_type), filled)
     if "json" in ctype or raw.lstrip("\ufeff \t\r\n")[:1] in ("{", "[") or XSSI.match(raw):
         try:
             value, note = parse_json(raw)
@@ -1178,11 +2095,13 @@ def _join_url(base, ref):
         return ref
 
 
-def _forms(tree, page_url):
+def _forms(tree, page_url, filled):
     """(the forms as a browser would submit them, how many the page has,
     whether FORMS_CHARS cut them): at most MAX_FORMS forms, MAX_FIELDS
     fields and MAX_BUTTONS buttons each, every name and value cut, all
-    within FORMS_CHARS."""
+    within FORMS_CHARS. a value is masked for `filled` before it is cut: a
+    login value in a hidden field, its references decoded by the parser,
+    showed its first 300 characters (review 2026-11-29)."""
     base = page_url
     tag = tree.css_first("base[href]")
     if tag is not None:
@@ -1200,7 +2119,7 @@ def _forms(tree, page_url):
             count += 1
             if count > MAX_FIELDS or budget[0] <= 0:
                 return
-            name = clip(name, NAME_CHARS)
+            name, value = clip(name, NAME_CHARS), _masked_text(value, filled)
             value = value if len(value) <= FIELD_CHARS else f"{value[:FIELD_CHARS]}…(+{len(value) - FIELD_CHARS} chars)"
             budget[0] -= len(name) + len(value) + 6
             if name in fields:
@@ -1213,7 +2132,7 @@ def _forms(tree, page_url):
             nonlocal pressed
             pressed += 1
             if pressed <= MAX_BUTTONS and budget[0] > 0:
-                name, value = clip(name, NAME_CHARS), clip(value, NAME_CHARS)
+                name, value = clip(name, NAME_CHARS), clip(_masked_text(value, filled), NAME_CHARS)
                 budget[0] -= len(name) + len(value) + 6
                 buttons[name] = value
 
@@ -1250,7 +2169,7 @@ def _forms(tree, page_url):
         if pressed > len(buttons):
             # past MAX_BUTTONS they were left out without a word (2026-11-24)
             buttons["…"] = f"+{pressed - len(buttons)} more buttons (as_='html' shows the form)"
-        action = _join_url(base, a.get("action") or "") or page_url
+        action = _masked_text(_join_url(base, a.get("action") or "") or page_url, filled)
         budget[0] -= min(len(action), URL_CHARS)
         out.append(Form(action=clip(action, URL_CHARS), method=clip((a.get("method") or "get").strip().lower(), 20),
                         id=clip(a.get("id") or a.get("name") or "", NAME_CHARS), enctype=clip(a.get("enctype") or "", NAME_CHARS),
@@ -1258,9 +2177,10 @@ def _forms(tree, page_url):
     return out, len(found), budget[0] <= 0
 
 
-def _tokens(tree):
+def _tokens(tree, filled):
     """(meta tags that carry a token a script sends back: csrf-token, an app
-    id; how many more there are past MAX_TOKENS)."""
+    id; how many more there are past MAX_TOKENS), each masked for `filled`
+    before it is cut."""
     out, more = {}, 0
     for m in tree.css("meta"):
         a = m.attributes
@@ -1270,7 +2190,7 @@ def _tokens(tree):
             if len(out) >= MAX_TOKENS:
                 more += 1
                 continue
-            out[clip(name, NAME_CHARS)] = clip(content, FIELD_CHARS)
+            out[clip(name, NAME_CHARS)] = clip(_masked_text(content, filled), FIELD_CHARS)
     return out, more
 
 
@@ -1281,24 +2201,28 @@ def _page(text, offset, max_chars):
     return piece, len(text), more, end if more else None
 
 
-def _present(kind, raw, value, page_url, view, max_chars, offset, find, steps, path_text):
+def _present(kind, raw, value, page_url, view, max_chars, offset, find, steps, path_text, filled):
     """the reply's body fields (json, text, title, forms, tokens, paging)
     and notes for a decoded answer, as `view`, `find` (searched already)
-    and json_path ask."""
-    out = {"notes": []}
+    and json_path ask. what the html's parser decodes (the visible text, the
+    title, a form's fields) is masked for `filled` again before it is cut or
+    paged: markup between the parts of a login value, or a reference the
+    mask of the raw text missed, joined it up after the mask, and paging cut
+    it in two halves that each passed (review 2026-11-29)."""
+    out: dict[str, Any] = {"notes": []}
     notes = out["notes"]
     if kind == "html":
         tree = HTMLParser(raw)
         title = tree.css_first("title")
         if title is not None:
-            out["title"] = clip(" ".join(title.text().split()), 300)
-        out["forms"], total, over = _forms(tree, page_url)
+            out["title"] = clip(_masked_text(" ".join(title.text().split()), filled), 300)
+        out["forms"], total, over = _forms(tree, page_url, filled)
         if over:
             notes.append(f"forms cut at {FORMS_CHARS:,} characters of names and values (FORMS_CHARS); as_='html' "
                          f"shows them whole")
         if total > len(out["forms"]):
             notes.append(f"{total} forms on the page, the first {len(out['forms'])} listed")
-        out["tokens"], more = _tokens(tree)
+        out["tokens"], more = _tokens(tree, filled)
         if more:
             # past MAX_TOKENS they were left out without a word (2026-11-24)
             notes.append(f"{more} more meta tokens on the page, not listed (find or as_='html' shows them)")
@@ -1353,7 +2277,7 @@ def _present(kind, raw, value, page_url, view, max_chars, offset, find, steps, p
         if steps:
             notes.append(f"json_path applies to a json answer; this one is {kind}")
         if kind == "html" and view in ("auto", "text"):
-            text = visible_text(raw)
+            text = _masked_text(visible_text(raw), filled)
             if not text.strip():
                 notes.append("no visible text: the page is built by javascript; as_='html' shows its source, "
                              "find searches it")
@@ -1452,13 +2376,20 @@ def _kill(proc, close=False):
         transport.close()
 
 
-async def _search(raw, find):
-    """fill find.spans with where find.regex matches `raw` (at most
-    FIND_MAX_MATCHES, find.more when there are more), searched in a child
-    python that is killed past FIND_TIMEOUT_S, or when the call is cancelled
-    (its deadline); find.why says why there are no spans."""
-    payload = jsonlib.dumps({"regex": find.regex, "limit": FIND_MAX_MATCHES}).encode() + b"\n" + raw.encode(
-        "utf-8", "surrogatepass")
+class ChildUnstarted(Exception):
+    """a regex child that could not be started; the message says why."""
+
+
+class ChildFailed(Exception):
+    """a regex child that ended with an error; the message is its last line."""
+
+
+async def run_child(code, payload):
+    """the stdout of `code` run in a child python (-I -S) with `payload` on
+    its stdin, at most FIND_CHILDREN of them at once per event loop. the
+    child is killed past FIND_TIMEOUT_S (TimeoutError) or when the call is
+    cancelled. a find and links' match regexes run here: python's re holds
+    the gil, so no thread ends a pattern that backtracks."""
     async with _find_slot():
         try:
             # tied to this process (tor's children are): a regex that never
@@ -1466,30 +2397,48 @@ async def _search(raw, find):
             tie = proc_mod.child_options()
         except OSError as e:
             # untied it still ends by the kill below while the server runs
-            log.warning("request: the find child is not tied to the server's life (%s)", e)
+            log.warning("request: the regex child is not tied to the server's life (%s)", e)
             tie = {}
         try:
             proc = await asyncio.create_subprocess_exec(
-                _python(), "-I", "-S", "-c", _FIND_CHILD, stdin=asyncio.subprocess.PIPE,
+                _python(), "-I", "-S", "-c", code, stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, **tie)
         except (OSError, NotImplementedError, RuntimeError) as e:
-            find.why = f"find could not start its search ({type(e).__name__}: {clip(e)})"
-            return
+            raise ChildUnstarted(f"{type(e).__name__}: {clip(e)}") from None
         try:
             out, err = await asyncio.wait_for(proc.communicate(payload), FIND_TIMEOUT_S)
         except TimeoutError:
             _kill(proc)
             await proc.wait()
-            find.why = (f"find {clip(find.text)!r} stopped after {FIND_TIMEOUT_S}s: the regex backtracks without "
-                        f"end on this body (a nested repeat like (a+)+, or .* along one long line); a narrower "
-                        f"pattern (a literal start, [^\"]* for .*) finds at once")
-            return
+            raise
         except BaseException:
             _kill(proc, close=True)  # the call ran out of time or was cancelled: its search goes with it
             raise
     if proc.returncode != 0:
         last = (err or b"").decode("utf-8", "replace").strip().splitlines()[-1:] or [f"exit code {proc.returncode}"]
-        find.why = f"find {clip(find.text)!r} failed in its search: {clip(last[0], 300)}"
+        raise ChildFailed(clip(last[0], 300))
+    return out
+
+
+async def _search(raw, find):
+    """fill find.spans with where find.regex matches `raw` (at most
+    FIND_MAX_MATCHES, find.more when there are more), searched in a child
+    python that is killed past FIND_TIMEOUT_S, or when the call is cancelled
+    (its deadline); find.why says why there are no spans."""
+    payload = jsonlib.dumps({"regex": find.regex, "limit": FIND_MAX_MATCHES}).encode() + b"\n" + raw.encode(
+        "utf-8", "surrogatepass")
+    try:
+        out = await run_child(_FIND_CHILD, payload)
+    except ChildUnstarted as e:
+        find.why = f"find could not start its search ({e})"
+        return
+    except TimeoutError:
+        find.why = (f"find {clip(find.text)!r} stopped after {FIND_TIMEOUT_S}s: the regex backtracks without "
+                    f"end on this body (a nested repeat like (a+)+, or .* along one long line); a narrower "
+                    f"pattern (a literal start, [^\"]* for .*) finds at once")
+        return
+    except ChildFailed as e:
+        find.why = f"find {clip(find.text)!r} failed in its search: {e}"
         return
     try:
         result = jsonlib.loads(out)
@@ -1499,13 +2448,14 @@ async def _search(raw, find):
         find.why = f"find {clip(find.text)!r}: its search answered something unreadable ({e})"
 
 
-async def _render(first, args, page_url, view, max_chars, offset, find, steps, path_text):
+async def _render(first, args, page_url, view, max_chars, offset, find, steps, path_text, filled):
     """(the reply's body fields, kind, raw) of an answer: `first(*args)`
     (_classify of a fresh body, _parsed of a kept one) and _present in
     daemon threads, `find` searched in a child process between them, all
-    within RENDER_TIMEOUT_S. a reading that runs out of time is named in
-    "error"; the call's deadline cancels this instead, and http_request
-    answers that one."""
+    within RENDER_TIMEOUT_S; both mask for `filled`, so a mask that does not
+    end in time leaves the reply without its body. a reading that runs out
+    of time is named in "error"; the call's deadline cancels this instead,
+    and http_request answers that one."""
     ends = time.monotonic() + RENDER_TIMEOUT_S
     try:
         kind, raw, value, notes = await _offload(ends - time.monotonic(), first, *args)
@@ -1523,7 +2473,7 @@ async def _render(first, args, page_url, view, max_chars, offset, find, steps, p
             await _search(raw, find)
             ends += time.monotonic() - searched
         out = await _offload(ends - time.monotonic(), _present, kind, raw, value, page_url, view, max_chars, offset,
-                             find, steps, path_text)
+                             find, steps, path_text, filled)
     except TimeoutError:
         # _offload's own limit. caught here, not in http_request, which took
         # a slow reading for the call's deadline before
@@ -1536,17 +2486,19 @@ async def _render(first, args, page_url, view, max_chars, offset, find, steps, p
     return out, kind, raw
 
 
-def _response_headers(resp):
+def _response_headers(resp, filled):
     """(the response headers, names lower-case, a repeated one as a list;
-    notes). values are cut at HEADER_VALUE_CHARS, and past MAX_HEADERS_SHOWN
-    headers or HEADERS_CHARS characters the rest are only named. set-cookie
-    is left out: its values are the session's secrets, which never enter the
-    reply (cookies_set names them); it showed them whole (review 2026-11-25)."""
+    notes). values are masked for `filled`, then cut at HEADER_VALUE_CHARS
+    (cut first, a 600-character login value echoed in a header showed its
+    first 400, review 2026-11-29), and past MAX_HEADERS_SHOWN headers or
+    HEADERS_CHARS characters the rest are only named. set-cookie is left
+    out: its values are the session's secrets, which never enter the reply
+    (cookies_set names them); it showed them whole (review 2026-11-25)."""
     out, notes, size, cut, left = {}, [], 0, 0, []
     for name, value in resp.headers.multi_items():
         if name.lower() == "set-cookie":
             continue
-        key, value = clip(name.lower(), NAME_CHARS), value or ""
+        key, value = clip(name.lower(), NAME_CHARS), _masked_text(value or "", filled)
         if len(value) > HEADER_VALUE_CHARS:
             value = f"{value[:HEADER_VALUE_CHARS]}…(+{len(value) - HEADER_VALUE_CHARS} chars)"
             cut += 1
@@ -1579,9 +2531,10 @@ def _retry_after(resp):
         return None
 
 
-def _status_error(resp, excerpt):
+def _status_error(resp, excerpt, filled):
     status = resp.status_code
-    reason = clip((getattr(resp, "reason", "") or "").strip(), 80)
+    # masked before it is cut: a reason that echoed a login's value showed its first part (review 2026-11-29)
+    reason = clip(_masked_text((getattr(resp, "reason", "") or "").strip(), filled), 80)
     if not reason:
         try:
             reason = HTTPStatus(status).phrase
@@ -1680,13 +2633,15 @@ async def _drop_jars(rt, base, profile):
     """empty every cookie jar of the session (one per browser profile, and
     every other one this process used for it, like an explicit chrome124):
     in memory, on disk, and the warm-ups net.Http remembers for them (a
-    fresh jar warmed up half an hour ago is not warm)."""
-    names = {rt.http.session_name(base, p) for p in [*rt.http.profiles(), *([profile] if profile else [])]}
-    names |= _state(rt).jars.get(base, set())
+    fresh jar warmed up half an hour ago is not warm). a storage_state's
+    login goes with them, and the jars keep their cookie files again. each
+    jar is a new one (net.Http.drop_session): a request still out with the
+    old one lands what its answer sets there, where nothing reads it."""
+    names = _profile_jars(rt, base, profile) | _state(rt).jars.get(base, set())
     for name in names:
-        rt.http.session(name).cookies.clear()
-    for key in [k for k in rt.http._warmed if k[0] in names]:
-        del rt.http._warmed[key]
+        rt.http.drop_session(name)
+        _state(rt).logins.pop(name, None)
+        _state(rt).secrets.pop(name, None)
     _state(rt).sticky.pop(base, None)
     directory = rt.http.cookie_dir
     paths = [rt.http._cookie_path(base), *sorted(directory.glob(f"{base}@*.json"))] if directory.exists() else []
@@ -1736,11 +2691,20 @@ async def _reread(rt, reply, rid, view, max_chars, offset, find, steps, path_tex
         return reply
     at, kept = entry
     filled.update(kept["filled"])
+    # the login as it stands now: renewed since, its new value may be what the kept answer shows
+    _hold_login(_login_of(rt, rt.http.session_name(jar_name(kept["session"]), kept["profile"])),
+                {net._site_of(_host_of(kept["url"]))}, filled)
+    try:
+        await _ready_mask(filled)
+    except _Refused as e:
+        reply.error = f"not shown: {e}"
+        filled.clear()  # nothing of the answer is in the reply: no mask to run past the bounds (_unmasked)
+        return reply
     for key in ("status", "url", "method", "redirects", "content_type", "size", "cookies_set", "headers", "profile",
                 "session"):
         setattr(reply, key, kept[key])
     out, _, _ = await _render(_parsed, (kept["kind"], kept["raw"]), kept["url"], view, max_chars, offset, find,
-                              steps, path_text)
+                              steps, path_text, filled)
     _fill(reply, out)
     reply.response_id = rid
     reply.notes.insert(0, f"read from the answer kept as {rid} ({time.time() - at:.0f}s old); nothing was sent")
@@ -1875,10 +2839,10 @@ def _fit(reply):
 
 # -- the tool ------------------------------------------------------------------------------
 
-async def http_request(rt, url, method="GET", headers=None, params=None, body=None, json=None, form=None,
-                       profile=None, session="request", warmup=False, follow_redirects=True,
+async def http_request(rt, url, method: str | None = "GET", headers=None, params=None, body=None, json=None,
+                       form=None, profile=None, session: str | None = "request", warmup=False, follow_redirects=True,
                        max_chars=DEFAULT_CHARS, offset=0, fresh_session=False, as_="auto", find=None,
-                       json_path=None, cookies=None, response_id=None):
+                       json_path=None, cookies=None, response_id=None, capture_values=None, storage_state=None):
     """one http request as an HttpReply; never raises.
 
     `method` GET, POST, PUT, PATCH, DELETE, HEAD or OPTIONS. `headers` an
@@ -1906,45 +2870,106 @@ async def http_request(rt, url, method="GET", headers=None, params=None, body=No
     a json answer. `max_chars` is the most body text or json shown, `offset`
     where text starts. `response_id` from an earlier reply reads that answer
     again (with other offset, as_, find, json_path, max_chars) without
-    sending anything; the other arguments are then not used."""
-    started = time.monotonic()
-    reply = HttpReply(url=clip(str(url or "").strip(), URL_CHARS), method=clip(str(method or "GET").strip().upper(), 20))
-    stage = ["preparing the request"]
-    deadline = float(rt.config.FETCH_DEADLINE_S)
-    filled = {}
+    sending anything; the other arguments are then not used.
+    `capture_values` gives a {withheld:NAME} its value for this call alone
+    (_withheld_for): inspect_tool.replay passes a capture's, read from disk.
+    `storage_state` is the path of a playwright storage state file in the
+    data folder's logins/ (a relative one is taken there) or listed in
+    LOGIN_FILES, the caller's own logins: its cookies go into every jar of the
+    session (after `fresh_session`), which must be one of its own and keeps
+    them in memory alone from then on; its localStorage is not imported
+    (_load_login, _import_login)."""
+    # a login call's tracebacks keep no url query in weltsuche.log (_login_record)
+    in_login = _IN_LOGIN_CALL.set(False)
     try:
-        async with asyncio.timeout(deadline):
-            await _run(rt, reply, stage, url, method, headers, params, body, json, form, profile, session, warmup,
-                       follow_redirects, max_chars, offset, fresh_session, as_, find, json_path, cookies,
-                       response_id, filled)
-    except TimeoutError:
-        reply.error = (f"timeout: no answer within {deadline:.0f}s (FETCH_DEADLINE_S) while {clip(stage[0])}; "
-                       f"worth one retry")
-    except Exception as e:  # the reply names the failure; the log keeps the traceback
-        # masked: reply.url is the url as it went out, withheld values and all,
-        # which net._short blanks only under a secret's name (review 2026-11-27)
-        log.exception("request: %s %s", reply.method, net._short(_masked(reply.url, filled)))
-        reply.error = (f"internal {type(e).__name__}: {clip(e, 500)} (a weltsuche bug; the traceback is in "
-                       f"weltsuche.log in the data folder)")
-    # whatever path the call took: no withheld value reaches the reply
-    _mask_reply(reply, filled)
-    try:
-        _fit(reply)
-    except Exception:  # the reply goes out as it is; the log says why it could not be cut
-        log.exception("request: fitting the reply of %s %s", reply.method, net._short(reply.url))
-    reply.timing_ms = int((time.monotonic() - started) * 1000)
-    if reply.error or (reply.status or 0) >= 400:
-        reply.next = nextcalls.for_http(reply, method=reply.method, warmup=bool(warmup),
-                                        private=fetch_mod.private_url(reply.url))
-    log.info("request: %s %s -> %s in %dms%s", reply.method, net._short(reply.url),
-             reply.status if reply.status is not None else "no answer", reply.timing_ms,
-             f" ({reply.error[:120]})" if reply.error else "")
-    return reply
+        started = time.monotonic()
+        reply = HttpReply(url=clip(str(url or "").strip(), URL_CHARS), method=clip(str(method or "GET").strip().upper(), 20))
+        stage = ["preparing the request"]
+        deadline = float(rt.config.FETCH_DEADLINE_S)
+        filled = _Filled()
+        try:
+            async with asyncio.timeout(deadline):
+                await _run(rt, reply, stage, url, method, headers, params, body, json, form, profile, session, warmup,
+                           follow_redirects, max_chars, offset, fresh_session, as_, find, json_path, cookies,
+                           response_id, filled, capture_values, storage_state)
+        except TimeoutError:
+            reply.error = (f"timeout: no answer within {deadline:.0f}s (FETCH_DEADLINE_S) while {clip(stage[0])}; "
+                           f"worth one retry")
+        except Exception as e:  # the reply names the failure; the log keeps the traceback
+            # masked: reply.url is the url as it went out, withheld values and all,
+            # which net._short blanks only under a secret's name (review 2026-11-27)
+            log.exception("request: %s %s", reply.method, _logged(_masked_text(reply.url, filled), reply._login))
+            reply.error = net.bug(e)
+        # whatever path the call took: no withheld value reaches the reply
+        await _mask_reply(reply, filled)
+        try:
+            _fit(reply)
+        except Exception:  # the reply goes out as it is; the log says why it could not be cut
+            log.exception("request: fitting the reply of %s %s", reply.method, _logged(reply.url, reply._login))
+        reply.timing_ms = int((time.monotonic() - started) * 1000)
+        if reply.error or (reply.status or 0) >= 400:
+            reply.next = nextcalls.for_http(reply, method=reply.method, warmup=bool(warmup),
+                                            private=fetch_mod.private_url(reply.url))
+        error = _log_text(reply.error, reply._login)[:120]
+        log.info("request: %s %s -> %s in %dms%s", reply.method, _logged(reply.url, reply._login),
+                 reply.status if reply.status is not None else "no answer", reply.timing_ms,
+                 f" ({error})" if error else "")
+        return reply
+    finally:
+        _IN_LOGIN_CALL.reset(in_login)
+
+
+# a url's query where an error names a url
+_QUERY = re.compile(r"\?[^\s'\"()]*")
+# whether the call under way sends through a session that holds a login (_run sets it)
+_IN_LOGIN_CALL = contextvars.ContextVar("weltsuche_request_in_login_call", default=False)
+_plain_record = logging.getLogRecordFactory()
+
+
+def _login_record(*args, **kwargs):
+    """a log record, whose traceback, in a call through a session that holds
+    a login, names its urls without their query, as _log_text writes an
+    error: an internal fault's traceback held them whole (2026-11-30). a
+    record factory, not a filter: a logger's filter misses its children's
+    records, and a handler's is app.py's to add."""
+    record = _plain_record(*args, **kwargs)
+    if record.exc_info and _IN_LOGIN_CALL.get():
+        record.exc_text = _log_text(logging.Formatter().formatException(record.exc_info), True)
+    return record
+
+
+logging.setLogRecordFactory(_login_record)
+
+
+def _unmasked(reply, asked, filled):
+    """`reply` of a call refused before it was sent or shown, made one that
+    needs no mask: its url the one `asked`, before withheld values filled
+    it, and no profile's try. `filled` is emptied, so http_request masks
+    nothing: a mask over values past MASK_MAX_SECRETS or MASK_MAX_ESCAPES
+    compiled their patterns all the same, 4.3 s for a call it refused
+    (measured 2026-11-29)."""
+    reply.url, reply.tried = asked, []
+    filled.clear()
+
+
+def _logged(url, login):
+    """`url` for weltsuche.log (net._short); without its query in a session
+    that holds a login, where an echo of the login the mask missed would
+    stand (review 2026-11-29)."""
+    return net._short(url.split("?", 1)[0] if login else url)
+
+
+def _log_text(text, login):
+    """an error's text for weltsuche.log: in a session that holds a login,
+    the urls in it without their query, as _logged writes a url."""
+    return _QUERY.sub("?…", text) if login else text
 
 
 async def _run(rt, reply, stage, url, method, headers, params, body, json_value, form, profile, session, warmup,
-               follow, max_chars, offset, fresh_session, view, find, json_path, cookies, response_id, filled):
+               follow, max_chars, offset, fresh_session, view, find, json_path, cookies, response_id, filled,
+               capture_values, storage_state):
     notes = reply.notes
+    asked = reply.url  # the url as the caller wrote it, a {withheld:NAME} in it not filled in
     try:
         max_chars, offset, view = _bounds(max_chars, offset, view, notes)
         find, find_note = _finder(find)
@@ -1958,6 +2983,8 @@ async def _run(rt, reply, stage, url, method, headers, params, body, json_value,
     if response_id:
         stage[0] = "reading a kept answer"
         await _reread(rt, reply, str(response_id).strip(), view, max_chars, offset, find, steps, path_text, filled)
+        if storage_state is not None:
+            notes.append("storage_state not read: response_id reads a kept answer and sends nothing")
         return
     # a lone surrogate (a "\ud800" escape in the tool call's json) has no
     # utf-8: a body, form or param holding one ended the call as an internal
@@ -1968,16 +2995,25 @@ async def _run(rt, reply, stage, url, method, headers, params, body, json_value,
     try:
         method = _method(method)
         session = _session(session)
+        if storage_state is not None and not rt.config.LOGIN_IMPORT:
+            raise _Refused("storage_state is off: LOGIN_IMPORT = True in the data folder's config.py turns it on, "
+                           "for a login file of your own (config.example.py says what a login session may do)")
+        if storage_state is not None and session == "request":
+            # every plain call's jar: a hostile page's url, or a redirect, got the
+            # logged-in page into a reply (review 2026-11-29)
+            raise _Refused("storage_state needs session, a jar of the login's own: the default one (request) is "
+                           "every plain call's")
         profile = _profile(profile)
         # withheld values are kept per origin: by host, one captured over https
         # went out over plain http and to the host's other ports (review 2026-11-27)
         home = _origin_of(_target(url, None))
-        url, params, body, json_value, form = (_filled(rt, session, home, v, filled, where) for v, where in (
+        values = _withheld_for(rt, session, home, capture_values)
+        url, params, body, json_value, form = (_filled(values, session, home, v, filled, where) for v, where in (
             (url, "the url"), (params, "params"), (body, "body"), (json_value, "json"), (form, "form")))
         in_url_or_body = bool(filled)
         held_headers = {k for k, v in headers.items() if isinstance(v, str) and "{withheld:" in v} \
             if isinstance(headers, dict) else set()
-        headers = _filled(rt, session, home, headers, filled, "a header")
+        headers = _filled(values, session, home, headers, filled, "a header")
         target = _target(url, params)
         if filled and _origin_of(target) != home:
             raise _Refused("a withheld value may fill the query, never the scheme, host or port")
@@ -1987,6 +3023,9 @@ async def _run(rt, reply, stage, url, method, headers, params, body, json_value,
         host_header = next((v for k, v in caller.items() if k.lower() == "host" and v), None)
         if host_header:
             await _vet_host(host_header)
+        # read last, once every other argument passed: nothing is opened for a call refused anyway
+        login = None if storage_state is None else await asyncio.to_thread(
+            _load_login, storage_state, os.path.join(rt.http.data_dir, LOGINS_FOLDER), list(rt.config.LOGIN_FILES))
     except _Refused as e:
         reply.error = str(e) if str(e).startswith("refused:") else f"not sent: {e}"
         return
@@ -1996,10 +3035,28 @@ async def _run(rt, reply, stage, url, method, headers, params, body, json_value,
     host = (urlsplit(target).hostname or "").lower()
     max_bytes = min(MAX_BYTES, int(rt.config.FETCH_MAX_BYTES))
 
+    if login is not None:
+        try:
+            _login_room(rt, base)
+            if _state(rt).sending[base]:
+                # one of its calls, vetted without a login, went out with the login's cookies (review 2026-12-01)
+                raise _Refused(f"session {session!r} has {_count(_state(rt).sending[base], 'call')} out: a login goes "
+                               f"into a session with none out; retry once they are answered")
+        except _Refused as e:
+            reply.error = f"not sent: {e}"
+            return
     if fresh_session:
         stage[0] = "emptying the session's cookie jars"
         removed = await _drop_jars(rt, base, profile)
         notes.append(f"fresh session: the cookie jars of {session!r} were emptied ({removed} cookie files removed)")
+    if login is not None:
+        stage[0] = "putting the storage_state's cookies into the session's jars"
+        try:
+            await _import_login(rt, base, profile, login)
+        except net.JarBusy as e:
+            reply.error = f"not sent: {e}"
+            return
+        notes.extend(_login_notes(session, login, rt.http.logins.get(rt.http.session_name(base, profile), ())))
     body_kind = "body" if body is not None else "json" if json_value is not None else "form" if form is not None else ""
     mode = _mode(method, caller, body_kind)
     notes.append(_MODE_NOTE[mode])
@@ -2012,17 +3069,23 @@ async def _run(rt, reply, stage, url, method, headers, params, body, json_value,
     if warmup and not warm:
         notes.append("no warm-up: the url is the site's front page itself")
 
-    ex, wall, used = None, "", candidates[0]
+    ex, wall, used, login_of = None, "", candidates[0], None
     for i, p in enumerate(candidates):
         used = p
         sname = rt.http.session_name(base, p)
+        login = sname in _state(rt).logins
+        if login:
+            _IN_LOGIN_CALL.set(True)
         _state(rt).jars.setdefault(base, set()).add(sname)
         if jar_cookies:
             stage[0] = f"putting cookies into the jar of {sname}"
             secure = target.startswith("https:")
             await rt.http.import_cookies(sname, [{"name": k, "value": v, "domain": host, "path": "/", "secure": secure}
                                                  for k, v in jar_cookies.items()])
-        if warm:
+        if warm and login:
+            if i == 0:
+                notes.append("no warm-up: a session that holds a login (storage_state) warms up nowhere")
+        elif warm:
             stage[0] = f"warming up on {front} as {p}"
             try:
                 ok = await rt.http.warm_up(base, target, "en", impersonate=p)
@@ -2037,48 +3100,77 @@ async def _run(rt, reply, stage, url, method, headers, params, body, json_value,
             notes.append(f"warm-up on {front} as {p}: " + (
                 "done (now or within WARM_UP_EVERY_S)" if ok else f"no good answer: {why}; the request went on without it")
                 + (f"; the jar holds cookies for {host}: {_names(held)}" if held else ""))
-        try:
-            # after the warm-up, whose cookies may be the ones named
-            sent, bound = await _fill_cookie_refs(rt, sname, host, target.startswith("https:"), caller, filled)
-        except _Refused as e:
-            reply.profile, reply.error = p, f"not sent: {e}"
-            return
-        # headers that carry a withheld value stay with its host, as cookie-filled ones do
-        bound |= {str(k).strip().lower() for k in held_headers}
-        stage[0] = f"{method} {target} as {p}"
+        # counted out before its login is read: one counted only once vetted let a login in while it
+        # awaited its cookie refs (review 2026-12-01)
+        with _sending(rt, base):
+            try:
+                # before anything goes out: what the call's site can echo of the login, and the room to check it all
+                login_of = _login_of(rt, sname)
+                if login_of is not None:
+                    _login_headers(caller)
+                    _login_method(rt, method)
+                    _login_refs(caller, login_of)
+                # after the warm-up, whose cookies may be the ones named
+                sent, bound = await _fill_cookie_refs(rt, sname, host, target.startswith("https:"), caller, filled)
+                _hold_login(login_of, {net._site_of(host)}, filled)
+                await _ready_mask(filled)
+            except _Refused as e:
+                reply.profile, reply.error = p, f"not sent: {e}"
+                _unmasked(reply, asked, filled)
+                return
+            # headers that carry a withheld value stay with its host, as cookie-filled ones do
+            bound |= {str(k).strip().lower() for k in held_headers}
+            stage[0] = f"{method} {target} as {p}"
 
-        async def again(next_url, last, p=p, bound=bound):
-            # the request as it last went out, to the page a toll leads to: a
-            # POST a redirect turned into a GET stays a GET (asking a toll's
-            # page again sent the POST with its body to the page the POST
-            # had redirected to, 2026-11-24), and what belongs to the last
-            # origin stays there (_carry)
-            carried, gone = _carry(last.caller, last.url, next_url, net.CROSS_ORIGIN_DROPS | bound)
-            nxt = await _exchange(rt, base, p, last.method, next_url, carried, last.data, last.ctype, mode, follow,
-                                  False, max_bytes, bound, via=" (a toll's page led there)", withheld=in_url_or_body)
-            if gone:
-                nxt.notes.insert(0, f"not carried on to {clip(_host_of(next_url), NAME_CHARS)}: {', '.join(gone)} "
-                                    f"(meant for {_host_of(last.url)})")
-            return nxt
+            async def again(next_url, last, p=p, bound=bound):
+                # the request as it last went out, to the page a toll leads to: a
+                # POST a redirect turned into a GET stays a GET (asking a toll's
+                # page again sent the POST with its body to the page the POST
+                # had redirected to, 2026-11-24), and what belongs to the last
+                # origin stays there (_carry)
+                carried, gone = _carry(last.caller, last.url, next_url, net.CROSS_ORIGIN_DROPS | bound)
+                nxt = await _exchange(rt, base, p, last.method, next_url, carried, last.data, last.ctype, mode,
+                                      follow, False, max_bytes, bound, via=" (a toll's page led there)",
+                                      withheld=in_url_or_body, jar=last.jar)
+                if gone:
+                    nxt.notes.insert(0, f"not carried on to {clip(_host_of(next_url), NAME_CHARS)}: "
+                                        f"{', '.join(gone)} (meant for {_host_of(last.url)})")
+                return nxt
 
-        # the first try is spaced even after a warm-up: the warm-up loads the
-        # front page in the session's own bucket, so the host's bucket has
-        # not seen it, and with spacing off every call after the first warm-up
-        # (warm within WARM_UP_EVERY_S, so no load at all) went out in a
-        # burst (2026-11-24)
-        ex = await _exchange(rt, base, p, method, target, sent, data, ctype, mode, follow, i == 0, max_bytes, bound,
-                             withheld=in_url_or_body)
-        ex = await _pay_tolls(rt, base, p, ex, again, filled, withheld=in_url_or_body)
+            # the first try is spaced even after a warm-up: the warm-up loads the
+            # front page in the session's own bucket, so the host's bucket has
+            # not seen it, and with spacing off every call after the first warm-up
+            # (warm within WARM_UP_EVERY_S, so no load at all) went out in a
+            # burst (2026-11-24)
+            ex = await _exchange(rt, base, p, method, target, sent, data, ctype, mode, follow, i == 0, max_bytes,
+                                 bound, withheld=in_url_or_body, jar=None if login_of is None else login_of[1])
+            ex = await _pay_tolls(rt, base, p, ex, again, filled, withheld=in_url_or_body)
         wall = _wall(ex)
         if i + 1 < len(candidates) and (wall or (ex.resp is None and ex.kind in _PROFILE_FAULTS)):
-            reply.tried.append(clip(f"{p}: " + (f"a wall ({wall})" if wall else ex.error), 500))
+            # masked before it is cut, part of a login's value standing in it (review 2026-11-29)
+            reply.tried.append(clip(_masked_text(f"{p}: " + (f"a wall ({wall})" if wall else ex.error), filled), 500))
             # masked: net._short blanks a withheld value only under a secret's name (review 2026-11-27)
-            log.info("request: %s %s met %s as %s, trying %s", method, net._short(_masked(target, filled)),
+            log.info("request: %s %s met %s as %s, trying %s", method, _logged(_masked_text(target, filled), login),
                      wall or ex.kind, p, candidates[i + 1])
             continue
         break
 
-    reply.profile, reply.redirects, reply.method, reply.url = used, ex.hops, ex.method, clip(ex.url, URL_CHARS)
+    ex = cast(_Exchange, ex)  # the loop ran: _candidates names one profile at least
+    reply._login = login_of is not None
+    try:
+        # the login's values as the answers left them: renewed in the very answer that echoes them,
+        # also once a fresh_session meanwhile ended the login (_login_of)
+        _hold_login(login_of, _sites_of(ex), filled)
+        if login_of is not None:
+            await _keep_secrets(login_of, ex, filled)
+        await _ready_mask(filled)
+    except _Refused as e:
+        reply.profile, reply.error = used, f"not shown: {e}"
+        _unmasked(reply, asked, filled)
+        return
+    # masked before they are cut: a cut one showed part of a login's value (review 2026-11-29)
+    reply.profile, reply.method, reply.url = used, ex.method, clip(_masked_text(ex.url, filled), URL_CHARS)
+    reply.redirects = [_hop_line(h, filled) for h in ex.hops]
     notes.extend(ex.notes)
     if ex.resp is None:
         reply.error = ex.error
@@ -2087,7 +3179,7 @@ async def _run(rt, reply, stage, url, method, headers, params, body, json_value,
         _state(rt).sticky[base] = used
     resp = ex.resp
     reply.status = resp.status_code
-    reply.headers, header_notes = _response_headers(resp)
+    reply.headers, header_notes = _response_headers(resp, filled)
     notes.extend(header_notes)
     content_type = resp.headers.get("content-type") or ""
     reply.content_type = clip(content_type, 200)
@@ -2100,17 +3192,21 @@ async def _run(rt, reply, stage, url, method, headers, params, body, json_value,
         notes.append(ex.cut)
     location = (resp.headers.get("location") or "").strip()
     if resp.status_code in net.REDIRECTS and location and not follow:
-        notes.append(f"redirect not followed (follow_redirects is off): to {clip(_join_url(ex.url, location), URL_CHARS)}")
+        notes.append(f"redirect not followed (follow_redirects is off): to "
+                     f"{clip(_masked_text(_join_url(ex.url, location), filled), URL_CHARS)}")
     held = _held(rt, rt.http.session_name(base, used), host)
     if held:
         notes.append(f"the session's jar holds cookies for {host}: {_names(held)}")
 
     stage[0] = "reading the answer"
+    if ex.cut or resp.status_code == 206:
+        # a body cut short, or a part of one: a value it begins or ends inside of (review 2026-11-30)
+        ex.body = _masked_edges(ex.body, filled, head=resp.status_code == 206)
     # an answer that echoes a withheld value or a cookie sent by its name
-    # (an api's own request log) says its name instead, in each spelling _spelled matches
-    body_bytes = _masked(ex.body, filled)
-    out, kind, raw = await _render(_classify, (body_bytes, content_type), ex.url, view, max_chars, offset, find, steps,
-                                   path_text)
+    # (an api's own request log) says its name instead, in each spelling
+    # _spelled matches: _classify masks its text once it is decoded
+    out, kind, raw = await _render(_classify, (ex.body, content_type, filled), ex.url, view, max_chars, offset, find,
+                                   steps, path_text, filled)
     _fill(reply, out)
     if kind == "empty" and not ex.error:
         notes.append("HEAD: the headers only" if method == "HEAD" else "the body is empty")
@@ -2122,14 +3218,15 @@ async def _run(rt, reply, stage, url, method, headers, params, body, json_value,
     elif wall:
         every = f"under every profile tried ({', '.join([*(t.split(':', 1)[0] for t in reply.tried), used])})" \
             if reply.tried else f"as {used}"
-        reply.error = (f"blocked: a bot wall ({clip(wall, 300)}), http {resp.status_code}, {every}; its page follows. "
+        reply.error = (f"blocked: a bot wall ({clip(_masked_text(wall, filled), 300)}), http {resp.status_code}, "
+                       f"{every}; its page follows. "
                        f"warmup=true, another profile, or fetch (a real browser, the archives) may get past it")
     elif resp.status_code >= 400:
-        reply.error = _status_error(resp, _excerpt(reply))
+        reply.error = _status_error(resp, _excerpt(reply), filled)
     # fitted before the keeping: a body cut only to fit the reply (json's
     # escapes) is kept too, so its next_offset reads on without sending the
     # request again. masked first: the kept answer's url and headers too
-    _mask_reply(reply, filled)
+    await _mask_reply(reply, filled)
     _fit(reply)
     if not reply.error and kind in ("json", "html", "text") and (reply.truncated or kind == "html" or find or steps):
         reply.response_id = _keep(rt, reply, kind, raw, filled)

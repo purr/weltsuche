@@ -11,6 +11,7 @@ HOME = "https://www.uniprot.org/"
 # its search reads fields left out of a hit ("achondroplasia" finds FGFR3 by
 # its disease note), so engines.run judges no decoy (review 2026-11-27)
 HIDDEN_MATCHES = True
+RECORDS = True
 API ="https://rest.uniprot.org/uniprotkb/search"
 _FIELDS = "accession,id,protein_name,gene_names,organism_name,length,cc_function"
 FUNCTION_CHARS = 260
@@ -47,4 +48,11 @@ async def search(http, query, lang, region, n):
     with answer_shape():
         # read strictly: an empty answer has its results list too (seen 2026-11-28), so
         # one without it is drift, not "no results"
-        return hits_of(NAME, data["results"], to_hit)
+        entries = data["results"]
+        if "organism" not in query.lower():
+            # human entries first, the rest in uniprot's order: "FGFR3" gave the
+            # zebrafish entry before the human one (2026-11-28). a query that
+            # names its organism (organism_id:10090) keeps uniprot's order
+            entries = sorted(entries, key=lambda e: not (isinstance(e, dict) and isinstance(e.get("organism"), dict)
+                                                         and e["organism"].get("scientificName") == "Homo sapiens"))
+        return hits_of(NAME, entries, to_hit)

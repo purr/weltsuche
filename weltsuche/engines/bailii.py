@@ -16,6 +16,10 @@ from .common import ParseError, settle, text
 NAME = "bailii"
 HOME = "https://www.bailii.org/"
 URL = "https://www.bailii.org/cgi-bin/lucy_search_1.cgi"
+# it searches the judgments' full text and a hit shows a case name: its
+# real answer to "negligence duty of care" named "negligence" alone in
+# every title and was rested as a decoy (2026-11-30)
+HIDDEN_MATCHES = True
 
 # bailii's page when nothing matches
 _NONE = "No results found."

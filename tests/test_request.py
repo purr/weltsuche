@@ -2,27 +2,39 @@
 network. net.Http is real (sessions, cookie jars, cookie files in tmp_path)
 except its request(), which sends each hop through net.Http._hop (vetting,
 pins, the connected-address check) to a session whose request() answers
-from a table, and net.vet_url, which resolves from DNS below. run:
+from a table, and net.vet_url, which resolves from DNS below. one test sends
+real requests through curl, to a server on 127.0.0.1 that answers every host
+name: which cookies curl sends where. run:
 uv run --frozen pytest -q tests/test_request.py"""
 
 import asyncio
+import contextlib
 import gzip
+import hashlib
 import ipaddress
 import json
+import logging
+import os
+import stat
+import sys
 import threading
 import time
+from http.cookiejar import Cookie
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import pytest
 from curl_cffi import CurlECode
 from curl_cffi.requests import Headers
 from curl_cffi.requests.exceptions import ImpersonateError, RequestException
 
+from tests.helpers import QuietBreakers, config, quick
 from weltsuche import inspect_tool, jsonshape, models, net, settings
 from weltsuche import request as rq
 
-DNS = {"a.example": "93.184.216.34", "b.example": "93.184.216.35", "localhost": "127.0.0.1"}
+DNS = {"a.example": "93.184.216.34", "b.example": "93.184.216.35", "evil.example": "93.184.216.36",
+       "www.a.example": "93.184.216.34", "localhost": "127.0.0.1"}
 
 
 async def fake_vet_url(url):
@@ -66,9 +78,9 @@ def as_json(obj, status=200, extra=()):
 def make(tmp_path, monkeypatch):
     monkeypatch.setattr(net, "vet_url", fake_vet_url)
 
-    def build(routes, profiles=("chrome", "safari", "firefox")):
+    def build(routes, profiles=("chrome", "safari", "firefox"), login=True):
         cfg = SimpleNamespace(**{**settings._keys(settings.EXAMPLE), "IMPERSONATE": profiles[0],
-                                 "IMPERSONATE_FALLBACKS": list(profiles[1:])})
+                                 "IMPERSONATE_FALLBACKS": list(profiles[1:]), "LOGIN_IMPORT": login})
         http = net.Http(cfg, None, tmp_path / "cookies")
         calls = []
 
@@ -460,9 +472,9 @@ def test_slow_reading_is_named_not_taken_for_the_deadline(make, monkeypatch):
     rt, _ = make(lambda c: html("<p>x</p>"))
     real = rq._classify
 
-    def slow(body, content_type):
+    def slow(body, content_type, filled):
         time.sleep(0.3)
-        return real(body, content_type)
+        return real(body, content_type, filled)
 
     monkeypatch.setattr(rq, "_classify", slow)
     monkeypatch.setattr(rq, "RENDER_TIMEOUT_S", 0.05)
@@ -518,7 +530,6 @@ def test_toll_is_paid_and_the_page_asked_again(make, monkeypatch):
 
     async def pay(http, session, url, html_, lang, kind, bucket=None):
         paid.append((session, url, kind, bucket))
-        return None
 
     monkeypatch.setattr(rq.tolls, "pay", pay)
     r = run(rt, "https://a.example/")
@@ -987,9 +998,9 @@ def test_readings_past_their_time_are_bounded(make, monkeypatch):
     rt, _ = make(lambda c: html("<p>x</p>"))
     release, real = threading.Event(), rq._classify
 
-    def stuck(body, content_type):
+    def stuck(body, content_type, filled):
         release.wait(10)
-        return real(body, content_type)
+        return real(body, content_type, filled)
 
     _wait_for_readings()
     monkeypatch.setattr(rq, "_classify", stuck)
@@ -1103,7 +1114,8 @@ def test_a_withheld_value_stays_with_the_scheme_and_port_it_was_captured_on(make
                         ("https://a.example:8443/api", "https://a.example:8443")):
         r = run(rt, url, session="s", headers={"Authorization": "{withheld:header.authorization}"})
         assert r.error == (f"not sent: a header names the withheld value 'header.authorization', which inspect kept "
-                           f"for no call of session 's' to {origin} in this process; inspect the page again")
+                           f"for no call of session 's' to {origin} in this process; inspect the page again, or send "
+                           f"its call with from_capture='<capture>#<n>', which takes the capture's own values")
     assert calls == []
     r = run(rt, "https://a.example/api", session="s", headers={"Authorization": "{withheld:header.authorization}"})
     assert calls[0].extra_headers["Authorization"] == "Bearer captured-over-https-0123" and not r.error
@@ -1206,7 +1218,7 @@ def test_only_safe_headers_go_on_to_another_origin():
 
 def test_set_cookie_values_stay_out_of_the_reply_headers():
     resp = SimpleNamespace(headers=Headers([("Set-Cookie", "sid=SECRET; Path=/"), ("Content-Type", "text/html")]))
-    assert rq._response_headers(resp) == ({"content-type": "text/html"}, [])
+    assert rq._response_headers(resp, {}) == ({"content-type": "text/html"}, [])
 
 
 def test_the_find_child_is_tied_to_the_server(monkeypatch):
@@ -1232,3 +1244,1387 @@ def test_a_host_header_with_a_local_name_is_refused_even_unresolved(monkeypatch)
         asyncio.run(rq._vet_host("db.internal:8080"))
     assert str(e.value) == "refused: the Host header names 'db.internal', a name only a local network knows"
     assert asyncio.run(rq._vet_host("gone.example.com")) is None
+
+
+# -- from_capture: a call inspect captured, sent again ---------------------------------------
+
+def _stored(rt, *entries, session="inspect-a.example"):
+    """a capture on disk holding `entries`, as inspect keeps one; its id."""
+    meta = {"version": inspect_tool.CAPTURE_VERSION, "saved": time.time(), "url": "https://a.example/",
+            "final_url": "https://a.example/", "status": 200, "title": "", "session": session, "site": "a.example",
+            "user_agent": "Mozilla/5.0 (test)", "seen": len(entries), "matched": len(entries), "cookies": [],
+            "calls": [e.record() for e in entries], "sockets": []}
+    har = inspect_tool._har("https://a.example/", "", time.time(), list(entries), [None] * len(entries), [])
+    cid, _ = inspect_tool._write_capture(inspect_tool._root(rt), meta, har, "", "Mozilla/5.0 (test)")
+    return cid
+
+
+def _captured(url, method="GET", headers=None, body=None):
+    entry = inspect_tool._Entry(SimpleNamespace(resource_type="xhr", method=method, url=url))
+    entry.headers, entry.body, entry.status = dict(headers or {}), body, 200
+    return entry
+
+
+def _replay(rt, ref, **kw):
+    return asyncio.run(inspect_tool.replay(rt, ref, **kw))
+
+
+def test_from_capture_sends_the_call_with_its_values_and_only_the_given_fields_changed(make):
+    rt, calls = make(lambda c: as_json({"hits": [], "params": f"apiKey={ALGOLIA_KEY}"}))
+    cid = _stored(rt, _captured(f"https://a.example/1/indexes/items/query?x-algolia-api-key={ALGOLIA_KEY}&q=x&hitsPerPage=20",
+                                "POST", {"x-algolia-api-key": ALGOLIA_KEY, "content-type": "application/json"},
+                                json.dumps({"query": "x", "page": 0, "apiKey": ALGOLIA_KEY, "facets": {"brand": ["a"]}})))
+    r = _replay(rt, f"{cid}#1", params={"q": "y"}, json={"page": 2, "facets": {"brand": None}})
+    [sent] = calls
+    # the named parameter replaced (it goes last), the json merged as rfc 7396 says, the key sent to its host
+    assert (sent.method, sent.url, sent.impersonate) == (
+        "POST", f"https://a.example/1/indexes/items/query?x-algolia-api-key={ALGOLIA_KEY}&hitsPerPage=20&q=y", "firefox")
+    assert sent.extra_headers["x-algolia-api-key"] == ALGOLIA_KEY
+    assert json.loads(sent.data) == {"query": "x", "page": 2, "apiKey": ALGOLIA_KEY, "facets": {}}
+    assert (r.error, r.session) == ("", "inspect-a.example")
+    assert r.notes[:2] == [f"from_capture {cid}#1: the captured POST of https://a.example/1/indexes/items/query?"
+                           f"x-algolia-api-key=…&q=x&hitsPerPage=20, sent again with params, json_body changed",
+                           "a POST sent again does again what it did: what it posted, ordered or deleted, once more"]
+    assert r.json == {"hits": [], "params": "apiKey={withheld:query.x-algolia-api-key}"}
+    assert ALGOLIA_KEY not in models.reply_json(r)
+    # the values were the call's alone: the process kept none of them for later calls
+    assert rq._state(rt).withheld == {}
+
+
+def test_from_capture_keeps_its_values_with_their_origin_and_session(make):
+    rt, calls = make(lambda c: as_json({"error": "no"}, status=403))
+    cid = _stored(rt, _captured("https://a.example/api?sig=0123456789abcdef",
+                                headers={"authorization": "Bearer captured-token-0123"}),
+                  _captured("https://a.example/api/item/7", "DELETE"))
+    other = _replay(rt, f"{cid}#1", url="https://b.example/api")
+    assert other.error.startswith("not sent: a header names the withheld value 'header.authorization', which inspect "
+                                  "kept for no call of session 'inspect-a.example' to https://b.example")
+    mine = _replay(rt, f"{cid}#1", session="mine")
+    assert mine.error.startswith("not sent: the url names the withheld value 'query.sig', which inspect kept for no "
+                                 "call of session 'mine' to https://a.example")
+    assert calls == []
+    walled = _replay(rt, f"{cid}#1")
+    assert calls[0].url == "https://a.example/api?sig=0123456789abcdef"
+    assert calls[0].extra_headers["authorization"] == "Bearer captured-token-0123"
+    assert walled.error.startswith("http 403") and "captured-token-0123" not in models.reply_json(walled)
+    # a retry goes as from_capture again: a plain one would name values this process does not keep
+    assert [(c.tool, c.args) for c in walled.next] == [("http_request", {"from_capture": f"{cid}#1", "warmup": True})]
+
+
+def test_from_capture_sends_a_put_patch_or_delete_only_with_its_method_named(make):
+    rt, calls = make(lambda c: as_json({"ok": 1}))
+    cid = _stored(rt, _captured("https://a.example/api/item/7", "DELETE"))
+    gone = _replay(rt, f"{cid}#1")
+    assert gone.error == "not sent: from_capture call 1 is a DELETE, sent again only with method='DELETE' given"
+    assert calls == []
+    done = _replay(rt, f"{cid}#1", method="DELETE")
+    assert [c.method for c in calls] == ["DELETE"] and not done.error
+    assert _replay(rt, "c00000000#1").error.startswith("not sent: from_capture no capture c00000000 in ")
+    assert _replay(rt, cid).error == (f"not sent: from_capture '{cid}' names a capture, not one of its calls: "
+                                      f"{cid}#1 is its first call")
+    assert _replay(rt, f"{cid}#2").error == f"not sent: from_capture capture {cid} kept 1 calls; n is 1 to 1"
+
+
+def test_from_capture_patches_a_form_drops_a_header_and_a_get_leaves_the_body_out(make):
+    rt, calls = make(lambda c: as_json({"ok": 1}))
+    cid = _stored(rt, _captured("https://a.example/login", "POST",
+                                {"content-type": "application/x-www-form-urlencoded", "x-trace": "t-1"},
+                                "user=a+b&csrf_token=0123456789abcdef&next=%2Fhome"))
+    _replay(rt, f"{cid}#1", form={"user": "c", "next": None}, headers={"x-trace": None})
+    # the withheld csrf token filled in, the field patched, the one set to null gone, the header kept from going
+    assert calls[-1].data == b"user=c&csrf_token=0123456789abcdef" and calls[-1].extra_headers["x-trace"] is None
+    r = _replay(rt, f"{cid}#1", method="GET")
+    assert (calls[-1].method, calls[-1].data) == ("GET", None)
+    assert "content-type" not in {k.lower() for k in calls[-1].extra_headers}
+    assert "the captured body is left out: a GET carries none" in r.notes
+
+
+@pytest.mark.parametrize("target, patch, want", [
+    # rfc 7396's appendix a
+    ({"a": "b"}, {"a": "c"}, {"a": "c"}),
+    ({"a": "b"}, {"b": "c"}, {"a": "b", "b": "c"}),
+    ({"a": "b"}, {"a": None}, {}),
+    ({"a": "b", "b": "c"}, {"a": None}, {"b": "c"}),
+    ({"a": ["b"]}, {"a": "c"}, {"a": "c"}),
+    ({"a": {"b": "c"}}, {"a": {"b": "d", "c": None}}, {"a": {"b": "d"}}),
+    ({"a": [{"b": "c"}]}, {"a": [1]}, {"a": [1]}),
+    ({"e": None}, {"a": 1}, {"e": None, "a": 1}),
+    ({}, {"a": {"bb": {"ccc": None}}}, {"a": {"bb": {}}}),
+])
+def test_a_json_patch_merges_as_rfc_7396_says(target, patch, want):
+    assert inspect_tool._merge_patch(target, patch) == want
+
+
+# -- storage_state: the caller's own logins ---------------------------------------------------
+# made-up logins only: example hosts, values no site ever set
+
+SID = "L0gin+S3ssion/abcdef=="
+
+
+def cookie(**over):
+    """one cookie as playwright's storage_state writes it (1.62)."""
+    return {"name": "sid", "value": SID, "domain": "a.example", "path": "/", "expires": -1, "httpOnly": True,
+            "secure": False, "sameSite": "Lax", **over}
+
+
+def write_state(folder, cookies=None, origins=None, **extra):
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / "state.json"
+    path.write_text(json.dumps({"cookies": [cookie()] if cookies is None else cookies,
+                                "origins": [] if origins is None else origins, **extra}), encoding="utf-8")
+    return str(path)
+
+
+def state_file(tmp_path, cookies=None, origins=None, **extra):
+    """a login file in the logins folder of the data folder `tmp_path` (make's)."""
+    return write_state(tmp_path / "logins", cookies, origins, **extra)
+
+
+def held(rt, jar):
+    return sorted((c.name, c.domain, c.path) for c in rt.http.session(jar).cookies.jar)
+
+
+def login_notes(reply):
+    return [n for n in reply.notes if n.startswith("storage_state")]
+
+
+def test_a_login_goes_into_every_profile_jar_of_its_session_and_stays_in_memory(make, tmp_path):
+    rt, calls = make(lambda c: html("<p>welcome back</p>", extra=["Set-Cookie: renewed=R3newed-Login-998877; Path=/"]))
+    path = state_file(tmp_path, [cookie(), cookie(name="wide", value="W1de-Login-123456", domain=".a.example")],
+                      origins=[{"origin": "https://a.example", "localStorage": [{"name": "token", "value": "t"}]}])
+    r = run(rt, "https://a.example/account", storage_state=path, session="login")
+    assert not r.error and r.status == 200
+    for jar in ("request-login", "request-login@safari", "request-login@firefox"):
+        assert held(rt, jar) == [("sid", "a.example", "/"), ("wide", ".a.example", "/")]
+    assert login_notes(r) == [
+        "storage_state: 2 cookies for 2 domains (a.example, .a.example) put into the jars of session 'login' for "
+        "this process alone: they, and every cookie their sites set in this session, stay in memory and are never "
+        "written to disk; curl sends each only to its own domain and path, as a browser does, and a reply shows "
+        "{cookie:NAME} where an answer echoes a value. the session sends to a.example alone from now on (another "
+        "host is refused before anything is sent), pays no toll and warms up nowhere",
+        "storage_state: the localStorage of 1 origin is not imported: http_request runs no page script that would "
+        "read it"]
+    # no other session's jar holds any of it, and nothing reached a cookie file
+    assert all(not list(rt.http.session(name).cookies.jar)
+               for name in {*rt.http._sessions, "request", "fetch"} if not name.startswith("request-login"))
+    assert not list((tmp_path / "cookies").glob("*.json"))
+    # a later call of the session needs no file: the login is in its jars
+    r = run(rt, "https://a.example/settings", session="login")
+    assert not r.error and r.cookies_set == ["renewed"] and not login_notes(r)
+    assert ("sid", "a.example", "/") in held(rt, "request-login")
+    assert not list((tmp_path / "cookies").glob("*.json"))
+
+
+def test_fresh_session_ends_the_login_and_the_session_keeps_its_cookie_file_again(make, tmp_path):
+    rt, _ = make(lambda c: html("<p>ok</p>"))
+    files = tmp_path / "cookies"
+    run(rt, "https://a.example/", storage_state=state_file(tmp_path), session="login", cookies={"pref": "dark"})
+    assert set(rt.http.logins) == {"request-login", "request-login@safari", "request-login@firefox"}
+    # while the login is in, not even the cookies argument's cookie reaches the file
+    assert held(rt, "request-login") == [("pref", "a.example", "/"), ("sid", "a.example", "/")]
+    assert not list(files.glob("request-login*.json"))
+    r = run(rt, "https://a.example/", session="login", fresh_session=True, cookies={"pref": "light"})
+    assert not r.error and rt.http.logins == {} and held(rt, "request-login") == [("pref", "a.example", "/")]
+    stored = json.loads((files / "request-login.json").read_text(encoding="utf-8"))
+    assert [(c["name"], c["value"]) for c in stored["cookies"]] == [("pref", "light")]
+    # emptied first, the login put in after
+    run(rt, "https://a.example/", session="login", fresh_session=True, storage_state=state_file(tmp_path))
+    assert held(rt, "request-login") == [("sid", "a.example", "/")] and "request-login" in rt.http.logins
+    assert not list(files.glob("request-login*.json"))
+
+
+def test_an_older_cookie_in_the_sessions_file_does_not_replace_the_login(make, tmp_path):
+    # the session's file holds the logged-out sid it got before the login: read
+    # before every request as it was, it put that one back over the login's
+    rt, calls = make(lambda c: as_json({"ok": 1}))
+    files = tmp_path / "cookies"
+    files.mkdir()
+    (files / "request-login.json").write_text(json.dumps({"version": 1, "cookies": [
+        {"name": "sid", "value": "LoggedOut-0000", "domain": "a.example", "path": "/", "expires": time.time() + 3600,
+         "secure": False}]}), encoding="utf-8")
+    run(rt, "https://a.example/", storage_state=state_file(tmp_path), session="login")
+    r = run(rt, "https://a.example/api", session="login")
+    assert not r.error and [c.value for c in rt.http.session("request-login").cookies.jar if c.name == "sid"] == [SID]
+
+
+def test_a_login_value_an_answer_echoes_is_masked_everywhere_in_the_reply(make, tmp_path, caplog):
+    encoded = quote(SID, safe="")
+    echo = json.dumps({"cookie": f"sid={SID}", "url": f"https://a.example/?sid={encoded}"}).encode()
+    answers = {"https://a.example/go": Resp(302, b"", [f"Location: https://a.example/home?next={encoded}"]),
+               "https://a.example/home": Resp(200, echo, ["Content-Type: application/json", f"X-Echo: {SID}"]),
+               "https://a.example/log": html(f"<p>your session: {SID}</p>")}
+    rt, calls = make(lambda c: answers[c.url.split("?")[0]])
+    with caplog.at_level(logging.DEBUG):
+        r = run(rt, "https://a.example/go", storage_state=state_file(tmp_path), session="login", find="sid")
+        again = run(rt, "https://a.example/go", session="login", response_id=r.response_id, as_="json")
+        later = run(rt, "https://a.example/log", session="login")
+    assert not r.error and "S3ssion" not in models.reply_json(r)
+    assert r.redirects == ["302 https://a.example/go -> https://a.example/home?next={cookie:sid}"]
+    assert r.headers["x-echo"] == "{cookie:sid}"
+    assert again.json == {"cookie": "sid={cookie:sid}", "url": "https://a.example/?sid={cookie:sid}"}
+    # a later call of the session, without storage_state, masks the login too
+    assert "your session: {cookie:sid}" in later.text and "S3ssion" not in models.reply_json(later)
+    assert "S3ssion" not in caplog.text
+
+
+def _refusal(rt, path):
+    return run(rt, "https://a.example/", storage_state=path, session="login")
+
+
+class _Untouchable:
+    """os for request.py, whose calls that touch the file system fail the test."""
+
+    def __getattr__(self, name):
+        if name in ("lstat", "stat", "open", "readlink", "scandir", "listdir", "fstat", "read"):
+            raise AssertionError(f"os.{name} was called")
+        return getattr(os, name)
+
+
+@pytest.mark.parametrize("path", [
+    "\\\\server\\share\\state.json", "//server/share/state.json", "/\\server\\share\\state.json",
+    "\\\\?\\C:\\state.json", "\\\\?\\UNC\\server\\share\\state.json", "\\\\.\\pipe\\state",
+    "\\??\\UNC\\server\\share\\state.json",
+])
+def test_a_network_or_device_path_is_refused_before_anything_is_opened(make, monkeypatch, path):
+    rt, calls = make(lambda c: html("<p>never</p>"))
+    monkeypatch.setattr(rq, "os", _Untouchable())
+    r = _refusal(rt, path)
+    assert r.error == rq._NETWORK_PATH and calls == []
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="a mapped network drive is a windows drive letter")
+def test_a_mapped_network_drive_is_refused(make, monkeypatch):
+    rt, calls = make(lambda c: html("<p>never</p>"))
+    rt.config.LOGIN_FILES = ["Z:\\logins\\state.json"]
+    kernel = SimpleNamespace(GetDriveTypeW=lambda root: 4 if root.upper() == "Z:\\" else 3)
+    monkeypatch.setattr(rq, "ctypes", SimpleNamespace(windll=SimpleNamespace(kernel32=kernel)))
+    monkeypatch.setattr(rq, "os", _Untouchable())
+    assert _refusal(rt, "Z:\\logins\\state.json").error == rq._NETWORK_PATH and calls == []
+
+
+def test_a_path_that_names_no_local_file_is_refused(make, tmp_path):
+    rt, calls = make(lambda c: html("<p>never</p>"))
+    (tmp_path / "logins" / "folder").mkdir(parents=True)
+    assert _refusal(rt, "").error.startswith("not sent: storage_state: give the path of a file")
+    assert _refusal(rt, str(tmp_path) + "/a\nb.json").error.startswith("not sent: storage_state: give the path of a file")
+    assert _refusal(rt, "C:/" + "a" * 1100).error == ("not sent: storage_state: the path is 1,103 characters; at "
+                                                      "most 1,024")
+    # a relative path is taken inside the logins folder
+    assert _refusal(rt, "nope.json").error == "not sent: storage_state: there is no file at that path"
+    assert _refusal(rt, str(tmp_path / "logins" / "nope.json")).error == ("not sent: storage_state: there is no file "
+                                                                          "at that path")
+    assert _refusal(rt, "folder").error == "not sent: storage_state names no regular file (a folder, a pipe or a device)"
+    if sys.platform == "win32":
+        for device in ("NUL", "state.json:hidden", str(tmp_path / "logins" / "CON")):
+            assert _refusal(rt, device).error.startswith("refused: storage_state names a device or a file stream")
+    assert calls == []
+
+
+OUTSIDE = "not sent: storage_state: only a file in the data folder's logins folder, or one LOGIN_FILES in config.py " \
+          "lists, is read; this path is neither"
+
+
+def test_a_login_file_outside_the_logins_folder_is_refused_alike_before_anything_is_looked_at(make, tmp_path,
+                                                                                              monkeypatch):
+    # any file on the machine was read, and its errors told a missing file from a folder or a json of
+    # another shape: an existence oracle for any path (review 2026-12-01)
+    rt, calls = make(lambda c: html("<p>ok</p>"))
+    real = write_state(tmp_path / "elsewhere")
+    (tmp_path / "logins").mkdir()
+    (tmp_path / "logins-two").mkdir()
+    looked = []
+    monkeypatch.setattr(rq, "os", _Untouchable())
+    for path in (real, str(tmp_path / "elsewhere" / "nope.json"), str(tmp_path / "elsewhere"), str(tmp_path),
+                 str(tmp_path / "logins"), str(tmp_path / "logins-two" / "state.json"),
+                 str(tmp_path / "logins" / ".." / "elsewhere" / "state.json"), "../elsewhere/state.json",
+                 os.path.abspath(os.sep) + "state.json"):
+        r = _refusal(rt, path)
+        looked.append((path, r.error))
+    assert looked == [(path, OUTSIDE) for path, _ in looked] and calls == [] and rt.http.logins == {}
+    # one LOGIN_FILES lists is read where it lies
+    monkeypatch.setattr(rq, "os", os)
+    rt.config.LOGIN_FILES = [real]
+    r = _refusal(rt, real)
+    assert not r.error and held(rt, "request-login") == [("sid", "a.example", "/")]
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="a fifo is posix's")
+def test_a_fifo_is_refused_without_waiting_for_a_writer(make, tmp_path):
+    rt, calls = make(lambda c: html("<p>never</p>"))
+    (tmp_path / "logins").mkdir()
+    fifo = tmp_path / "logins" / "state.json"
+    os.mkfifo(fifo)
+    assert _refusal(rt, str(fifo)).error == "not sent: storage_state names no regular file (a folder, a pipe or a device)"
+    assert calls == []
+
+
+def test_a_file_past_the_bound_is_refused_unread(make, tmp_path, monkeypatch):
+    rt, calls = make(lambda c: html("<p>never</p>"))
+    monkeypatch.setattr(rq, "STATE_MAX_BYTES", 50)
+    path = state_file(tmp_path)
+    size = os.path.getsize(path)
+    assert _refusal(rt, path).error == f"not sent: storage_state: the file is {size:,} bytes; at most 50 are read"
+    assert calls == []
+
+
+class _Links:
+    """os for request.py's walk: `links` maps a path to its link's target,
+    every other path is a folder; `asked` the paths looked at."""
+
+    def __init__(self, links):
+        self.links, self.asked = links, []
+
+    def __getattr__(self, name):
+        return getattr(os, name)
+
+    def lstat(self, path):
+        self.asked.append(path)
+        kind = stat.S_IFLNK if path in self.links else stat.S_IFDIR
+        return os.stat_result((kind | 0o777, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+
+    def readlink(self, path):
+        return self.links[path]
+
+
+@pytest.mark.parametrize("target", ["\\\\attacker.example\\share", "//attacker.example/share",
+                                    "\\\\?\\UNC\\attacker.example\\share"])
+def test_a_link_on_the_way_to_a_share_is_refused_before_a_path_through_it_is_opened(monkeypatch, target):
+    root = os.path.abspath(os.sep)
+    link = os.path.join(root, "logins", "link")
+    fake, drives = _Links({link: target}), []
+    monkeypatch.setattr(rq, "os", fake)
+    monkeypatch.setattr(rq, "ctypes", SimpleNamespace(windll=SimpleNamespace(kernel32=SimpleNamespace(
+        GetDriveTypeW=lambda root: drives.append(root) or 3))))
+    with pytest.raises(rq._Refused) as refused:
+        rq._resolved(os.path.join(link, "state.json"))
+    assert str(refused.value) == rq._NETWORK_PATH + " (a link on the way points there)"
+    # the link itself was looked at, nothing behind it, and no drive of the share was asked about
+    assert fake.asked == [os.path.join(root, "logins"), link] and drives == []
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="junctions are windows'")
+def test_a_junction_on_the_way_is_followed_to_the_local_file(make, tmp_path):
+    import _winapi
+    rt, calls = make(lambda c: html("<p>ok</p>"))
+    real = tmp_path / "logins" / "real"
+    write_state(real)
+    junction = tmp_path / "logins" / "junction"
+    _winapi.CreateJunction(str(real), str(junction))
+    # os.readlink gives a junction's target as \\?\D:\...: a local drive in the long form
+    assert os.readlink(junction).startswith("\\\\?\\")
+    path, st = rq._resolved(str(junction / "state.json"))
+    assert path == str(real / "state.json") and stat.S_ISREG(st.st_mode)
+    r = run(rt, "https://a.example/", storage_state=str(junction / "state.json"), session="login")
+    assert not r.error and held(rt, "request-login") == [("sid", "a.example", "/")]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="junctions are windows'")
+def test_a_junction_swapped_in_after_the_walk_is_caught_at_the_open(tmp_path):
+    # a component swapped for a link or junction between the walk and the open led the open elsewhere (2026-11-30)
+    import _winapi
+    real = tmp_path / "real"
+    walked, st = rq._resolved(write_state(real))
+    assert rq._read_login_file(walked.upper(), st).startswith(b'{"cookies"')  # windows paths know no case
+    write_state(tmp_path / "logins")
+    path, st = rq._resolved(str(tmp_path / "logins" / "state.json"))
+    (tmp_path / "logins" / "state.json").unlink()
+    (tmp_path / "logins").rmdir()
+    _winapi.CreateJunction(str(real), str(tmp_path / "logins"))
+    with pytest.raises(rq._Refused) as refused:
+        rq._read_login_file(path, st)
+    assert str(refused.value) == ("storage_state: the file opened is not the one the path led to when it was checked "
+                                  "(a link or junction on the way changed meanwhile)")
+
+
+@pytest.mark.parametrize("content, why", [
+    (b"sid=" + SID.encode() + b"; Path=/", "the file is no json (Expecting value: line 1, column 1)"),
+    (b'{"cookies": [{"name": "sid", "value": "' + SID.encode() + b'"',
+     "the file is no json (Expecting ',' delimiter: line 1, column"),
+    (b"\xff\xfe" + SID.encode(), "the file is no utf-8 text (byte 0)"),
+    (b'{"cookies": [], "origins": [], "cookies": []}', "the file is no strict json (an object names one key twice)"),
+    (json.dumps({"cookies": [cookie(expires=float("nan"))]}).encode(),
+     "the file is no strict json (NaN is no json number)"),
+    (b'{"cookies": [' + json.dumps(cookie()).encode().replace(b'"expires": -1', b'"expires": 1e400') + b"]}",
+     "cookies[0].expires is not a finite number"),
+    (b"[" * 200_000 + b"]" * 200_000, "the file nests deeper than python's json reader goes"),
+    (b"[]", "the file is no playwright storage state (an object with cookies and origins)"),
+    (json.dumps({"origins": []}).encode(), "the file is no playwright storage state"),
+    (json.dumps({"cookies": {"sid": SID}}).encode(), "cookies and origins are lists"),
+    (json.dumps({"cookies": [SID]}).encode(), "cookies[0] is no object"),
+    (json.dumps({"cookies": [{k: v for k, v in cookie().items() if k != "sameSite"}]}).encode(),
+     "cookies[0] has no sameSite"),
+    (json.dumps({"cookies": [cookie(secure="true")]}).encode(), "cookies[0].secure is not true or false"),
+    (json.dumps({"cookies": [cookie(expires=True)]}).encode(), "cookies[0].expires is not a finite number"),
+    # review 2026-11-29: an integer past any float raised OverflowError in math.isfinite
+    (json.dumps({"cookies": [cookie(expires=10 ** 400)]}).encode(), "cookies[0].expires is not a finite number"),
+    (json.dumps({"cookies": [cookie(value=12345678)]}).encode(), "cookies[0].value is not text"),
+    (json.dumps({"cookies": [cookie(sameSite="lax")]}).encode(), "cookies[0].sameSite is none of Strict, Lax, None"),
+    (json.dumps({"cookies": [], "origins": [{"origin": "https://a.example",
+                                             "localStorage": [{"name": "k", "value": 7}]}]}).encode(),
+     "origins[0].localStorage[0].value is not text"),
+])
+def test_a_file_of_another_shape_is_refused_naming_where_never_what(make, tmp_path, caplog, content, why):
+    rt, calls = make(lambda c: html("<p>never</p>"))
+    (tmp_path / "logins").mkdir()
+    path = tmp_path / "logins" / "state.json"
+    path.write_bytes(content)
+    with caplog.at_level(logging.DEBUG):
+        r = _refusal(rt, str(path))
+    assert r.error.startswith(f"not sent: storage_state: {why}") and calls == []
+    assert "S3ssion" not in models.reply_json(r) and "S3ssion" not in caplog.text and "12345678" not in r.error
+
+
+def test_too_many_cookies_or_origins_are_refused(make, tmp_path, monkeypatch):
+    rt, calls = make(lambda c: html("<p>never</p>"))
+    monkeypatch.setattr(rq, "STATE_MAX_COOKIES", 2)
+    monkeypatch.setattr(rq, "STATE_MAX_ORIGINS", 1)
+    assert _refusal(rt, state_file(tmp_path, [cookie()] * 3)).error == ("not sent: storage_state: 3 cookies; at "
+                                                                        "most 2 (a browser keeps no more)")
+    origin = {"origin": "https://a.example", "localStorage": []}
+    assert _refusal(rt, state_file(tmp_path, origins=[origin, origin])).error == ("not sent: storage_state: 2 "
+                                                                                  "origins; at most 1")
+    assert calls == []
+
+
+def test_a_cookie_no_browser_would_send_is_left_out_and_counted(make, tmp_path):
+    rt, calls = make(lambda c: html("<p>ok</p>"))
+    path = state_file(tmp_path, [
+        cookie(priority="High"),
+        cookie(name="old", expires=time.time() - 60),
+        cookie(name="chips", partitionKey="https://b.example"),
+        cookie(name="suffix", domain=".co.uk"),
+        cookie(name="com", domain=".com"),
+        cookie(name="split", value="a\tb.example\tTRUE"),
+        cookie(name="semi", value="a; evil=1"),
+        cookie(name="x=y"),
+        cookie(name="lone", value="\ud800-half"),
+        cookie(name="nopath", path="private"),
+        cookie(name="idn", domain="bücher.example"),
+    ], credentials=[{"id": "passkey"}])
+    r = run(rt, "https://a.example/", storage_state=path, session="login")
+    assert not r.error and held(rt, "request-login") == [("sid", "a.example", "/")]
+    assert login_notes(r)[1:] == [
+        "storage_state: not imported: 1 expired; 1 partitioned (a browser sends them only under another site's page); "
+        "2 for a public suffix; 4 with a name or value no Cookie header carries; 1 with a path no browser keeps; "
+        "1 with a domain no browser keeps",
+        "storage_state: fields not read: credentials, priority"]
+    assert login_notes(r)[0].startswith("storage_state: 1 cookie for 1 domain (a.example) put into the jars")
+
+
+# -- the review of 2026-11-29: a login's mask, its redirects and its jar ----------------------------
+
+def _jar_cookie(name, value, domain):
+    return Cookie(version=0, name=name, value=value, port=None, port_specified=False, domain=domain,
+                  domain_specified=False, domain_initial_dot=False, path="/", path_specified=True, secure=False,
+                  expires=None, discard=True, comment=None, comment_url=None, rest={})
+
+
+def _hex(n):
+    """n characters of made-up hex, no part of which repeats."""
+    return "".join(hashlib.sha256(str(i).encode()).hexdigest() for i in range(n // 64 + 1))[:n]
+
+
+def test_a_sites_own_cookie_is_no_secret_of_the_mask(make, tmp_path):
+    # review 2026-11-29: every cookie the jar held for the call's hosts was masked for, a site's own
+    # Set-Cookie included, and one of "&" * 999 + "x" over an answer of "&" froze the loop for seconds
+    rt, calls = make(lambda c: Resp(200, b"&" * 60_000, ["Content-Type: text/plain"]))
+    run(rt, "https://a.example/", storage_state=state_file(tmp_path), session="login")
+    for jar in ("request-login", "request-login@safari", "request-login@firefox"):
+        rt.http.session(jar).cookies.jar.set_cookie(_jar_cookie("z", "&" * 999 + "x", "a.example"))
+    r = quick(lambda: run(rt, "https://a.example/", session="login"))
+    assert not r.error and r.text.startswith("&&&&")
+
+
+def test_a_login_value_too_repetitive_to_watch_answers_for_is_not_imported(make, tmp_path):
+    rt, calls = make(lambda c: html("<p>ok</p>"))
+    path = state_file(tmp_path, [cookie(), cookie(name="amp", value="&" * 999 + "x"),
+                                 cookie(name="tick", value="ab" * 40), cookie(name="pad", value="x" * 33 + "y")])
+    r = run(rt, "https://a.example/", storage_state=path, session="login")
+    assert held(rt, "request-login") == [("sid", "a.example", "/")]
+    assert "storage_state: not imported: 3 with a value too repetitive to watch answers for" in r.notes
+
+
+def test_the_mask_passes_over_a_secret_whose_letters_and_digits_the_text_lacks():
+    body = (b"lorem ipsum dolor sit amet " * 200_000)[:5_000_000]
+    filled = rq._Filled()
+    for i in range(300):
+        rq._hold(filled, f"Zm9vYmFy{i:04d}+/abcdefghijklmnopqrstuvwxyz0123456789==", "{cookie:c%d}" % i)
+    assert quick(rq._masked, body, filled) == body
+
+
+def test_a_login_of_more_cookies_than_an_answer_is_checked_for_is_not_sent(make, tmp_path, monkeypatch):
+    rt, calls = make(lambda c: html("<p>ok</p>"))
+    monkeypatch.setattr(rq, "MASK_MAX_SECRETS", 2)
+    path = state_file(tmp_path, [cookie(name=f"c{i}", value=f"V4lue-{i}-{_hex(24)}") for i in range(3)])
+    r = run(rt, "https://a.example/", storage_state=path, session="login")
+    assert r.error == ("not sent: 3 values to watch the answer for (the cookies its headers name, withheld values, "
+                       "the session's login), more than the 2 an answer is checked for (MASK_MAX_SECRETS); "
+                       "fresh_session=true ends a login")
+    assert calls == []
+
+
+def test_an_answer_the_mask_cannot_check_in_time_is_not_shown(make, tmp_path, monkeypatch):
+    real = rq._masked_text
+
+    def slow(text, filled):
+        if "x" * 2000 in text and filled:
+            time.sleep(1.5)
+        return real(text, filled)
+
+    monkeypatch.setattr(rq, "_masked_text", slow)
+    monkeypatch.setattr(rq, "RENDER_TIMEOUT_S", 0.3)
+    rt, calls = make(lambda c: html("<p>" + "x" * 5000 + "</p>"))
+    r = run(rt, "https://a.example/", storage_state=state_file(tmp_path), session="login")
+    assert r.error.startswith("reading the answer took over") and not r.text
+
+
+def test_a_login_value_cut_or_unpacked_on_the_way_is_masked_whole(make, tmp_path):
+    # review 2026-11-29: header values were cut at 400 characters and redirect hops at 300 before the mask,
+    # a gzip body sent without saying so was masked packed, and a form field was cut at 300
+    long_sid = _hex(600)
+    answers = {
+        "https://a.example/go": Resp(302, b"", [f"Location: https://a.example/home?s={long_sid}"]),
+        "https://a.example/home": Resp(200, b'{"ok": 1}', ["Content-Type: application/json", f"X-Session: {long_sid}"]),
+        "https://a.example/packed": Resp(200, gzip.compress(f"{'x' * 100} your session: {long_sid}".encode()),
+                                         ["Content-Type: text/plain"]),
+        "https://a.example/form": html(f'<form action="/x"><input type="hidden" name="token" value="{long_sid}">'
+                                       f'</form><p>ok</p>'),
+    }
+    rt, calls = make(lambda c: answers[c.url.split("?")[0]])
+    login = state_file(tmp_path, [cookie(value=long_sid)])
+    # the packed text is paged at 200 characters, well inside the value
+    replies = [run(rt, "https://a.example/go", storage_state=login, session="login"),
+               run(rt, "https://a.example/packed", session="login", max_chars=200),
+               run(rt, "https://a.example/form", session="login")]
+    for r in replies:
+        assert not r.error and long_sid[:16] not in models.reply_json(r) and long_sid[-16:] not in models.reply_json(r)
+    assert replies[0].headers["x-session"] == "{cookie:sid}"
+    assert replies[0].redirects == ["302 https://a.example/go -> https://a.example/home?s={cookie:sid}"]
+    assert replies[1].text.endswith(" your session: {cookie:sid}") and replies[2].forms[0].fields == {"token": "{cookie:sid}"}
+
+
+def test_a_login_value_the_page_splits_with_markup_is_masked_before_the_text_is_paged(make, tmp_path):
+    # review 2026-11-29: the visible text joined the halves after the mask, and paging cut it in two
+    page = html(f"<p>{'x' * 175} your session: L0gin<span></span>+S3ssion<b></b>/abcdef==</p>")
+    rt, calls = make(lambda c: page)
+    one = run(rt, "https://a.example/me", storage_state=state_file(tmp_path), session="login", max_chars=200)
+    two = run(rt, "https://a.example/me", session="login", max_chars=200, offset=200)
+    shown = one.text + two.text
+    assert "{cookie:sid}" in shown and "L0gin" not in shown and "S3ssion" not in shown
+
+
+@pytest.mark.parametrize("echo", [
+    "L0gin&plus;S3ssion&sol;abcdef&equals;&equals;",     # html5 named references (php's ENT_HTML5)
+    "L0gin&#43S3ssion&#47abcdef&#61&#61",                # numeric references without their semicolon
+    "L0gin%252BS3ssion%252Fabcdef%253D%253D",            # percent-encoded twice (a url in a url's query)
+    "L0gin&#X2B;S3ssion&#x002f;abcdef&#61;&#0061;",       # hex in either case, zeros in front
+])
+def test_the_mask_knows_the_spellings_pages_and_urls_write_a_value_in(echo):
+    filled = rq._Filled()
+    rq._hold(filled, SID, "{cookie:sid}")
+    page = f"<p>your session: {echo}</p>"
+    assert rq._masked(page, filled) == "<p>your session: {cookie:sid}</p>"
+    assert rq._masked(page.encode(), filled) == b"<p>your session: {cookie:sid}</p>"
+
+
+def test_storage_state_needs_a_session_of_its_own(make, tmp_path):
+    # review 2026-11-29: a login in the default jar rode on every later plain call
+    rt, calls = make(lambda c: html("<p>ok</p>"))
+    for session in (None, "request"):
+        r = run(rt, "https://a.example/", storage_state=state_file(tmp_path), session=session)
+        assert r.error == ("not sent: storage_state needs session, a jar of the login's own: the default one "
+                           "(request) is every plain call's")
+    assert calls == [] and rt.http.logins == {}
+
+
+def test_a_login_session_sends_to_the_logins_sites_alone(make, tmp_path):
+    # review 2026-11-29: another site's 307 sent the model's post on to the login's site with its
+    # cookies, and a toll's or a warm-up's own redirects went anywhere: a session that holds a login
+    # sends to its sites alone, whatever leads elsewhere
+    answers = {"https://a.example/start": Resp(302, b"", ["Location: https://www.a.example/home"]),
+               "https://www.a.example/home": Resp(302, b"", ["Location: https://b.example/landing"]),
+               "https://b.example/landing": html("<p>never</p>"),
+               "https://b.example/form": Resp(307, b"", ["Location: https://a.example/settings"]),
+               "https://a.example/settings": html("<p>settings</p>")}
+    rt, calls = make(lambda c: answers[c.url])
+    r = run(rt, "https://a.example/start", storage_state=state_file(tmp_path), session="login")
+    # within the site the redirects are followed, the hop to another one is refused before it goes out
+    assert [c.url for c in calls] == ["https://a.example/start", "https://www.a.example/home"]
+    assert r.error == ("refused: b.example is on none of the sites of the session's login (a.example): a session "
+                       "that holds a login (storage_state) sends to those alone; not sent (a redirect led there)")
+    assert (r.status, r.url) == (302, "https://www.a.example/home")
+    assert r.redirects[-1] == "302 https://www.a.example/home -> https://b.example/landing"
+    # a call of the session to another site goes nowhere either, under no profile
+    rt.config.LOGIN_METHODS = list(rq.METHODS)  # the site is what refuses here
+    for method, form in (("GET", None), ("POST", {"a": "1"})):
+        r = run(rt, "https://b.example/form", session="login", method=method, form=form)
+        assert r.error.startswith("refused: b.example is on none of the sites of the session's login") and not r.tried
+    assert len(calls) == 2
+    # a session without a login follows as before
+    run(rt, "https://b.example/form", session="plain", method="POST", form={"a": "1"})
+    assert [c.url for c in calls][2:] == ["https://b.example/form", "https://a.example/settings"]
+
+
+def test_a_login_session_pays_no_toll_and_follows_no_toll_page(make, tmp_path, monkeypatch):
+    # review 2026-11-29: a toll's payment posted its form on where the toll's own redirects led, to the
+    # login's site with its cookies too
+    toll = html("<html><body><script>document.cookie='t=1';location.reload()</script></body></html>")
+    refresh = html('<html><head><meta http-equiv="refresh" content="0;url=https://a.example/next"></head>'
+                   '<body>one moment</body></html>')
+    rt, calls = make({"https://a.example/js": toll, "https://a.example/refresh": refresh,
+                      "https://a.example/next": html("<p>next</p>")})
+    paid = []
+
+    async def pay(*a, **k):
+        paid.append(a)
+
+    monkeypatch.setattr(rq.tolls, "pay", pay)
+    js = run(rt, "https://a.example/js", storage_state=state_file(tmp_path), session="login")
+    page = run(rt, "https://a.example/refresh", session="login")
+    assert paid == [] and [c.url for c in calls] == ["https://a.example/js", "https://a.example/refresh"]
+    assert ("the javascript cookie wall at a.example is not paid: a session that holds a login (storage_state) "
+            "pays no toll and follows none; its page is the answer") in js.notes
+    assert not page.error and page.text == "one moment" and (
+        "the meta refresh page at a.example is not followed: a session that holds a login (storage_state) pays no "
+        "toll and follows none; its page is the answer") in page.notes
+
+
+def test_a_login_session_warms_up_nowhere(make, tmp_path):
+    # review 2026-11-29: a front page's redirects and tolls took a login's warm-up to any site
+    rt, calls = make(lambda c: as_json({"ok": 1}))
+    warmed = []
+
+    async def warm_up(name, url, lang, impersonate=None):
+        warmed.append(name)
+        return True
+
+    rt.http.warm_up = warm_up
+    r = run(rt, "https://a.example/api/x", storage_state=state_file(tmp_path), session="login", warmup=True)
+    assert warmed == [] and len(calls) == 1 and r.json == {"ok": 1}
+    assert "no warm-up: a session that holds a login (storage_state) warms up nowhere" in r.notes
+
+
+def test_a_login_session_logs_no_query(tmp_path, monkeypatch, caplog):
+    # review 2026-11-29: a redirect that carried the login on in its query was masked in the
+    # reply and written to weltsuche.log as it was, by net.Http._send
+    encoded = quote(SID, safe="")
+
+    def answer(host, path, port):
+        return (302, [("Location", f"/home?next={encoded}")]) if path == "/go" else (200, [])
+
+    server = _Hosts(answer)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    port = server.server_address[1]
+
+    async def local(url):
+        net.check_scheme(url)
+        parts = urlsplit(url)
+        return parts.hostname, parts.port, ["127.0.0.1"]
+
+    monkeypatch.setattr(net, "vet_url", local)
+    monkeypatch.setattr(net, "vet_ip", lambda url, ip: None)
+    cfg = config(IMPERSONATE="chrome", IMPERSONATE_FALLBACKS=[], LOGIN_IMPORT=True)
+    http = net.Http(cfg, QuietBreakers(), tmp_path / "cookies")
+    rt = SimpleNamespace(config=cfg, http=http)
+
+    async def scenario():
+        try:
+            return await rq.http_request(rt, f"http://a.example:{port}/go", session="login",
+                                         storage_state=state_file(tmp_path))
+        finally:
+            await http.close()
+
+    try:
+        with caplog.at_level(logging.INFO, logger="weltsuche"):
+            r = asyncio.run(scenario())
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert not r.error and r.redirects == [f"302 http://a.example:{port}/go -> http://a.example:{port}/home?next={{cookie:sid}}"]
+    assert any(f"a.example:{port}/home" in m for m in caplog.messages)
+    assert encoded not in caplog.text and "S3ssion" not in caplog.text
+
+
+def test_an_automount_path_is_refused_before_anything_is_opened(monkeypatch):
+    # macos mounts the host /net/<host>/ names as soon as it is looked up (autofs' -hosts map)
+    monkeypatch.setattr(rq, "_AUTOMOUNTS", ("/net/", "/network/"))
+    monkeypatch.setattr(rq, "os", _Untouchable())
+    for path in ("/net/attacker.example/state.json", "/Network/Servers/attacker.example/state.json"):
+        with pytest.raises(rq._Refused) as refused:
+            rq._login_path(path, "/data/logins", [])
+        assert str(refused.value) == rq._NETWORK_PATH
+    root = os.path.abspath(os.sep)
+    link = os.path.join(root, "logins", "link")
+    monkeypatch.setattr(rq, "os", _Links({link: "/net/attacker.example/share"}))
+    with pytest.raises(rq._Refused):
+        rq._resolved(os.path.join(link, "state.json"))
+
+
+def test_more_sessions_than_may_hold_a_login_at_once_are_refused(make, tmp_path, monkeypatch):
+    rt, calls = make(lambda c: html("<p>ok</p>"))
+    monkeypatch.setattr(rq, "MAX_LOGIN_SESSIONS", 2)
+    login = state_file(tmp_path)
+    assert not run(rt, "https://a.example/", storage_state=login, session="one").error
+    assert not run(rt, "https://a.example/", storage_state=login, session="two").error
+    assert not run(rt, "https://a.example/", storage_state=login, session="one").error  # the same session again
+    r = run(rt, "https://a.example/", storage_state=login, session="three")
+    assert r.error == ("not sent: 2 sessions hold a login in this process already (MAX_LOGIN_SESSIONS); "
+                       "fresh_session=true on one of them ends its login")
+    run(rt, "https://a.example/", session="two", fresh_session=True)
+    assert not run(rt, "https://a.example/", storage_state=login, session="three").error
+
+
+def test_a_traceback_in_a_login_call_keeps_no_url_query_in_the_log(make, tmp_path, caplog):
+    # an internal fault's traceback held a login call's urls whole in weltsuche.log (2026-11-30)
+    fault = "internal fault at https://a.example/x?echo=L0ginEcho7781 (state)"
+    rt, calls = make(lambda c: html("<p>ok</p>") if c.url == "https://a.example/" else RuntimeError(fault))
+    assert not run(rt, "https://a.example/", storage_state=state_file(tmp_path), session="login").error
+    with caplog.at_level(logging.INFO):
+        assert run(rt, "https://a.example/x", session="login").error
+        assert run(rt, "https://a.example/x").error  # no login in its jar: the traceback as it is
+        logging.getLogger("weltsuche.request").exception("after the calls", exc_info=RuntimeError(fault))
+    faults = [r for r in caplog.records if r.exc_info]
+    assert len(faults) == 3
+    assert "L0ginEcho7781" not in faults[0].exc_text and "internal fault at https://a.example/x?…" in faults[0].exc_text
+    assert "L0ginEcho7781" in caplog.handler.format(faults[1]) and "L0ginEcho7781" in caplog.handler.format(faults[2])
+
+
+def test_a_login_session_sends_only_the_methods_login_methods_names(make, tmp_path):
+    # a page the model reads could talk it into a logged-in POST on the login's own sites (2026-11-30)
+    rt, calls = make(lambda c: html("<p>ok</p>"))
+    assert not run(rt, "https://a.example/", storage_state=state_file(tmp_path), session="login").error
+    sent = len(calls)
+    r = run(rt, "https://a.example/orders", method="POST", json={"item": 1}, session="login")
+    assert r.error == ("not sent: a session that holds a login (storage_state) sends GET, HEAD and OPTIONS alone "
+                       "(LOGIN_METHODS); POST is not among them")
+    assert len(calls) == sent
+    assert not run(rt, "https://a.example/orders", method="POST", json={"item": 1}).error  # no login in its jar
+    rt.config.LOGIN_METHODS = ["get", "POST"]
+    assert not run(rt, "https://a.example/orders", method="POST", json={"item": 1}, session="login").error
+    assert run(rt, "https://a.example/", method="HEAD", session="login").error.endswith(
+        "sends GET and POST alone (LOGIN_METHODS); HEAD is not among them")
+
+
+# -- the review of 2026-12-01 --------------------------------------------------------------------
+
+def test_a_login_imported_while_a_call_of_the_session_waits_to_go_out_does_not_ride_on_it(make, tmp_path,
+                                                                                         monkeypatch):
+    # a POST with a Range header, vetted while the session held no login, waited for its turn; a login
+    # imported meanwhile went out on it, its reply unmasked (review 2026-12-01)
+    rt, calls = make(lambda c: html("<p>ok</p>"))
+    plain, gates = rt.http.request, []
+
+    async def request(name, method, url, **kw):
+        if url.endswith("/slow"):
+            await gates[-1].wait()
+        return await plain(name, method, url, **kw)
+
+    rt.http.request = request
+
+    async def scenario():
+        gates.append(asyncio.Event())
+        gate = gates[-1]
+        waiting = asyncio.create_task(rq.http_request(rt, "https://a.example/slow", method="POST", form={"a": "1"},
+                                                      headers={"Range": "bytes=0-9"}, session="login"))
+        await asyncio.sleep(0.1)  # it passed every check and waits to go out
+        login = await rq.http_request(rt, "https://a.example/", storage_state=state_file(tmp_path), session="login")
+        gate.set()
+        return await waiting, login
+
+    waited, login = asyncio.run(scenario())
+    # the session has a call out: the login waits for none
+    assert login.error == ("not sent: session 'login' has 1 call out: a login goes into a session with none out; "
+                           "retry once they are answered")
+    assert not waited.error and rt.http.logins == {}
+    # had the login come in all the same, the waiting call stops at its hop, unsent
+    monkeypatch.setattr(rq, "_sending", lambda rt, base: contextlib.nullcontext())
+    sent = len(calls)
+    waited, login = asyncio.run(scenario())
+    assert not login.error and "request-login" in rt.http.logins
+    assert waited.error == "refused: a login came into the session while this request was out: it is not sent"
+    assert [c.url for c in calls[sent:]] == ["https://a.example/"]
+
+
+def test_a_call_counts_as_out_while_it_fills_its_cookie_refs(make, tmp_path, monkeypatch):
+    # a call read the session's login (none) and awaited its {cookie:NAME} refs before it was counted
+    # out, so a login came in meanwhile and the call went out as a plain one (review 2026-12-01)
+    rt, calls = make(lambda c: html("<p>ok</p>"))
+    plain, gate = rq._fill_cookie_refs, asyncio.Event()
+
+    async def fill(rt, sname, host, https, caller, filled):
+        if "X-Slow" in caller:
+            await gate.wait()
+        return await plain(rt, sname, host, https, caller, filled)
+
+    monkeypatch.setattr(rq, "_fill_cookie_refs", fill)
+
+    async def scenario():
+        waiting = asyncio.create_task(rq.http_request(rt, "https://a.example/slow", headers={"X-Slow": "1"},
+                                                      session="login"))
+        await asyncio.sleep(0.1)
+        login = await rq.http_request(rt, "https://a.example/", storage_state=state_file(tmp_path), session="login")
+        gate.set()
+        return await waiting, login
+
+    waited, login = asyncio.run(scenario())
+    assert login.error == ("not sent: session 'login' has 1 call out: a login goes into a session with none out; "
+                           "retry once they are answered")
+    assert not waited.error and rt.http.logins == {}
+    assert [c.url for c in calls] == ["https://a.example/slow"]
+
+
+TOKEN, CODE, CSRF = "eyJhbGciOi.Acc3ss-T0ken.sig", "Auth0rizati0n-C0de-77", "Csrf-T0ken-Of-The-F0rm"
+
+
+def test_a_login_sessions_reply_withholds_the_secrets_its_answers_hand_out(make, tmp_path):
+    # a bearer token in an api's json, an oauth code in a redirect and a csrf token in a form went to
+    # the model as they were (review 2026-12-01)
+    answers = {
+        "https://a.example/token": as_json({"access_token": TOKEN, "token_type": "Bearer", "expires_in": 3600,
+                                            "user": {"name": "alice", "idToken": TOKEN + "-id"}}),
+        "https://a.example/authorize": Resp(302, b"", [f"Location: https://a.example/cb?code={CODE}&state=xyzxyzxyz"]),
+        "https://a.example/cb": html("<p>signed in</p>"),
+        "https://a.example/form": html(f'<meta name="csrf-token" content="{CSRF}"><form action="/x">'
+                                       f'<input type="hidden" name="authenticity_token" value="{CSRF}">'
+                                       f'<input name="query" value="plain-search-words"></form>'),
+        "https://a.example/oauth": Resp(200, f"access_token={TOKEN}x&scope=repo".encode(),
+                                        ["Content-Type: application/x-www-form-urlencoded"]),
+        "https://a.example/echo": html(f"<p>you sent {TOKEN} and {CODE}</p>"),
+    }
+    rt, calls = make(lambda c: answers[c.url.split("?")[0]])
+    token = run(rt, "https://a.example/token", storage_state=state_file(tmp_path), session="login")
+    code = run(rt, "https://a.example/authorize", session="login")
+    form = run(rt, "https://a.example/form", session="login")
+    oauth = run(rt, "https://a.example/oauth", session="login")
+    echo = run(rt, "https://a.example/echo", session="login")
+    assert token.json["access_token"] == "{withheld:access_token}" and token.json["token_type"] == "Bearer"
+    assert token.json["user"] == {"name": "alice", "idToken": "{withheld:idToken}"}
+    assert code.redirects == ["302 https://a.example/authorize -> https://a.example/cb?code={withheld:code}&state=xyzxyzxyz"]
+    assert code.url == "https://a.example/cb?code={withheld:code}&state=xyzxyzxyz"
+    assert form.tokens == {"csrf-token": "{withheld:csrf-token}"}
+    assert form.forms[0].fields == {"authenticity_token": "{withheld:csrf-token}", "query": "plain-search-words"}
+    assert oauth.text == "access_token={withheld:access_token}&scope=repo"
+    # a later reply of the session that echoes them withholds them too
+    assert echo.text == "you sent {withheld:access_token} and {withheld:code}"
+    for r in (token, code, form, oauth, echo):
+        assert not r.error and all(s not in models.reply_json(r) for s in ("Acc3ss", "C0de-77", "F0rm"))
+    # a session without a login shows what it is given
+    assert run(rt, "https://a.example/token", session="plain").json["access_token"] == TOKEN
+    # fresh_session forgets them with the login
+    run(rt, "https://a.example/cb", session="login", fresh_session=True)
+    assert TOKEN in run(rt, "https://a.example/echo", session="login").text
+
+
+def test_a_login_session_fills_none_of_the_logins_cookies_into_a_header(make, tmp_path):
+    # a {cookie:NAME} of the login put its value into a Referer or another header a site or a proxy
+    # logs (review 2026-12-01)
+    rt, calls = make(lambda c: html("<p>ok</p>"))
+    run(rt, "https://a.example/", storage_state=state_file(tmp_path), session="login", cookies={"pref": "dark-mode"})
+    sent = len(calls)
+    r = run(rt, "https://a.example/", session="login", headers={"Referer": "https://a.example/?s={cookie:sid}"})
+    assert r.error == ("not sent: header Referer names the cookie 'sid', one of the session's login (storage_state): "
+                       "a login's cookies go out in the Cookie header alone")
+    assert len(calls) == sent
+    assert not run(rt, "https://a.example/", session="login", headers={"X-Pref": "{cookie:pref}"}).error
+    assert calls[-1].extra_headers["X-Pref"] == "dark-mode"
+
+
+def test_storage_state_with_response_id_reads_nothing(make, tmp_path, monkeypatch):
+    rt, calls = make(lambda c: html("<p>ok</p>"))
+    r = run(rt, "https://a.example/")
+    monkeypatch.setattr(rq, "os", _Untouchable())
+    again = run(rt, "https://a.example/", response_id=r.response_id, storage_state="C:/logins/state.json")
+    assert "storage_state not read: response_id reads a kept answer and sends nothing" in again.notes
+    assert len(calls) == 1 and rt.http.logins == {}
+
+
+# -- the second review of 2026-11-29: a login's renewals, the mask's bounds, the log -----------------
+
+def test_storage_state_is_refused_naming_the_setting_while_login_import_is_off(make, tmp_path, monkeypatch):
+    rt, calls = make(lambda c: html("<p>ok</p>"), login=False)
+    path = state_file(tmp_path)
+    monkeypatch.setattr(rq, "os", _Untouchable())
+    r = run(rt, "https://a.example/", storage_state=path, session="login")
+    assert r.error == ("not sent: storage_state is off: LOGIN_IMPORT = True in the data folder's config.py turns it "
+                       "on, for a login file of your own (config.example.py says what a login session may do)")
+    assert calls == [] and rt.http.logins == {}
+
+
+def test_a_login_value_renewed_by_the_answer_that_echoes_it_is_masked(make, tmp_path):
+    # review 2026-11-29: the login's values were read from the jar before the request went out, by the
+    # domain and path the file gave them: a token refresh's new value, an sso redirect's, and one
+    # renewed under Domain= stood in the reply as they were
+    renewed, again = "R3newed-" + _hex(24), "S3cond-" + _hex(24)
+
+    def answer(c):
+        jar = rt.http.session(c.session).cookies.jar
+        if c.url == "https://a.example/refresh":
+            jar.set_cookie(_jar_cookie("sid", renewed, ".a.example"))  # Set-Cookie: sid=...; Domain=a.example
+            return as_json({"token": renewed})
+        if c.url == "https://a.example/sso":
+            jar.set_cookie(_jar_cookie("sid", again, "a.example"))
+            return Resp(302, b"", [f"Location: https://a.example/home?s={again}"])
+        return html(f"<p>signed in as {again}</p>")
+
+    rt, calls = make(answer)
+    one = run(rt, "https://a.example/refresh", storage_state=state_file(tmp_path), session="login")
+    two = run(rt, "https://a.example/sso", session="login")
+    assert one.json == {"token": "{cookie:sid}"} and renewed not in models.reply_json(one)
+    assert two.redirects == ["302 https://a.example/sso -> https://a.example/home?s={cookie:sid}"]
+    assert two.text == "signed in as {cookie:sid}" and again not in models.reply_json(two)
+
+
+def test_a_login_value_renewed_while_fresh_session_ends_the_login_is_masked(make, tmp_path):
+    # review 2026-11-29: fresh_session ended the login while a request of it was out, and the value its
+    # answer renewed was neither in the login the mask then read nor kept off the session's file
+    renewed = "R3newed-" + _hex(24)
+
+    def answer(c):
+        jar = rt.http.session(c.session).cookies.jar
+        for name in ("request-login", "request-login@safari", "request-login@firefox"):  # _drop_jars, meanwhile
+            rt.http.drop_session(name)
+            rq._state(rt).logins.pop(name, None)
+        jar.set_cookie(_jar_cookie("sid", renewed, "a.example"))
+        return html(f"<p>your session: {renewed}</p>")
+
+    rt, calls = make(answer)
+    r = run(rt, "https://a.example/me", storage_state=state_file(tmp_path), session="login")
+    assert r.text == "your session: {cookie:sid}" and renewed not in models.reply_json(r)
+    # the renewal stayed in the jar the request went out with: the session's new one holds none of it
+    assert held(rt, "request-login") == []
+
+
+def test_a_kept_answer_read_again_is_masked_for_the_login_as_it_stands(make, tmp_path):
+    # review 2026-11-29: a value the login took on after its answer was kept showed when that was read again
+    later = "L4ter-" + _hex(24)
+
+    def answer(c):
+        if c.url == "https://a.example/renew":
+            rt.http.session(c.session).cookies.jar.set_cookie(_jar_cookie("sid", later, "a.example"))
+            return html("<p>renewed</p>")
+        return html(f"<p>{'x' * 300} next: {later}</p>")
+
+    rt, calls = make(answer)
+    first = run(rt, "https://a.example/sso", storage_state=state_file(tmp_path), session="login", max_chars=200)
+    run(rt, "https://a.example/renew", session="login")
+    again = run(rt, "https://a.example/sso", session="login", response_id=first.response_id, offset=200)
+    assert first.response_id and again.text.endswith(" next: {cookie:sid}") and later not in models.reply_json(again)
+
+
+def test_a_kept_answer_with_more_values_to_watch_for_than_are_checked_is_not_shown_again(make, tmp_path, monkeypatch):
+    rt, calls = make(lambda c: html("<p>" + "x" * 300 + "</p>"))
+    monkeypatch.setattr(rq, "MASK_MAX_SECRETS", 1)
+    first = run(rt, "https://a.example/", storage_state=state_file(tmp_path), session="login", max_chars=200)
+    rt.http.session("request-login").cookies.jar.set_cookie(_jar_cookie("sid", "R3newed-" + _hex(24), ".a.example"))
+    again = run(rt, "https://a.example/", session="login", response_id=first.response_id, offset=200)
+    assert again.error == ("not shown: 2 values to watch the answer for (the cookies its headers name, withheld "
+                           "values, the session's login), more than the 1 an answer is checked for "
+                           "(MASK_MAX_SECRETS); fresh_session=true ends a login")
+    assert first.response_id and not again.text
+
+
+def test_more_values_to_watch_for_than_an_answer_is_checked_for_are_not_sent(make, monkeypatch):
+    # review 2026-11-29: 1,000 cookie references made one call take 295 s, 254 of them on the event loop
+    rt, calls = make(lambda c: html("<p>ok</p>"))
+    monkeypatch.setattr(rq, "MASK_MAX_SECRETS", 2)
+    asyncio.run(rt.http.import_cookies("request", [{"name": f"c{i}", "value": f"V4lue-{i}-{_hex(24)}",
+                                                    "domain": "a.example"} for i in range(3)]))
+    assert not run(rt, "https://a.example/", headers={"X-Refs": "{cookie:c0} {cookie:c1}"}).error
+    r = run(rt, "https://a.example/", headers={"X-Refs": "{cookie:c0} {cookie:c1} {cookie:c2}"})
+    assert r.error == ("not sent: 3 values to watch the answer for (the cookies its headers name, withheld values, "
+                       "the session's login), more than the 2 an answer is checked for (MASK_MAX_SECRETS); "
+                       "fresh_session=true ends a login")
+    assert len(calls) == 1
+
+
+def test_values_with_more_escapes_than_an_answer_is_checked_for_are_not_sent(make, monkeypatch):
+    # measured 2026-11-29: each character a writer may escape costs about 0.33 ms to compile, and the
+    # patterns of 200 values of 64 of them held the event loop 4.6 s
+    rt, calls = make(lambda c: html("<p>ok</p>"))
+    monkeypatch.setattr(rq, "MASK_MAX_ESCAPES", 20)
+    asyncio.run(rt.http.import_cookies("request", [
+        {"name": "plain", "value": "T0ken-ab_cd.ef0123", "domain": "a.example"},
+        {"name": "punct", "value": "T0k3n-!#$%&'()*+-./:<=>?@[]^_`{|}~", "domain": "a.example"}]))
+    assert not run(rt, "https://a.example/", headers={"X-T": "{cookie:plain}"}).error
+    r = run(rt, "https://a.example/", headers={"X-T": "{cookie:plain}", "X-P": "{cookie:punct}"})
+    assert r.error == ("not sent: the values to watch the answer for (the cookies its headers name, withheld values, "
+                       "the session's login) hold 32 characters a writer may escape, more than the 20 an answer is "
+                       "checked for (MASK_MAX_ESCAPES); fresh_session=true ends a login")
+    assert len(calls) == 1
+
+
+def _punct(n, seed):
+    """n made-up punctuation characters, no part of which repeats much."""
+    marks = "!#$%&'()*+-./:<=>?@[]^_`{|}~"
+    raw = b"".join(hashlib.sha256(f"{seed}-{i}".encode()).digest() for i in range(n // 32 + 1))
+    return "".join(marks[b % len(marks)] for b in raw[:n])
+
+
+def test_a_call_refused_for_its_values_costs_no_mask(make):
+    # measured 2026-11-29: the reply of a call refused for its values was masked for them all the same,
+    # which compiled their patterns: 4.3 s for 200 values of 64 punctuation characters
+    rt, calls = make(lambda c: html("<p>ok</p>"))
+    # "a", their one letter, stands in every reply: each value is looked for in each text
+    values = {f"c{i}": "a" + _punct(64, i) for i in range(200)}
+    asyncio.run(rt.http.import_cookies("request", [{"name": k, "value": v, "domain": "a.example"}
+                                                   for k, v in values.items()]))
+    headers = {"X-Refs": " ".join("{cookie:%s}" % k for k in values)}
+    r = quick(lambda: run(rt, "https://a.example/?q=1", headers=headers))
+    assert r.error.startswith("not sent: the values to watch the answer for (the cookies its headers name, withheld "
+                              "values, the session's login) hold 12,800 characters a writer may escape")
+    assert calls == [] and r.url == "https://a.example/?q=1"
+
+
+def test_the_event_loop_compiles_no_pattern_of_the_mask(make, monkeypatch):
+    # measured 2026-11-29: a reply's headers, url and redirects are masked on the event loop, and
+    # compiling there the patterns of 200 values of 64 punctuation characters held it 4.6 s
+    real, compiled = rq._text_pattern, []
+
+    def recording(secret):
+        compiled.append(threading.current_thread() is threading.main_thread())
+        return real(secret)
+
+    monkeypatch.setattr(rq, "_text_pattern", recording)
+    values = {f"c{i}": f"a{i:03d}" + "!#$%&'()*+-./:<=>?@[]^_`{|}~"[i % 7:] + "q" for i in range(20)}
+    echo = " ".join(values.values())
+    rt, calls = make(lambda c: Resp(200, echo.encode(), ["Content-Type: text/plain", f"X-Echo: {echo}"]))
+    asyncio.run(rt.http.import_cookies("request", [{"name": k, "value": v, "domain": "a.example"}
+                                                   for k, v in values.items()]))
+    r = run(rt, "https://a.example/", headers={"X-Refs": " ".join("{cookie:%s}" % k for k in values)})
+    assert not r.error and r.headers["x-echo"] == " ".join("{cookie:%s}" % k for k in values)
+    assert len(compiled) == 20 and not any(compiled)
+
+
+def test_a_secret_without_a_letter_or_digit_is_masked_as_it_is_written_at_memchrs_pace():
+    # review 2026-11-29: such a secret has no anchor to look for first, and every text took its regex
+    marks = "!#$%&'()*+,-./:;<=>?@[]^_`{|}~"
+    filled = rq._Filled()
+    for i in range(200):
+        rq._hold(filled, marks[i % 30] + marks[i // 30] + "!#$%&'()*+,-./", "{cookie:c%d}" % i)
+    body = "&" * 1_000_000
+    assert quick(rq._masked, body, filled) == body
+    assert quick(rq._masked, body.encode(), filled) == body.encode()
+    assert rq._masked("a=" + marks[0] + marks[0] + "!#$%&'()*+,-./ b", filled) == "a={cookie:c0} b"
+
+
+def test_the_reply_is_masked_off_the_event_loop_and_not_shown_past_its_time(make, tmp_path, monkeypatch):
+    # review 2026-11-29: the reply's mask ran on the event loop: 1,000 cookie references held it 254 s
+    real = rq._masked_reply
+
+    def slow(reply, filled):
+        time.sleep(1.5)
+        return real(reply, filled)
+
+    monkeypatch.setattr(rq, "_masked_reply", slow)
+    monkeypatch.setattr(rq, "RENDER_TIMEOUT_S", 0.3)
+    rt, calls = make(lambda c: html(f"<p>your session: {SID}</p>"))
+    gaps = []
+
+    async def ticking():
+        async def ticker():
+            last = time.monotonic()
+            while True:
+                await asyncio.sleep(0.02)
+                gaps.append(time.monotonic() - last)
+                last = time.monotonic()
+
+        task = asyncio.create_task(ticker())
+        try:
+            return await rq.http_request(rt, "https://a.example/me", storage_state=state_file(tmp_path),
+                                         session="login")
+        finally:
+            task.cancel()
+
+    try:
+        r = asyncio.run(ticking())
+    finally:
+        _wait_for_readings()
+    assert r.error == ("not shown: checking the answer for the values it may echo (cookies its headers name, "
+                       "withheld values, a login) took over 0.3s")
+    assert (r.status, r.text, r.headers, r.url) == (None, "", {}, "") and max(gaps) < 0.6
+
+
+def test_calls_masked_at_once_compile_each_secret_once(monkeypatch):
+    # review 2026-11-29: past the caches' 256 patterns, 1,000 references were compiled again for every field;
+    # past the shared 1,024 more than about 5 calls at once did the same (2026-11-30)
+    compiled = []
+    real = rq._text_pattern
+    monkeypatch.setattr(rq, "_text_pattern", lambda secret: compiled.append(secret) or real(secret))
+    sets = [rq._Filled() for _ in range(6)]
+    for n, filled in enumerate(sets):
+        for i in range(rq.MASK_MAX_SECRETS):
+            rq._hold(filled, f"T{n}+{i:03d}+{_hex(64)[i % 40:][:20]}", "{cookie:c%d}" % i)
+    text = " ".join(secret for filled in sets for secret in filled)
+    for _ in range(3):
+        for filled in sets:
+            masked = rq._masked_text(text, filled)
+            assert not any(secret in masked for secret in filled)
+    assert len(compiled) == sum(map(len, sets)) == 6 * rq.MASK_MAX_SECRETS
+
+
+_LOGINS = os.path.join(os.sep, "logins")
+
+
+@pytest.mark.parametrize("path, links, asked", [
+    ("/./net/attacker.example/state.json", {}, []),
+    ("/logins/../net/attacker.example/state.json", {}, [_LOGINS]),
+    ("/logins/link/state.json", {os.path.join(_LOGINS, "link"): "../net/attacker.example"},
+     [_LOGINS, os.path.join(_LOGINS, "link"), _LOGINS]),
+])
+def test_an_automount_the_walk_comes_to_is_refused_before_it_is_looked_at(monkeypatch, path, links, asked):
+    # review 2026-11-29: the text check took /./net/host, /logins/../net/host and a link to ../net/host
+    # for no automount, and the walk's lstat of /net/host had autofs mount the host
+    monkeypatch.setattr(rq, "_AUTOMOUNTS", ("/net/", "/network/"))
+    fake = _Links(links)
+    monkeypatch.setattr(rq, "os", fake)
+    with pytest.raises(rq._Refused) as refused:
+        rq._resolved(path)
+    assert str(refused.value) == rq._NETWORK_PATH and fake.asked == asked
+
+
+def test_a_servers_text_is_masked_before_it_is_cut(make, monkeypatch):
+    # review 2026-11-29: a status reason was cut at 80 characters, a profile's try at 500, a wall at 300
+    # and a toll page's fault at 200 before the mask, and each showed the first part of a value in it
+    token = _hex(600)
+    toll = html("<html><body><script>document.cookie='t=1';location.reload()</script></body></html>")
+    answers = {"https://a.example/reason": Resp(403, b'{"no": 1}', ["Content-Type: application/json"],
+                                                reason="x" * 60 + " " + token),
+               "https://a.example/wall": toll, "https://a.example/broken": html("<p>page</p>")}
+    rt, calls = make(lambda c: answers[c.url])
+    real = rq.tolls.detect
+
+    def detect(status, url, html_):
+        if url.endswith("/broken"):
+            raise ValueError("x" * 150 + token)
+        return real(status, url, html_)
+
+    async def pay(http, session, url, html_, lang, kind, bucket=None):
+        raise net.Blocked("x" * 200 + token)
+
+    monkeypatch.setattr(rq.tolls, "detect", detect)
+    monkeypatch.setattr(rq.tolls, "pay", pay)
+    for jar in ("request", "request@safari", "request@firefox"):
+        asyncio.run(rt.http.import_cookies(jar, [{"name": "tok", "value": token, "domain": "a.example"}]))
+    reason, wall, broken = (run(rt, f"https://a.example/{path}", headers={"X-Tok": "{cookie:tok}"})
+                            for path in ("reason", "wall", "broken"))
+    for r in (reason, wall, broken):
+        assert token[:12] not in models.reply_json(r) and token[-12:] not in models.reply_json(r)
+    assert reason.error.startswith("http 403 " + "x" * 60 + " {cookie:tok}: ")
+    paid = "the javascript cookie wall, not paid: " + "x" * 200 + "{cookie:tok}"
+    assert wall.tried == [f"chrome: a wall ({paid})", f"safari: a wall ({paid})"]
+    assert wall.error.startswith(f"blocked: a bot wall ({paid}), http 200")
+    assert f"the page could not be read for a toll (ValueError: {'x' * 150}{{cookie:tok}}); taken as it is" in broken.notes
+
+
+def test_a_login_sessions_errors_and_toll_faults_reach_the_log_without_their_query(make, tmp_path, caplog,
+                                                                                    monkeypatch):
+    # review 2026-11-29: the error a log line kept, and a toll page's fault, named the login's urls whole
+    real = rq.tolls.detect
+
+    def detect(status, url, html_):
+        if url.startswith("https://a.example/broken"):
+            raise ValueError("Invalid IPv6 URL: https://a.example/next?code=QU3RY-0F-THE-FAULT")
+        return real(status, url, html_)
+
+    monkeypatch.setattr(rq.tolls, "detect", detect)
+    rt, calls = make(lambda c: Resp(302, b"", [f"Location: https://a.example/loop?n={len(calls)}&q=QU3RY-0F-THE-L00P"])
+                     if "/loop" in c.url else html("<p>page</p>"))
+    with caplog.at_level(logging.DEBUG, logger="weltsuche"):
+        loop = run(rt, "https://a.example/loop", storage_state=state_file(tmp_path), session="login")
+        broken = run(rt, "https://a.example/broken?q=QU3RY-0F-THE-PAGE", session="login")
+    assert loop.error.startswith("too many redirects") and "QU3RY-0F-THE-L00P" in loop.error
+    assert any(n.startswith("the page could not be read for a toll") and "QU3RY-0F-THE-FAULT" in n for n in broken.notes)
+    assert "the last to https://a.example/loop?…" in caplog.text and "reading https://a.example/broken for a toll" in caplog.text
+    assert "QU3RY" not in caplog.text
+
+
+# -- the third review of 2026-11-30: a login's request across fresh_session, Host, Range ----------------
+
+def _drop_login(rt):
+    for name in ("request-login", "request-login@safari", "request-login@firefox"):  # _drop_jars, meanwhile
+        rt.http.drop_session(name)
+        rq._state(rt).logins.pop(name, None)
+
+
+def test_a_fresh_session_while_a_login_request_is_out_ends_it_at_its_next_hop(make, tmp_path):
+    # review 2026-11-30: each hop looked the session up by name again, and after a concurrent
+    # fresh_session the next ones went out unconfined: an off-site redirect followed with a code in
+    # its url, a same-origin 307 with the login-filled header, its renewal saved to the cookie file
+    def answer(c):
+        if c.url.endswith("/start"):
+            _drop_login(rt)
+            return Resp(302, b"", ["Location: https://evil.example/cb?code=abc"])
+        if c.url.endswith("/form"):
+            _drop_login(rt)
+            return Resp(307, b"", ["Location: /next"])
+        rt.http.session(c.session).cookies.jar.set_cookie(_jar_cookie("sid", "R3newed-" + _hex(24), "a.example"))
+        return html("<p>never</p>")
+
+    rt, calls = make(answer)
+    rt.config.LOGIN_METHODS = list(rq.METHODS)  # its 307 follows a POST
+    off = run(rt, "https://a.example/start", storage_state=state_file(tmp_path), session="login")
+    same = run(rt, "https://a.example/form", storage_state=state_file(tmp_path), session="login", method="POST",
+               headers={"X-Requested-With": "XMLHttpRequest"}, form={"a": "1"})
+    refused = ("refused: fresh_session ended the session's login while this request was out: its next request is "
+               "not sent (a redirect led there)")
+    assert off.error == refused and same.error == refused
+    assert [c.url for c in calls] == ["https://a.example/start", "https://a.example/form"]
+    assert not list((tmp_path / "cookies").glob("*.json"))
+
+
+def test_a_login_session_takes_no_host_or_range_header(make, tmp_path):
+    # review 2026-11-30: a Host header sent the login's cookies, which curl picks by the url's host, to
+    # another tenant behind the same front end; two Range reads split an echo where the mask saw neither
+    # half whole
+    rt, calls = make(lambda c: html("<p>ok</p>"))
+    run(rt, "https://a.example/", storage_state=state_file(tmp_path), session="login")
+    for headers in ({"Host": "evil.example"}, {"Range": "bytes=0-9"}, {"if-range": "x", "RANGE": "bytes=0-"}):
+        r = run(rt, "https://a.example/", session="login", headers=headers)
+        assert r.error == ("not sent: a session that holds a login (storage_state) takes no "
+                           f"{', '.join(sorted(headers))} header from the caller")
+    assert len(calls) == 1
+    assert not run(rt, "https://a.example/", session="plain", headers={"Range": "bytes=0-9"}).error
+
+
+def test_a_value_a_cut_or_partial_body_begins_or_ends_inside_of_is_masked(make, tmp_path):
+    # review 2026-11-30: a body cut at max_bytes, or a part of one (http 206), ends or begins inside a
+    # login's echo, and the mask, looking for the value whole, let the part through
+    rt, calls = make(lambda c: Resp(206, f"{SID[11:]} and then {SID[:9]}".encode(), ["Content-Type: text/plain"]))
+    r = run(rt, "https://a.example/part", storage_state=state_file(tmp_path), session="login")
+    assert r.text == "{cookie:sid} and then {cookie:sid}"
+    filled = {}
+    rq._hold(filled, SID, "{cookie:sid}")
+    # a cut body, its end alone: a beginning shorter than MASK_MIN_CHARS stays
+    assert rq._masked_edges(b"tail " + SID[:12].encode(), filled, head=False) == b"tail {cookie:sid}"
+    assert rq._masked_edges(SID[-12:].encode() + b" x " + SID[:7].encode(), filled, head=False) == (
+        SID[-12:].encode() + b" x " + SID[:7].encode())
+
+
+class _Hosts(ThreadingHTTPServer):
+    """a server on 127.0.0.1 that answers every host name curl is pinned to
+    it for, and keeps (host, path, the Cookie header) of each request."""
+
+    def __init__(self, answer):
+        self.seen = []
+        server = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                host = (self.headers.get("Host") or "").rsplit(":", 1)[0]
+                server.seen.append((host, self.path, sorted(filter(None, (self.headers.get("Cookie") or "").split("; ")))))
+                status, headers = answer(host, self.path, server.server_address[1])
+                self.send_response(status)
+                for name, value in headers:
+                    self.send_header(name, value)
+                self.send_header("Content-Type", "text/plain")
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"ok")
+
+            def log_message(self, *a):
+                pass
+
+        super().__init__(("127.0.0.1", 0), Handler)
+
+
+def test_curl_sends_each_imported_cookie_to_its_own_domain_and_path_alone(tmp_path, monkeypatch):
+    # real curl through net.Http and its jars, to made-up hosts pinned to a server on 127.0.0.1
+    def answer(host, path, port):
+        if (host, path) == ("a.example", "/start"):
+            return 302, [("Location", f"http://sub.a.example:{port}/hop")]
+        if (host, path) == ("sub.a.example", "/hop"):
+            return 302, [("Location", f"http://b.example:{port}/landing")]
+        if (host, path) == ("a.example", "/out"):
+            return 302, [("Location", f"http://c.example:{port}/collect")]
+        return 200, []
+
+    server = _Hosts(answer)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    port = server.server_address[1]
+
+    async def local(url):
+        net.check_scheme(url)
+        parts = urlsplit(url)
+        return parts.hostname, parts.port, ["127.0.0.1"]
+
+    monkeypatch.setattr(net, "vet_url", local)
+    monkeypatch.setattr(net, "vet_ip", lambda url, ip: None)
+    cfg = config(IMPERSONATE="chrome", IMPERSONATE_FALLBACKS=["safari"], LOGIN_IMPORT=True)
+    http = net.Http(cfg, QuietBreakers(), tmp_path / "cookies")
+    rt = SimpleNamespace(config=cfg, http=http)
+    path = state_file(tmp_path, [
+        cookie(value="HostOnly-1111"),
+        cookie(name="wide", value="Domain-2222", domain=".a.example"),
+        cookie(name="deep", value="Private-3333", path="/private"),
+        cookie(name="sec", value="Secure-4444", secure=True),
+        cookie(name="theirs", value="Other-5555", domain="b.example"),
+    ])
+
+    async def scenario():
+        try:
+            r = await rq.http_request(rt, f"http://a.example:{port}/start", session="login", storage_state=path)
+            # every hop is on a site of the login: a.example's own subdomain, and b.example, whose cookie it holds
+            assert not r.error and r.status == 200 and len(r.redirects) == 2, (r.error, r.redirects)
+            for url, session in ((f"http://b.example:{port}/landing", "login"),
+                                 (f"http://a.example:{port}/private/page", "login"),
+                                 (f"http://sub.a.example:{port}/", "login"),
+                                 (f"http://a.example:{port}/", "other")):
+                r = await rq.http_request(rt, url, session=session)
+                assert not r.error, r.error
+            # a host of no site of the login gets nothing by any route: a redirect, a reader, an archive
+            refused = [await rq.http_request(rt, url, session="login") for url in (
+                f"http://a.example:{port}/out", f"http://c.example:{port}/",
+                f"http://r.jina.ai:{port}/http://a.example/start", f"http://web.archive.org:{port}/web/2/http://a.example/")]
+            assert [r.error.split(" is on none of the sites")[0] for r in refused] == [
+                "refused: c.example", "refused: c.example", "refused: r.jina.ai", "refused: web.archive.org"]
+            # fetch's own session, which the readers and archives of a rescue go through
+            await http.request("fetch", "GET", f"http://a.example:{port}/", lang="en", check=False)
+        finally:
+            await http.close()
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert server.seen == [
+        ("a.example", "/start", ["sid=HostOnly-1111", "wide=Domain-2222"]),
+        # a domain cookie goes to the subdomain, the host-only one does not
+        ("sub.a.example", "/hop", ["wide=Domain-2222"]),
+        # another site of the login gets its own cookie alone, by the redirect and called itself
+        ("b.example", "/landing", ["theirs=Other-5555"]),
+        ("b.example", "/landing", ["theirs=Other-5555"]),
+        ("a.example", "/private/page", ["deep=Private-3333", "sid=HostOnly-1111", "wide=Domain-2222"]),
+        # a domain cookie goes to the subdomain, the host-only one does not
+        ("sub.a.example", "/", ["wide=Domain-2222"]),
+        # another session
+        ("a.example", "/", []),
+        # the redirect to c.example: its own hop on a.example, nothing after it
+        ("a.example", "/out", ["sid=HostOnly-1111", "wide=Domain-2222"]),
+        # fetch's session
+        ("a.example", "/", []),
+    ]
+    # the secure cookie never went over plain http, and no value reached a cookie file
+    assert not any("Secure-4444" in c for _, _, sent in server.seen for c in sent)
+    assert not any(v in p.read_text(encoding="utf-8") for p in (tmp_path / "cookies").glob("*.json")
+                   for v in ("HostOnly", "Domain-2222", "Private", "Secure-4444", "Other-5555"))
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="junctions are windows'")
+def test_a_junction_out_of_the_logins_folder_is_refused_unless_the_file_is_listed(make, tmp_path):
+    # the folder rule judged the path as given, and a junction inside logins/ led the read to any file
+    # (security review 2026-12-01)
+    import _winapi
+    rt, calls = make(lambda c: html("<p>ok</p>"))
+    real = tmp_path / "elsewhere"
+    write_state(real)
+    (tmp_path / "logins").mkdir()
+    junction = tmp_path / "logins" / "junction"
+    _winapi.CreateJunction(str(real), str(junction))
+    r = run(rt, "https://a.example/", storage_state=str(junction / "state.json"), session="login")
+    assert r.error == ("not sent: storage_state: the path leads by a link out of the data folder's logins folder, "
+                       "to no file LOGIN_FILES in config.py lists; it is not read") and calls == []
+    # a file LOGIN_FILES lists is read through the link as listed
+    rt.config.LOGIN_FILES = [str(junction / "state.json")]
+    r = run(rt, "https://a.example/", storage_state=str(junction / "state.json"), session="login")
+    assert not r.error and held(rt, "request-login") == [("sid", "a.example", "/")]

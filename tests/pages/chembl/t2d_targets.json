@@ -1,0 +1,71 @@
+{
+ "page_meta": {
+  "limit": 10,
+  "next": "/chembl/api/data/target/search.json?limit=10&offset=10&q=type+2+diabetes&only=target_chembl_id%2Cpref_name%2Corganism%2Ctarget_type",
+  "offset": 0,
+  "previous": null,
+  "total_count": 4590
+ },
+ "targets": [
+  {
+   "organism": "Homo sapiens",
+   "pref_name": "Calcium/calmodulin-dependent protein kinase kinase 1",
+   "target_chembl_id": "CHEMBL5256",
+   "target_type": "SINGLE PROTEIN"
+  },
+  {
+   "organism": "Homo sapiens",
+   "pref_name": "Calcium/calmodulin-dependent protein kinase kinase 2",
+   "target_chembl_id": "CHEMBL5284",
+   "target_type": "SINGLE PROTEIN"
+  },
+  {
+   "organism": "Rattus norvegicus",
+   "pref_name": "Calcium/calmodulin-dependent protein kinase kinase 2",
+   "target_chembl_id": "CHEMBL1795115",
+   "target_type": "SINGLE PROTEIN"
+  },
+  {
+   "organism": "Homo sapiens",
+   "pref_name": "Islet amyloid polypeptide",
+   "target_chembl_id": "CHEMBL1914266",
+   "target_type": "SINGLE PROTEIN"
+  },
+  {
+   "organism": "Homo sapiens",
+   "pref_name": "Thromboxane-A synthase",
+   "target_chembl_id": "CHEMBL1835",
+   "target_type": "SINGLE PROTEIN"
+  },
+  {
+   "organism": "Rattus norvegicus",
+   "pref_name": "Thromboxane-A synthase",
+   "target_chembl_id": "CHEMBL4028",
+   "target_type": "SINGLE PROTEIN"
+  },
+  {
+   "organism": "Homo sapiens",
+   "pref_name": "Proto-oncogene tyrosine-protein kinase receptor Ret",
+   "target_chembl_id": "CHEMBL2041",
+   "target_type": "SINGLE PROTEIN"
+  },
+  {
+   "organism": "Mus musculus",
+   "pref_name": "Proto-oncogene tyrosine-protein kinase receptor Ret",
+   "target_chembl_id": "CHEMBL2034799",
+   "target_type": "SINGLE PROTEIN"
+  },
+  {
+   "organism": "Homo sapiens",
+   "pref_name": "Proto-oncogene tyrosine-protein kinase receptor Ret /Nuclear receptor coactivator 4 fusion protein",
+   "target_chembl_id": "CHEMBL3430877",
+   "target_type": "CHIMERIC PROTEIN"
+  },
+  {
+   "organism": "Homo sapiens",
+   "pref_name": "Kinesin-1 heavy chain/ Tyrosine-protein kinase receptor RET",
+   "target_chembl_id": "CHEMBL3430888",
+   "target_type": "CHIMERIC PROTEIN"
+  }
+ ]
+}

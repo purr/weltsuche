@@ -132,3 +132,23 @@ def test_an_instance_url_without_a_readable_host_is_left_out():
                    held={searxng.LIST_KEY: listed})
     found, _, _ = asyncio.run(searxng.search(rt, "tokio runtime", "en", "us", 5, None, 30))
     assert found[0][0] == "searxng:a.example"
+
+
+def test_an_instances_answer_is_read_up_to_its_bound():
+    # a third-party instance's body went unbounded into memory (security review 2026-12-01)
+    from weltsuche import net
+
+    class Bounded(SearxHttp):
+        async def request(self, name, method, url, **kw):
+            if url == "https://b.example/search":
+                if kw.get("max_bytes") is None:
+                    return PageResp(200, "x" * 100, url)
+                raise net.TooLarge(f"{url} answered more than {kw['max_bytes']} bytes; not read further")
+            return await super().request(name, method, url, **kw)
+
+    rt = _searx_rt({("https://a.example/search", None): PageResp(200, _RESULTS, "https://a.example/search")})
+    rt.http = Bounded(rt.http.answers)
+    found, statuses, _ = asyncio.run(searxng.search(rt, "tokio runtime", "en", "us", 5, None, 30))
+    assert statuses[0].engine == "searxng:b.example" and statuses[0].note == (
+        "https://b.example/search answered more than 4000000 bytes; not read further; it rests like a public frontend")
+    assert found[0][0] == "searxng:a.example"

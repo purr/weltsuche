@@ -49,7 +49,18 @@ _STOP = {"comments", "status", "statuses", "watch", "shorts", "video", "videos",
 # or to this machine's network
 _TLS = ("certificate", "ssl", "tls connect")
 _UNREACHABLE = ("could not resolve", "dnserror", "no route to host", "connection refused", "failed to connect")
-_BUSY = re.compile(r"\bhttp (?:429|5\d\d)\b")
+# a pace or a server failure, the instance's own or the site's answer to it
+# that its error page quotes ("DynamicSearch returned 429 Too Many Requests")
+_BUSY = re.compile(r"\bhttp (?:429|5\d\d)\b|\b429 too many requests\b")
+
+# redlib serves its own failures as http 404 whatever went wrong, its title
+# and heading saying what reddit answered the instance: "Error: Reddit
+# blocked this request (403 Forbidden)", "Error: DynamicSearch returned 429
+# Too Many Requests" (seen 2026-11-28). such a 404 is the instance's
+# failure, not a post that is gone, and park_reason never parked it
+_UPSTREAM_REFUSED = re.compile(
+    r"<title>\s*Error:\s*([^<]{0,200}?\b(?:40[13]|429|blocked|too many requests|rate limited)\b[^<]{0,200}?)\s*</title>",
+    re.I)
 
 
 def rest_s(reason):
@@ -92,12 +103,22 @@ def relevant(page, tokens):
     return any(t in blob for t in tokens)
 
 
+def upstream_refused(html):
+    """the words with which a frontend's error page says the site behind it
+    refused or paced the instance (redlib's), or None; fetch puts them in a
+    failed page's error, "http 404 (Reddit blocked this request ...)"."""
+    m = _UPSTREAM_REFUSED.search(html[:20000])
+    return " ".join(m.group(1).split()) if m else None
+
+
 def park_reason(page):
     """why the instance that gave this failed answer should rest, or None
     when the answer speaks about the post, not the instance (a 404 is what
     every instance says about a deleted post; parking them all for it would
-    wall the site off)."""
-    if page.status in (400, 404, 410):
+    wall the site off). a 404 whose error names a refusal, a wall's marker
+    or the site's answer to the instance (upstream_refused), is the
+    instance's."""
+    if page.status in (400, 404, 410) and not (page.error or "").startswith(f"http {page.status} ("):
         return None
     return page.error
 
@@ -128,7 +149,9 @@ async def _instance_list(rt):
     try:
         resp = await rt.http.request("fetch", "GET", LIST_URL, lang="en", document=False, check=False, bucket=f"fetch:{host}")
         data = resp.json() if resp.status_code == 200 else None
-    except ValueError as e:
+    # RecursionError: json nested past python's reader, which raised out of
+    # every frontend read and the reddit engine as a weltsuche bug
+    except (ValueError, RecursionError) as e:
         return {}, f"the libredirect instance list is not json ({e}); only FRONTENDS_PREFERRED was tried"
     if not isinstance(data, dict):
         return {}, f"the libredirect instance list answered http {resp.status_code}; only FRONTENDS_PREFERRED was tried"
@@ -145,6 +168,11 @@ async def instances(rt, key):
     if data and not isinstance(entry, dict):
         note = f"libredirect lists no {key!r} frontend"
     listed = entry.get("clearnet", []) if isinstance(entry, dict) else []
+    # the list is outside input: an entry that is no web address (a number,
+    # an object) raised AttributeError, and a string in place of the list
+    # was read letter by letter as instances
+    listed = [u for u in listed if isinstance(u, str) and u.startswith(("https://", "http://"))] \
+        if isinstance(listed, list) else []
     urls = [u.rstrip("/") for u in dict.fromkeys([*rt.config.FRONTENDS_PREFERRED.get(key, []), *listed])]
     left = await ready(rt, urls)
     if not left:

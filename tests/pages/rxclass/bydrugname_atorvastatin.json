@@ -1,0 +1,273 @@
+{
+ "rxclassDrugInfoList": {
+  "rxclassDrugInfo": [
+   {
+    "minConcept": {
+     "rxcui": "83367",
+     "name": "atorvastatin",
+     "tty": "IN"
+    },
+    "rxclassMinConceptItem": {
+     "classId": "C10AA",
+     "className": "HMG CoA reductase inhibitors",
+     "classType": "ATC1-4"
+    },
+    "rela": "",
+    "relaSource": "ATC"
+   },
+   {
+    "minConcept": {
+     "rxcui": "83367",
+     "name": "atorvastatin",
+     "tty": "IN"
+    },
+    "rxclassMinConceptItem": {
+     "classId": "D003324",
+     "className": "Coronary Artery Disease",
+     "classType": "DISEASE"
+    },
+    "rela": "may_treat",
+    "relaSource": "MEDRT"
+   },
+   {
+    "minConcept": {
+     "rxcui": "83367",
+     "name": "atorvastatin",
+     "tty": "IN"
+    },
+    "rxclassMinConceptItem": {
+     "classId": "D003324",
+     "className": "Coronary Artery Disease",
+     "classType": "DISEASE"
+    },
+    "rela": "may_prevent",
+    "relaSource": "MEDRT"
+   },
+   {
+    "minConcept": {
+     "rxcui": "83367",
+     "name": "atorvastatin",
+     "tty": "IN"
+    },
+    "rxclassMinConceptItem": {
+     "classId": "D004342",
+     "className": "Drug Hypersensitivity",
+     "classType": "DISEASE"
+    },
+    "rela": "ci_with",
+    "relaSource": "MEDRT"
+   },
+   {
+    "minConcept": {
+     "rxcui": "83367",
+     "name": "atorvastatin",
+     "tty": "IN"
+    },
+    "rxclassMinConceptItem": {
+     "classId": "D006937",
+     "className": "Hypercholesterolemia",
+     "classType": "DISEASE"
+    },
+    "rela": "may_treat",
+    "relaSource": "MEDRT"
+   },
+   {
+    "minConcept": {
+     "rxcui": "83367",
+     "name": "atorvastatin",
+     "tty": "IN"
+    },
+    "rxclassMinConceptItem": {
+     "classId": "D006951",
+     "className": "Hyperlipoproteinemias",
+     "classType": "DISEASE"
+    },
+    "rela": "may_treat",
+    "relaSource": "MEDRT"
+   },
+   {
+    "minConcept": {
+     "rxcui": "83367",
+     "name": "atorvastatin",
+     "tty": "IN"
+    },
+    "rxclassMinConceptItem": {
+     "classId": "D007774",
+     "className": "Lactation",
+     "classType": "DISEASE"
+    },
+    "rela": "ci_with",
+    "relaSource": "MEDRT"
+   },
+   {
+    "minConcept": {
+     "rxcui": "83367",
+     "name": "atorvastatin",
+     "tty": "IN"
+    },
+    "rxclassMinConceptItem": {
+     "classId": "D008107",
+     "className": "Liver Diseases",
+     "classType": "DISEASE"
+    },
+    "rela": "ci_with",
+    "relaSource": "MEDRT"
+   },
+   {
+    "minConcept": {
+     "rxcui": "83367",
+     "name": "atorvastatin",
+     "tty": "IN"
+    },
+    "rxclassMinConceptItem": {
+     "classId": "D011247",
+     "className": "Pregnancy",
+     "classType": "DISEASE"
+    },
+    "rela": "ci_with",
+    "relaSource": "MEDRT"
+   },
+   {
+    "minConcept": {
+     "rxcui": "83367",
+     "name": "atorvastatin",
+     "tty": "IN"
+    },
+    "rxclassMinConceptItem": {
+     "classId": "D015228",
+     "className": "Hypertriglyceridemia",
+     "classType": "DISEASE"
+    },
+    "rela": "may_treat",
+    "relaSource": "MEDRT"
+   },
+   {
+    "minConcept": {
+     "rxcui": "83367",
+     "name": "atorvastatin",
+     "tty": "IN"
+    },
+    "rxclassMinConceptItem": {
+     "classId": "D017093",
+     "className": "Liver Failure",
+     "classType": "DISEASE"
+    },
+    "rela": "ci_with",
+    "relaSource": "MEDRT"
+   },
+   {
+    "minConcept": {
+     "rxcui": "83367",
+     "name": "atorvastatin",
+     "tty": "IN"
+    },
+    "rxclassMinConceptItem": {
+     "classId": "N0000000121",
+     "className": "Hydroxymethylglutaryl-CoA Reductase Inhibitors",
+     "classType": "MOA"
+    },
+    "rela": "has_moa",
+    "relaSource": "MEDRT"
+   },
+   {
+    "minConcept": {
+     "rxcui": "83367",
+     "name": "atorvastatin",
+     "tty": "IN"
+    },
+    "rxclassMinConceptItem": {
+     "classId": "N0000000121",
+     "className": "Hydroxymethylglutaryl-CoA Reductase Inhibitors",
+     "classType": "MOA"
+    },
+    "rela": "has_moa",
+    "relaSource": "DAILYMED"
+   },
+   {
+    "minConcept": {
+     "rxcui": "83367",
+     "name": "atorvastatin",
+     "tty": "IN"
+    },
+    "rxclassMinConceptItem": {
+     "classId": "N0000008555",
+     "className": "Decreased Cholesterol Synthesis",
+     "classType": "PE"
+    },
+    "rela": "has_pe",
+    "relaSource": "MEDRT"
+   },
+   {
+    "minConcept": {
+     "rxcui": "83367",
+     "name": "atorvastatin",
+     "tty": "IN"
+    },
+    "rxclassMinConceptItem": {
+     "classId": "N0000175589",
+     "className": "HMG-CoA Reductase Inhibitor",
+     "classType": "EPC"
+    },
+    "rela": "has_epc",
+    "relaSource": "DAILYMED"
+   },
+   {
+    "minConcept": {
+     "rxcui": "1297766",
+     "name": "atorvastatin calcium trihydrate",
+     "tty": "PIN"
+    },
+    "rxclassMinConceptItem": {
+     "classId": "D000069059",
+     "className": "Atorvastatin",
+     "classType": "CHEM"
+    },
+    "rela": "has_ingredient",
+    "relaSource": "MEDRT"
+   },
+   {
+    "minConcept": {
+     "rxcui": "1297766",
+     "name": "atorvastatin calcium trihydrate",
+     "tty": "PIN"
+    },
+    "rxclassMinConceptItem": {
+     "classId": "D003324",
+     "className": "Coronary Artery Disease",
+     "classType": "DISEASE"
+    },
+    "rela": "may_treat",
+    "relaSource": "MEDRT"
+   },
+   {
+    "minConcept": {
+     "rxcui": "1297766",
+     "name": "atorvastatin calcium trihydrate",
+     "tty": "PIN"
+    },
+    "rxclassMinConceptItem": {
+     "classId": "D003324",
+     "className": "Coronary Artery Disease",
+     "classType": "DISEASE"
+    },
+    "rela": "may_prevent",
+    "relaSource": "MEDRT"
+   },
+   {
+    "minConcept": {
+     "rxcui": "83367",
+     "name": "atorvastatin",
+     "tty": "IN"
+    },
+    "rxclassMinConceptItem": {
+     "classId": "764881006",
+     "className": "Azole-containing product",
+     "classType": "STRUCT",
+     "classUrl": "http://snomed.info/id/764881006"
+    },
+    "rela": "isa_structure",
+    "relaSource": "SNOMEDCT"
+   }
+  ]
+ }
+}

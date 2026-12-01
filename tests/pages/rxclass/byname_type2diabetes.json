@@ -1,0 +1,11 @@
+{
+ "rxclassMinConceptList": {
+  "rxclassMinConcept": [
+   {
+    "classId": "D003924",
+    "className": "Diabetes Mellitus, Type 2",
+    "classType": "DISEASE"
+   }
+  ]
+ }
+}

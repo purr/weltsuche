@@ -2,64 +2,45 @@
 personal sites, blogs, forums, old pages that the big indexes bury. good for
 obscure topics; weak on commercial and fresh pages.
 
-when it sees bot traffic, marginalia first answers with a "wait a moment"
-page whose link (with an `sst=` token) proceeds after a second. a person
-waits and clicks; so does this engine, once."""
+asked through its public api (api2.marginalia-search.com, documented at
+about.marginalia-search.com/article/api, read 2026-11-30) with the shared
+key "public" it names for such use, which "often hits a rate limit". its
+site answered this client with a "wait a moment" page whose proceed link led
+to another one (probe of 2026-11-30, waited 3.3 s as its script does), and
+the page's help links were read as two hits, a decoy each time: 1% useful
+answers from 2026-11-27 to 11-30.
 
-import asyncio
-import html as html_mod
-import re
-from urllib.parse import urljoin
-
-from selectolax.parser import HTMLParser
+the shared key answered "QPM Limit Exceeded" (http 429) to two probes a
+few minutes apart on 2026-11-30: everyone's queries per minute count on it.
+a key of one's own is free for non-commercial use on request by email (api
+page): MARGINALIA_API_KEY in config.py. on the shared key it stays in no
+engine set (LEFT_OUT); with a key of one's own, name it in a set."""
 
 from .. import net
-from .common import ParseError, settle, text
+from .common import answer_shape, api_json, hits_of
 
 NAME = "marginalia"
 HOME = "https://marginalia-search.com/"
-URL = "https://marginalia-search.com/search"
+URL = "https://api2.marginalia-search.com/search"
 
-_WAIT_MARK = "Wait A Moment"
-_PROCEED = re.compile(r'href="(/search\?[^"]*sst=[^"]*)"')
+LEFT_OUT = ("in no engine set on the shared api key \"public\": it answered http 429 \"QPM Limit Exceeded\" "
+            "(2026-11-30); a free key of your own (contact@marginalia-search.com) goes in MARGINALIA_API_KEY")
 
 
-def parse(html):
-    if _WAIT_MARK in html:
-        raise ParseError("still the wait page")
-    tree = HTMLParser(html)
-    hits = []
-    seen = set()
-    for a in tree.css("h2 > a[href]"):
-        url = a.attributes.get("href") or ""
-        if not url.startswith("http") or url in seen:
-            continue
-        seen.add(url)
-        box, snippet = a.parent, None
-        for _ in range(6):
-            box = box.parent if box is not None else None
-            if box is None:
-                break
-            snippet = box.css_first("p")
-            if snippet is not None:
-                break
-        hits.append({"title": text(a), "url": url, "snippet": text(snippet)})
-    # marginalia's empty result page still carries its help text, so a page
-    # without hits is "no results" unless it lacks the search form too
-    if not hits and "name=\"query\"" not in html and len(html) > 5000:
-        raise ParseError("no h2 > a results and no search form on a full page")
-    return hits
+def to_hit(result):
+    return {"title": result.get("title") or "", "url": result["url"], "snippet": result.get("description") or ""}
 
 
 async def search(http, query, lang, region, n):
-    resp = await http.get(NAME, URL, lang=lang, referer=HOME, params={"query": query}, check=False)
-    if _WAIT_MARK in resp.text:
-        m = _PROCEED.search(resp.text)
-        if not m:
-            raise net.RateLimited(f"marginalia wait page without a proceed link ({resp.url})")
-        await asyncio.sleep(1.5)
-        resp = await http.get(NAME, urljoin(str(resp.url), html_mod.unescape(m.group(1))), lang=lang,
-                              referer=str(resp.url), check=False, spaced=False)
-        if _WAIT_MARK in resp.text:
-            raise net.RateLimited(f"marginalia kept its wait page after the pause ({resp.url})")
-    return settle(resp, parse, query)[:n]
+    try:
+        data = await api_json(http, NAME, URL, query, lang=lang, params={"query": query, "count": n},
+                              headers={"API-Key": http.config.MARGINALIA_API_KEY})
+    except net.Unavailable as e:
+        # its older api answered 503 when the shared key was over its limit
+        # (api page, read 2026-11-30): a rate limit, which paces the engine
+        if "http 503" not in str(e):
+            raise
+        raise net.RateLimited(f"marginalia's api key is over its limit ({e})", e.retry_after) from e
+    with answer_shape():
+        # read strictly: an answer without its results list is drift, not "no results"
+        return hits_of(NAME, data["results"], to_hit)

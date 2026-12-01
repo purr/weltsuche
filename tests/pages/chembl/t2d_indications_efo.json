@@ -1,0 +1,109 @@
+{
+ "drug_indications": [
+  {
+   "efo_term": "type 2 diabetes mellitus",
+   "max_phase_for_ind": "4.0",
+   "mesh_heading": "Diabetes Mellitus, Type 2",
+   "molecule_chembl_id": "CHEMBL2107841",
+   "parent_molecule_chembl_id": "CHEMBL2107841"
+  },
+  {
+   "efo_term": "type 2 diabetes mellitus",
+   "max_phase_for_ind": "4.0",
+   "mesh_heading": "Diabetes Mellitus, Type 2",
+   "molecule_chembl_id": "CHEMBL2103802",
+   "parent_molecule_chembl_id": "CHEMBL429910"
+  },
+  {
+   "efo_term": "type 2 diabetes mellitus",
+   "max_phase_for_ind": "4.0",
+   "mesh_heading": "Diabetes Mellitus, Type 2",
+   "molecule_chembl_id": "CHEMBL4084119",
+   "parent_molecule_chembl_id": "CHEMBL4084119"
+  },
+  {
+   "efo_term": "type 2 diabetes mellitus",
+   "max_phase_for_ind": "4.0",
+   "mesh_heading": "Diabetes Mellitus, Type 2",
+   "molecule_chembl_id": "CHEMBL398435",
+   "parent_molecule_chembl_id": "CHEMBL398435"
+  },
+  {
+   "efo_term": "type 2 diabetes mellitus",
+   "max_phase_for_ind": "4.0",
+   "mesh_heading": "Diabetes Mellitus, Type 2",
+   "molecule_chembl_id": "CHEMBL227529",
+   "parent_molecule_chembl_id": "CHEMBL376359"
+  },
+  {
+   "efo_term": "type 2 diabetes mellitus",
+   "max_phase_for_ind": "4.0",
+   "mesh_heading": "Diabetes Mellitus, Type 2",
+   "molecule_chembl_id": "CHEMBL4594217",
+   "parent_molecule_chembl_id": "CHEMBL2048484"
+  },
+  {
+   "efo_term": "type 2 diabetes mellitus",
+   "max_phase_for_ind": "4.0",
+   "mesh_heading": "Diabetes Mellitus, Type 2",
+   "molecule_chembl_id": "CHEMBL237500",
+   "parent_molecule_chembl_id": "CHEMBL237500"
+  },
+  {
+   "efo_term": "type 2 diabetes mellitus",
+   "max_phase_for_ind": "4.0",
+   "mesh_heading": "Diabetes Mellitus, Type 2",
+   "molecule_chembl_id": "CHEMBL2108724",
+   "parent_molecule_chembl_id": "CHEMBL2108724"
+  },
+  {
+   "efo_term": "type 2 diabetes mellitus",
+   "max_phase_for_ind": "4.0",
+   "mesh_heading": "Diabetes Mellitus, Type 2",
+   "molecule_chembl_id": "CHEMBL1200711",
+   "parent_molecule_chembl_id": "CHEMBL1200711"
+  },
+  {
+   "efo_term": "type 2 diabetes mellitus",
+   "max_phase_for_ind": "4.0",
+   "mesh_heading": "Diabetes Mellitus, Type 2",
+   "molecule_chembl_id": "CHEMBL404271",
+   "parent_molecule_chembl_id": "CHEMBL404271"
+  },
+  {
+   "efo_term": "type 2 diabetes mellitus",
+   "max_phase_for_ind": "4.0",
+   "mesh_heading": "Diabetes Mellitus, Type 2",
+   "molecule_chembl_id": "CHEMBL414357",
+   "parent_molecule_chembl_id": "CHEMBL414357"
+  },
+  {
+   "efo_term": "type 2 diabetes mellitus",
+   "max_phase_for_ind": "4.0",
+   "mesh_heading": "Diabetes Mellitus, Type 2",
+   "molecule_chembl_id": "CHEMBL1561",
+   "parent_molecule_chembl_id": "CHEMBL1561"
+  },
+  {
+   "efo_term": "type 2 diabetes mellitus",
+   "max_phase_for_ind": "3.0",
+   "mesh_heading": "Diabetes Mellitus, Type 2",
+   "molecule_chembl_id": "CHEMBL519504",
+   "parent_molecule_chembl_id": "CHEMBL519504"
+  },
+  {
+   "efo_term": "type 2 diabetes mellitus",
+   "max_phase_for_ind": "3.0",
+   "mesh_heading": "Diabetes Mellitus, Type 2",
+   "molecule_chembl_id": "CHEMBL57242",
+   "parent_molecule_chembl_id": "CHEMBL57242"
+  }
+ ],
+ "page_meta": {
+  "limit": 100,
+  "next": "/chembl/api/data/drug_indication.json?limit=100&offset=100&efo_term__icontains=type+2+diabetes&order_by=%5B%27-max_phase_for_ind%27%2C+%27drugind_id%27%5D&only=parent_molecule_chembl_id%2Cmolecule_chembl_id%2Cmax_phase_for_ind%2Cefo_term%2Cmesh_heading",
+  "offset": 0,
+  "previous": null,
+  "total_count": 374
+ }
+}

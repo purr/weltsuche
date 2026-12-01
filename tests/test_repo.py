@@ -19,6 +19,7 @@ import time
 import tracemalloc
 import zipfile
 import zlib
+from itertools import pairwise
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
@@ -26,8 +27,8 @@ import pytest
 from curl_cffi import CurlOpt
 
 from tests.helpers import (FakeRepo, MemCache, QuietBreakers, _obj_header, _ofs, _tar, _varint, config, make_delta,
-                           make_pack, tree)
-from weltsuche import net, pdftext
+                           make_pack, make_pdf, tree)
+from weltsuche import net, ocr, pdftext
 from weltsuche import repo as rp
 
 # -- urls ----------------------------------------------------------------------
@@ -410,7 +411,7 @@ def test_build_overview(tmp_path):
 class _FakeResp:
     def __init__(self, status, headers=None, chunks=(), ip="93.184.216.34"):
         self.status_code, self.headers, self._chunks, self.primary_ip = status, headers or {}, list(chunks), ip
-        self.quit_now = None
+        self.quit_now, self.url = None, ""
 
     async def aiter_content(self):
         for c in self._chunks:
@@ -423,20 +424,33 @@ class _FakeResp:
 class _FakeSession:
     def __init__(self, script):
         self.script, self.calls, self.curl_options = list(script), [], {}
-        self.cookies = SimpleNamespace(jar=[])
+        # a jar object of its own, as curl's is: net counts the requests out per jar
+        self.cookies = SimpleNamespace(jar=object())
 
-    async def request(self, method, url, headers=None, data=None, allow_redirects=None, stream=None, timeout=None):
+    async def request(self, method, url, headers=None, data=None, allow_redirects=None, stream=None, timeout=None,
+                      **kw):
         assert allow_redirects is False and stream is True
         self.calls.append((method, url, dict(headers or {})))
-        return self.script.pop(0)
+        answer = self.script.pop(0)
+        answer.url = answer.url or url  # curl's effective url
+        return answer
 
 
 def _http(session):
-    # net.Http's own hop (vetting, pins, the connected-address check) on a stand-in with its pin list
+    # net.Http's own redirect follower and hop (vetting, pins, the
+    # connected-address check) on a stand-in with its pin list
     http = SimpleNamespace(session=lambda name: session, headers=lambda lang, referer=None, document=True: {},
-                           _pins={}, _pins_held=collections.Counter())
+                           _pins={}, _pins_held=collections.Counter(),
+                           # no repo session holds a login (net.Http._within_login, which _hop asks first)
+                           _confined=SimpleNamespace(get=lambda jar: None))
+    http._within_login = lambda s, url: net.Http._within_login(http, s, url)
+    http.confines = lambda jar: False
+    http._out = collections.Counter()
+    http._login_gate = lambda s, jar, url: net.Http._login_gate(http, s, jar, url)
     http._pin = lambda host, port, addresses: net.Http._pin(http, host, port, addresses)
     http._hop = lambda s, method, url, **kw: net.Http._hop(http, s, method, url, **kw)
+    http._follow = lambda s, method, url, allow_redirects=True, **kw: net.Http._follow(http, s, method, url,
+                                                                                       allow_redirects, **kw)
     return http
 
 
@@ -515,8 +529,18 @@ class FakeServer:
         return rp.transport._Resp(404, {}, b"not here", url)
 
 
-def _rt(tmp_path):
-    return SimpleNamespace(config=config(), data_dir=tmp_path, cache=MemCache(), breakers=QuietBreakers(), http=None)
+def _rt(tmp_path, **over):
+    return SimpleNamespace(config=config(**over), data_dir=tmp_path, cache=MemCache(), breakers=QuietBreakers(),
+                           http=None)
+
+
+@pytest.fixture(autouse=True)
+def repo_settings():
+    """the settings a repo() call sets for its parts (limits.CONFIG), for
+    the parts the tests call on their own."""
+    token = rp.limits.CONFIG.set(config())
+    yield
+    rp.limits.CONFIG.reset(token)
 
 
 FILES = {"README.md": b"# fake\n\nA fake repository that the repo tool reads in its offline tests.\n",
@@ -973,7 +997,6 @@ def test_a_regex_that_backtracks_is_stopped_and_the_server_goes_on(tmp_path, mon
     # (a+)+$ over 26 characters stopped the event loop for 7 s; over 40 it
     # would never end. the grep runs in a child process now
     monkeypatch.setattr(rp.transport, "_send", FakeServer(FakeRepo({"a_first.txt": b"needle aaa\n", "b_evil.txt": b"a" * 40 + b"!\n"})))
-    monkeypatch.setattr(rp.grep, "GREP_DEADLINE_S", 1)
     # the kill's clock runs from before the child's interpreter starts, which
     # took over a second on a loaded machine: with the 2 s grace the kill came
     # before the child reached b_evil.txt (review 2026-11-27)
@@ -989,10 +1012,10 @@ def test_a_regex_that_backtracks_is_stopped_and_the_server_goes_on(tmp_path, mon
 
         ticker = asyncio.create_task(tick())
         t = time.monotonic()
-        r = await rp.repo(_rt(tmp_path), "o/r", "grep", pattern="(a+)+$|needle")
+        r = await rp.repo(_rt(tmp_path, REPO_GREP_DEADLINE_S=1), "o/r", "grep", pattern="(a+)+$|needle")
         took = time.monotonic() - t
         ticker.cancel()
-        return r, took, max(b - a for a, b in zip(stamps, stamps[1:]))
+        return r, took, max(b - a for a, b in pairwise(stamps))
 
     r, took, gap = asyncio.run(go())
     assert gap < 1.0 and took < 30, (gap, took)
@@ -1029,15 +1052,27 @@ def test_the_call_ends_at_its_deadline(tmp_path, monkeypatch):
         await asyncio.sleep(3600)
 
     monkeypatch.setattr(rp.transport, "_send", stuck)
-    monkeypatch.setattr(rp, "REPO_DEADLINE_S", 1.5)
     t = time.monotonic()
-    r = asyncio.run(rp.repo(_rt(tmp_path), "o/r"))
-    assert time.monotonic() - t < 4 and "not finished within 1.5 s" in r.error
+    r = asyncio.run(rp.repo(_rt(tmp_path, REPO_DEADLINE_S=1.5), "o/r"))
+    assert time.monotonic() - t < 4 and "not finished within 1.5 s (REPO_DEADLINE_S)" in r.error
 
 
 def test_deadlines_fit_two_minutes():
-    assert rp.limits.REPO_DEADLINE_S <= 115 and rp.limits.DOWNLOAD_DEADLINE_S + rp.limits.LISTING_RESERVE_S <= rp.limits.REPO_DEADLINE_S
-    assert rp.limits.GREP_DEADLINE_S + rp.limits.GREP_KILL_GRACE_S < rp.limits.REPO_DEADLINE_S and rp.limits.PDF_DEADLINE_S < rp.limits.REPO_DEADLINE_S
+    cfg = config()
+    assert (cfg.REPO_DEADLINE_S, cfg.REPO_DOWNLOAD_DEADLINE_S, cfg.REPO_GREP_DEADLINE_S, cfg.REPO_PDF_DEADLINE_S) ==         (110, 75, 60, 40)
+    assert cfg.REPO_DEADLINE_S <= 115 and cfg.REPO_DOWNLOAD_DEADLINE_S + rp.limits.LISTING_RESERVE_S <= cfg.REPO_DEADLINE_S
+    assert cfg.REPO_GREP_DEADLINE_S + rp.limits.GREP_KILL_GRACE_S < cfg.REPO_DEADLINE_S
+    assert cfg.REPO_PDF_DEADLINE_S < cfg.REPO_DEADLINE_S
+
+
+def test_a_part_reads_the_deadline_of_its_call():
+    token = rp.limits.CONFIG.set(config(REPO_GREP_DEADLINE_S=7, REPO_PDF_DEADLINE_S=500))
+    try:
+        assert rp.limits.setting("REPO_GREP_DEADLINE_S") == 7.0
+        # outside a call the whole REPO_DEADLINE_S is left
+        assert rp.limits.deadline("REPO_PDF_DEADLINE_S") == 110.0
+    finally:
+        rp.limits.CONFIG.reset(token)
 
 
 def test_a_full_fetch_that_is_too_slow_becomes_a_listing(tmp_path, monkeypatch):
@@ -1200,6 +1235,23 @@ def test_pdf_pages_stop_at_their_deadline(monkeypatch):
     assert not whole and note == "read the first 1 of 3 pages within 40 s; the rest took too long"
     rp.actions._pdf_text_cached("p" * 40, buf.getvalue(), -1)
     assert "p" * 40 not in rp.actions._PDF_TEXTS  # a text cut short by the clock is not kept
+
+
+def test_a_pdf_that_gives_no_text_says_so_in_fetchs_words_and_why_in_its_notes(tmp_path, monkeypatch):
+    # repo answered "the pdf has no text layer (a scan?)" while pdftext reads a scan by ocr (2026-11-28)
+    pytest.importorskip("pypdfium2")  # pdftext's second pass over a page without text
+    monkeypatch.setattr(ocr, "unavailable", lambda: "ocr is not available: onnxruntime not installed")
+    stream = "BT /F1 12 Tf 72 720 Td (scan) Tj ET"
+    # the page draws a box and holds no text, as a scan does: the same length keeps the offsets of the xref
+    scan = make_pdf(["scan"]).replace(stream.encode(), "0.5 g 72 600 300 100 re f".ljust(len(stream)).encode())
+    store = _store_of(tmp_path, {"docs/scan.pdf": scan})
+    with store.open() as reader:
+        out, notes, err = rp.actions.read_file(store, reader, rp.source.parse_source("https://example.org/x.tar.gz"),
+                                               "", "docs/scan.pdf", None, 0, 1000)
+    assert out is None
+    assert err == "docs/scan.pdf: the pdf gave no text: no text layer, and ocr read none (the notes say why)"
+    assert notes == ["page 1 without a usable text layer (no text) not read: ocr is not available: onnxruntime not "
+                     "installed"]
 
 
 def test_locks_belong_to_their_event_loop(tmp_path):
@@ -1435,9 +1487,9 @@ def test_the_transport_is_patched_where_it_is_called():
 
 
 def test_a_patch_of_a_name_the_package_does_not_read_fails_at_once(monkeypatch):
-    # re-exported, the patch went to a copy grep never read, and the test waited GREP_DEADLINE_S
+    # re-exported, the patch went to a copy grep never read, and the test waited its grep deadline
     with pytest.raises(AttributeError):
-        monkeypatch.setattr(rp, "GREP_DEADLINE_S", 1)
+        monkeypatch.setattr(rp, "LISTING_RESERVE_S", 1)
     with pytest.raises(AttributeError):
         monkeypatch.setattr(rp, "MAX_DOWNLOAD_BYTES", 1)
 
@@ -1520,3 +1572,28 @@ def test_grep_worker_is_tied_to_the_server(tmp_path, monkeypatch):
     rx, _ = rp.grep.compile_pattern("anubis", False, False)
     res = asyncio.run(rp.grep.grep_isolated(store, rx, rp.globs.matcher(None, None), 0, 10, deadline_s=5))
     assert seen.get("start_new_session") == "tie" and res.total == 1
+
+
+def test_a_zip_reads_a_links_target_bounded_and_unpacks_to_tars_cap(tmp_path, monkeypatch):
+    # a symlink member was inflated whole before its target was cut to 4096 bytes, and a zip had no cap
+    # on what it unpacks to in all (security review 2026-12-01)
+    raw = io.BytesIO()
+    with zipfile.ZipFile(raw, "w", zipfile.ZIP_DEFLATED) as z:
+        link = zipfile.ZipInfo("top/link")
+        link.external_attr = (0o120777 << 16)
+        z.writestr(link, b"target/" + b"\0" * 30_000_000)
+        z.writestr("top/a.txt", b"first\n")
+        z.writestr("top/big.bin", b"\0" * 2_000_000)
+        z.writestr("top/z.txt", b"last\n")
+    (tmp_path / "bomb.zip").write_bytes(raw.getvalue())
+    monkeypatch.setattr(rp.archive, "MAX_UNPACKED_BYTES", 1_000_000)
+    tracemalloc.start()
+    try:
+        fields, notes = rp.archive.build_from_archive(tmp_path / "bomb.zip", tmp_path / "out.zip")
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 5_000_000
+    assert [(e[0], e[3]) for e in fields["files"]] == [("a.txt", "f"), ("link", "l")]
+    assert fields["files"][1][4].startswith("target/")
+    assert "the archive unpacks to more than 1 mb; members from top/big.bin on were not read" in notes

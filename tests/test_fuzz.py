@@ -32,7 +32,7 @@ from urllib.parse import urlsplit
 import pytest
 from curl_cffi.requests.exceptions import RequestException
 
-from tests.helpers import R, _DATE_ROWS, FakeRepo, _docx, _rels, _tar, _xlsx, config, make_delta
+from tests.helpers import R, _DATE_ROWS, FakeRepo, NullCache, _docx, _rels, _tar, _xlsx, config, make_delta
 from weltsuche import anubis, dorks, engines, formats, forums, jsonshape, maps, net, papers, pdftext, suggest
 from weltsuche import repo as rp
 from weltsuche import text as text_mod
@@ -358,7 +358,8 @@ ENGINE_ERRORS = (ParseError, QueryError, NeedsLogin, net.Blocked, net.RateLimite
                  tor.Refusal, RequestException)
 
 # captured answers per engine, under tests/pages/<engine>/ or tests/fixtures
-_ENGINE_PAGES = {"naver": ["engines/naver-web.html"], "naver_blog": ["engines/naver-blog.html"]}
+_ENGINE_PAGES = {"naver": ["engines/naver-web.html"], "naver_blog": ["engines/naver-blog.html"],
+                 "reddit": ["redlib/search.html", "redlib/search_week.html"]}
 # searches that go through the real browser or tor; their parsers are fed
 # directly below
 _NOT_THROUGH_HTTP = {"amazon", "ahmia", "darksearch", "notevil"}
@@ -381,20 +382,33 @@ class _Breakers:
     async def open(self, *a, **k):
         pass
 
+    async def all(self):
+        return {}
+
 
 _CONFIG = config()
 
 
 class FakeHttp:
-    """every request answers 200 with the same body."""
+    """every request answers 200 with the same body; one past the request's
+    max_bytes is refused as net.Http refuses it. `data_dir` is the data
+    folder an engine keeps its files in (iuphar's): test_engine_search sets
+    a fresh one."""
+
+    data_dir = None
 
     def __init__(self, body):
         self.body = body
         self.config = _CONFIG
         self.breakers = _Breakers()
+        # the runtime's cache, which the reddit engine reads its instance list from
+        self.cache = NullCache()
 
-    async def request(self, name, method, url, **kw):
-        return _Resp(self.body, url)
+    async def request(self, name, method, url, max_bytes=None, **kw):
+        resp = _Resp(self.body, url)
+        if max_bytes is not None and len(resp.content) > max_bytes:
+            raise net.TooLarge(f"{url} answered more than {max_bytes} bytes; not read further")
+        return resp
 
     async def get(self, name, url, **kw):
         return _Resp(self.body, url)
@@ -421,6 +435,10 @@ def _engine_bodies(rng, name, mod):
     for path in sorted((PAGES / name).glob("*")) if (PAGES / name).is_dir() else []:
         seeds.append(path.read_text("utf-8", "replace"))
     seeds += fixture_texts(*_ENGINE_PAGES.get(name, []))
+    # an engine hands an anubis toll page to anubis.pay, which needs a real
+    # session; tests/test_tolls.py tests the tolls (startpage's anubis.html
+    # fixture reached it with FakeHttp, 2026-11-28)
+    seeds = [s for s in seeds if not anubis.detect(s)]
     json_seeds = []
     for s in seeds:
         try:
@@ -435,7 +453,9 @@ def _engine_bodies(rng, name, mod):
 
 
 @pytest.mark.parametrize("name", sorted(set(engines.MODULES) - _NOT_THROUGH_HTTP))
-def test_engine_search(name, rng):
+def test_engine_search(name, rng, tmp_path, monkeypatch):
+    # a folder of its own: iuphar reads a copy stored there before it downloads
+    monkeypatch.setattr(FakeHttp, "data_dir", tmp_path)
     mod = engines.MODULES[name]
     lang, region = ("de", "DE") if name in ("rechtsinformationen", "kleinanzeigen", "geizhals", "idealo") else ("en", "US")
 

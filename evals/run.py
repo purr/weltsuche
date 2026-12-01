@@ -330,7 +330,7 @@ def tool_problems(mcp, tools, call, today):
     schema = tools[name].inputSchema or {}
     out = [f"{name}: unknown argument {k}" for k in unknown_keys(schema, args, schema.get("$defs", {}))]
     try:
-        meta = mcp._tool_manager.get_tool(name).fn_metadata  # noqa: SLF001 - the arg model fastmcp validates with
+        meta = mcp._tool_manager.get_tool(name).fn_metadata  # the arg model fastmcp validates with
         meta.arg_model.model_validate(meta.pre_parse_json(args))
     except AttributeError:
         pass  # another mcp sdk: the schema check above still ran
@@ -974,7 +974,7 @@ def setup_logging(config, data_dir, log_path):
 
 def git_state():
     def git(*a):
-        return subprocess.run(["git", "-C", str(ROOT), *a], capture_output=True, text=True, timeout=15).stdout.strip()
+        return subprocess.run(["git", "-C", str(ROOT), *a], capture_output=True, text=True, timeout=15, check=False).stdout.strip()
     try:
         return {"commit": git("rev-parse", "--short", "HEAD") or None,
                 "dirty": bool(git("status", "--porcelain", "--untracked-files=no"))}
@@ -1110,7 +1110,7 @@ async def run_all(args, cases, selected, problems_by_line, seed, argv):
     finally:
         try:
             await rt.close()
-        except Exception:  # noqa: BLE001 - a failed close must not lose the results
+        except Exception:  # a failed close must not lose the results
             logging.getLogger("weltsuche.evals").exception("closing the runtime failed")
 
     sb = scoreboard(case_results, smoke_results)

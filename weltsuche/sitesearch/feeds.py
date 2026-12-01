@@ -352,6 +352,37 @@ def parse_gitea(data, m, n):
     return hits, None, [], []
 
 
+def gitflic_hits(text, base):
+    """(hits, total) of gitflic's project search (/api/search/project). it
+    answers a browser's accept with xml, as application/xhtml+xml, and
+    format=json did not change that (2026-11-28); a project's page is
+    /project/<owner>/<alias> on the server asked (`base`)."""
+    body = (text or "").lstrip("﻿")
+    if has_dtd(body):
+        raise _Drift("a document type in the answer, which gitflic's api does not send")
+    try:
+        root = ET.fromstring(body)
+    except ET.ParseError as e:
+        raise _Drift(f"not xml ({e})") from None
+    items = root.find("projects/content")
+    if _local(root.tag) != "searchprojectsmodel" or items is None:
+        raise _Drift("no projects/content (not gitflic's project search)")
+    hits = []
+    for p in items.findall("content"):
+        owner, alias, title, age = ((p.findtext(k) or "").strip() for k in ("ownerAlias", "alias", "title", "updatedTimeAge"))
+        if not owner or not alias:
+            continue
+        flags = [flag for flag in ("archived", "mirror") if (p.findtext(flag) or "").strip() == "true"]
+        about = ", ".join(x for x in (f"{_int(p.findtext('starsCount'), 0)} stars", (p.findtext("language") or "").strip(),
+                                      *flags, f"updated {age}" if age else "") if x)
+        # the display title, when it is more than the alias, as the gitflic engine shows it
+        words = " · ".join(x for x in (title if title.lower() != alias.lower() else "",
+                                       (p.findtext("description") or "").strip()) if x)
+        hits.append(SiteHit(title=f"{owner}/{alias}", url=urljoin(base, f"/project/{quote(owner)}/{quote(alias)}"),
+                            snippet=_cut(f"{about}: {words}" if words else about)))
+    return hits, _int(root.findtext("projects/page/totalElements"))
+
+
 def parse_gitlab(data, m, n):
     if not isinstance(data, list):
         raise _Drift("not a list of projects (not a gitlab answer)")

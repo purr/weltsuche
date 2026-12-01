@@ -1,0 +1,81 @@
+{
+ "crates": [
+  {
+   "name": "vger",
+   "updated_at": "2024-09-07T00:36:12.027114Z",
+   "recent_downloads": 666,
+   "default_version": "0.4.0",
+   "max_version": "0.4.0",
+   "description": "2D GPU renderer for dynamic UIs",
+   "exact_match": true
+  },
+  {
+   "name": "floem-vger",
+   "updated_at": "2024-11-14T21:12:52.234278Z",
+   "recent_downloads": 14800,
+   "default_version": "0.3.1",
+   "max_version": "0.3.1",
+   "description": "Unofficial vger fork for Floem",
+   "exact_match": false
+  },
+  {
+   "name": "floem-vger-rs",
+   "updated_at": "2024-03-30T18:41:40.303657Z",
+   "recent_downloads": 22,
+   "default_version": "0.2.8",
+   "max_version": "0.2.8",
+   "description": "Unofficial vger fork for Floem",
+   "exact_match": false
+  },
+  {
+   "name": "floem_vger_renderer",
+   "updated_at": "2024-11-14T21:15:17.031425Z",
+   "recent_downloads": 11500,
+   "default_version": "0.2.0",
+   "max_version": "0.2.0",
+   "description": "A native Rust UI library with fine-grained reactivity",
+   "exact_match": false
+  },
+  {
+   "name": "rui",
+   "updated_at": "2023-05-31T23:09:10.304613Z",
+   "recent_downloads": 118,
+   "default_version": "0.6.1",
+   "max_version": "0.6.1",
+   "description": "Experimental Declarative UI library",
+   "exact_match": false
+  },
+  {
+   "name": "zgui",
+   "updated_at": "2026-10-15T09:46:11.803595Z",
+   "recent_downloads": 730,
+   "default_version": "0.1.0",
+   "max_version": "0.1.0",
+   "description": "Native Rust UI framework with fine-grained signals, CSS and a retained GPU renderer",
+   "exact_match": false
+  },
+  {
+   "name": "floem-picker",
+   "updated_at": "2026-02-11T01:30:24.263719Z",
+   "recent_downloads": 7,
+   "default_version": "0.2.0",
+   "max_version": "0.2.0",
+   "description": "A simple color picker widget for Floem",
+   "exact_match": false
+  },
+  {
+   "name": "pacchetto",
+   "updated_at": "2025-09-21T10:43:33.993397Z",
+   "recent_downloads": 1,
+   "default_version": "0.0.1-beta",
+   "max_version": "0.0.1-beta",
+   "description": "Crates conflict-free combination.\nCrates的整合包, 对标C++的boost库.(🐶)",
+   "exact_match": false
+  }
+ ],
+ "meta": {
+  "total": 8,
+  "next_page": null,
+  "prev_page": null
+ }
+}

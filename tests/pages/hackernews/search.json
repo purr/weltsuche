@@ -1,0 +1,32 @@
+{
+ "hits": [
+  {
+   "created_at": "2023-09-25T05:20:13Z",
+   "num_comments": 198,
+   "objectID": "37639896",
+   "points": 258,
+   "title": "The State of Async Rust: Runtimes",
+   "url": "https://corrode.dev/blog/async/"
+  },
+  {
+   "created_at": "2021-12-09T03:08:59Z",
+   "num_comments": 81,
+   "objectID": "29493340",
+   "points": 158,
+   "title": "Monoio – A thread-per-core Rust async runtime with io_uring",
+   "url": "https://github.com/bytedance/monoio"
+  },
+  {
+   "created_at": "2023-09-22T17:16:03Z",
+   "num_comments": 0,
+   "objectID": "37614723",
+   "points": 5,
+   "title": "The State of Async Rust: Runtimes",
+   "url": "https://corrode.dev/blog/async/"
+  }
+ ],
+ "hitsPerPage": 3,
+ "nbHits": 98,
+ "page": 0,
+ "query": "rust async runtime"
+}

@@ -1,0 +1,189 @@
+{
+ "crates": [
+  {
+   "name": "mio",
+   "updated_at": "2026-11-13T17:07:23.414067Z",
+   "recent_downloads": 350283398,
+   "default_version": "1.2.5",
+   "max_version": "1.2.5",
+   "description": "Lightweight non-blocking I/O.",
+   "exact_match": false
+  },
+  {
+   "name": "tokio",
+   "updated_at": "2026-10-21T21:05:43.950213Z",
+   "recent_downloads": 334982612,
+   "default_version": "1.54.1",
+   "max_version": "1.54.1",
+   "description": "An event-driven, non-blocking I/O platform for writing asynchronous I/O\nbacked applications.\n",
+   "exact_match": false
+  },
+  {
+   "name": "rustls",
+   "updated_at": "2026-11-12T14:18:37.811990Z",
+   "recent_downloads": 309114552,
+   "default_version": "0.23.46",
+   "max_version": "0.24.0-dev.3",
+   "description": "Rustls is a modern TLS library written in Rust.",
+   "exact_match": false
+  },
+  {
+   "name": "tower",
+   "updated_at": "2026-01-12T18:43:05.227461Z",
+   "recent_downloads": 265847079,
+   "default_version": "0.5.3",
+   "max_version": "0.5.3",
+   "description": "Tower is a library of modular and reusable components for building robust\nclients and servers.\n",
+   "exact_match": false
+  },
+  {
+   "name": "zip",
+   "updated_at": "2026-11-28T00:29:36.721817Z",
+   "recent_downloads": 114329259,
+   "default_version": "9.9.0",
+   "max_version": "9.9.0",
+   "description": "Library to support the reading and writing of zip files.",
+   "exact_match": false
+  },
+  {
+   "name": "oorandom",
+   "updated_at": "2025-03-07T13:10:16.263607Z",
+   "recent_downloads": 86374067,
+   "default_version": "11.1.5",
+   "max_version": "11.1.5",
+   "description": "A tiny, robust PRNG implementation.",
+   "exact_match": false
+  },
+  {
+   "name": "pyo3",
+   "updated_at": "2026-10-14T21:19:37.242402Z",
+   "recent_downloads": 78242234,
+   "default_version": "0.30.1",
+   "max_version": "0.30.1",
+   "description": "Bindings to Python interpreter",
+   "exact_match": false
+  },
+  {
+   "name": "sqlx",
+   "updated_at": "2026-11-18T01:37:20.911043Z",
+   "recent_downloads": 63312420,
+   "default_version": "0.9.1",
+   "max_version": "0.9.1",
+   "description": "🧰 The Rust SQL Toolkit. An async, pure Rust SQL crate featuring compile-time checked queries without a DSL. Supports PostgreSQL, MySQL, and SQLite.",
+   "exact_match": false
+  },
+  {
+   "name": "deadpool",
+   "updated_at": "2026-08-26T15:11:01.473315Z",
+   "recent_downloads": 57794632,
+   "default_version": "0.13.1",
+   "max_version": "0.13.1",
+   "description": "Dead simple async pool",
+   "exact_match": false
+  },
+  {
+   "name": "aws-smithy-async",
+   "updated_at": "2026-10-19T19:35:12.432619Z",
+   "recent_downloads": 57405019,
+   "default_version": "1.3.1",
+   "max_version": "1.3.1",
+   "description": "Async runtime agnostic abstractions for smithy-rs.",
+   "exact_match": false
+  },
+  {
+   "name": "deadpool-runtime",
+   "updated_at": "2026-02-03T12:32:30.795538Z",
+   "recent_downloads": 55131172,
+   "default_version": "0.3.1",
+   "max_version": "0.3.1",
+   "description": "Dead simple async pool utilities for async runtimes",
+   "exact_match": false
+  },
+  {
+   "name": "moka",
+   "updated_at": "2026-08-09T23:29:26.591998Z",
+   "recent_downloads": 54166876,
+   "default_version": "0.12.16",
+   "max_version": "0.12.16",
+   "description": "A fast and concurrent cache library inspired by Java Caffeine",
+   "exact_match": false
+  },
+  {
+   "name": "jsonschema",
+   "updated_at": "2026-11-26T09:17:49.872533Z",
+   "recent_downloads": 48064299,
+   "default_version": "0.63.2",
+   "max_version": "0.63.2",
+   "description": "JSON schema validaton library",
+   "exact_match": false
+  },
+  {
+   "name": "zbus",
+   "updated_at": "2026-11-20T22:32:30.156210Z",
+   "recent_downloads": 46834278,
+   "default_version": "6.5.0",
+   "max_version": "6.5.0",
+   "description": "API for D-Bus communication and its wire format",
+   "exact_match": false
+  },
+  {
+   "name": "rstest",
+   "updated_at": "2026-11-22T14:46:27.298182Z",
+   "recent_downloads": 43400765,
+   "default_version": "0.29.0",
+   "max_version": "0.29.0",
+   "description": "Rust fixture based test framework. It use procedural macro\nto implement fixtures and table based tests.\n",
+   "exact_match": false
+  },
+  {
+   "name": "redis",
+   "updated_at": "2026-11-23T11:31:35.543419Z",
+   "recent_downloads": 39666195,
+   "default_version": "1.8.3",
+   "max_version": "2.0.0-rc.4",
+   "description": "Redis driver for Rust.",
+   "exact_match": false
+  },
+  {
+   "name": "wiremock",
+   "updated_at": "2025-08-24T11:50:14.017097Z",
+   "recent_downloads": 39391713,
+   "default_version": "0.6.5",
+   "max_version": "0.6.5",
+   "description": "HTTP mocking to test Rust applications.",
+   "exact_match": false
+  },
+  {
+   "name": "hickory-resolver",
+   "updated_at": "2026-11-24T15:39:00.259212Z",
+   "recent_downloads": 35949407,
+   "default_version": "0.26.4",
+   "max_version": "0.26.4",
+   "description": "hickory-resolver is a safe and secure DNS stub resolver library intended to be a high-level library\nfor DNS record resolution.\n",
+   "exact_match": false
+  },
+  {
+   "name": "object_store",
+   "updated_at": "2026-09-15T15:15:46.622836Z",
+   "recent_downloads": 34420299,
+   "default_version": "0.14.2",
+   "max_version": "0.14.2",
+   "description": "A generic object store interface for uniformly interacting with AWS S3, Google Cloud Storage, Azure Blob Storage and local files.",
+   "exact_match": false
+  },
+  {
+   "name": "rmcp",
+   "updated_at": "2026-11-26T14:58:07.876154Z",
+   "recent_downloads": 33158406,
+   "default_version": "3.12.0",
+   "max_version": "3.12.0",
+   "description": "Rust SDK for Model Context Protocol",
+   "exact_match": false
+  }
+ ],
+ "meta": {
+  "total": 16986,
+  "next_page": null,
+  "prev_page": null
+ }
+}

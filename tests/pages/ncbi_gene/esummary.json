@@ -1,0 +1,30 @@
+{
+ "header": {
+  "type": "esummary",
+  "version": "0.3"
+ },
+ "result": {
+  "uids": [
+   "2261"
+  ],
+  "2261": {
+   "uid": "2261",
+   "name": "FGFR3",
+   "description": "fibroblast growth factor receptor 3",
+   "status": "",
+   "currentid": "",
+   "chromosome": "4",
+   "maplocation": "4p16.3",
+   "otheraliases": "ACH, CD333, CEK2, HSFGFR3EX, JTK4",
+   "otherdesignations": "fibroblast growth factor receptor 3|FGFR-3|fibroblast growth factor receptor 3-S|hydroxyaryl-protein kinase|tyrosine kinase JTK4",
+   "nomenclaturesymbol": "FGFR3",
+   "nomenclaturename": "fibroblast growth factor receptor 3",
+   "summary": "This gene encodes a member of the fibroblast growth factor receptor (FGFR) family, with its amino acid sequence being highly conserved between members and among divergent species. FGFR family members differ from one another in their ligand affinities and tissue distribution. A full-length representative protein would consist of an extracellular region, composed of three immunoglobulin-like domains, a single hydrophobic membrane-spanning segment and a cytoplasmic tyrosine kinase domain. The extracellular portion of the protein interacts with fibroblast growth factors, setting in motion a cascade of downstream signals, ultimately influencing mitogenesis and differentiation. This particular family member binds acidic and basic fibroblast growth hormone and plays a role in bone development and maintenance. Mutations in this gene lead to craniosynostosis and multiple types of skeletal dysplasia. [provided by RefSeq, Aug 2017]",
+   "organism": {
+    "scientificname": "Homo sapiens",
+    "commonname": "human",
+    "taxid": 9606
+   }
+  }
+ }
+}

@@ -101,6 +101,35 @@ def test_visible_text_keeps_pre_layout():
     assert visible_text("<div>intro<pre>  code <b>x</b>\n  line2</pre>after <i>it</i></div>") == "intro\n  code x\n  line2\nafter it"
 
 
+def test_visible_text_nested_inline_linear():
+    # deeply nested inline elements with inline siblings at every level was O(n²)
+    # before the _touching cache fix (measured: 20,000 nested spans took 31 s).
+    # structure: span0 contains span1 … spanN, each span_i has an <em> sibling,
+    # which is exactly the worst case for the quadratic pattern.
+    n = 20_000
+    html = ("<div>"
+            + "".join(f"<span>w{i}" for i in range(n))
+            + "x"
+            + "".join("</span><em>s</em>" for _ in range(n))
+            + "</div>")
+    started = time.monotonic()
+    result = visible_text(html)
+    assert time.monotonic() - started < 2, "visible_text took too long: the quadratic walk may be back"
+    assert "w0" in result  # top-level span text present
+
+
+def test_visible_text_spaces_inline_neighbours_only_where_letters_or_digits_meet():
+    # the cache of each element's text ends once kept its last and first
+    # letter instead of its last and first character, so "foo.bar" across two
+    # links read "foo .bar" and "x-y" read "x -y" (2026-11-28)
+    assert visible_text("<p><a>Home</a><a>About</a></p>") == "Home About"
+    assert visible_text("<p><a>foo</a><a>.bar</a></p>") == "foo.bar"
+    assert visible_text("<p><em>x</em><em>-y</em></p>") == "x-y"
+    assert visible_text("<p><a>x</a><a>(y)</a></p>") == "x(y)"
+    assert visible_text("<p><b><i>a</i></b><b><i>b</i></b></p>") == "a b"
+    assert visible_text("<p><a>日本</a><a>語</a></p>") == "日本語"
+
+
 # -- excerpts ----------------------------------------------------------------------------
 
 def test_excerpt_is_one_line_cut_at_a_space():

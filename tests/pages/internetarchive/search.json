@@ -1,0 +1,59 @@
+{
+ "responseHeader": {
+  "status": 0,
+  "QTime": 103,
+  "params": {
+   "query": "(((text:thomas OR text:thomas OR text__reviews:thomas)(text:mann OR text:mann OR text__reviews:mann)(text:zauberberg OR text:zauberberg OR text__reviews:zauberberg)) OR (text:&quot;thomas mann zauberberg&quot; OR text:&quot;thomas mann zauberberg&quot; OR text__reviews:&quot;thomas mann zauberberg&quot;)) AND mediatype:texts",
+   "qin": "thomas mann zauberberg AND mediatype:texts",
+   "fields": "identifier,title,creator,year,language,description",
+   "wt": "json",
+   "rows": 4,
+   "start": 0
+  }
+ },
+ "response": {
+  "numFound": 4,
+  "start": 0,
+  "docs": [
+   {
+    "creator": "Thomas Mann",
+    "identifier": "derzauberberg0000roma",
+    "language": "German",
+    "title": "Der Zauberberg",
+    "year": 1930
+   },
+   {
+    "description": [
+     "288 pages ; 21 cm",
+     "Includes bibliographical references and index",
+     "Ebel, U. Welthaftigkeit als Welthaltigkeit.--Koopmann, H. Hanno Buddenbrook, Tonio Kröger und Tadzio.--Reiss, G. Herrenrecht.--Kristiansen, B. Zur Bedeutung und Funktion der Settembrini-Gestalt in Thomas Manns Roman Der Zauberberg?--Kurzke, H. Wie konservativ ist Der Zaubergerg?--Assmann, D. Ein Kapitel für sich.--Bohnen, K. Argumentationsverfahren und politische Kritik bei Thomas Mann.--Mainka, J. Thomas Mann und die Musikphilosophie des XX. Jahrhunderts.--Maegaard, J. Zu Th. W. Adornos Rolle im Mann/Schönber-Streit.--Steffensen, S. Thomas Mann und Dänemark"
+    ],
+    "identifier": "isbn_8798039415",
+    "language": "ger",
+    "title": "Gedenkschrift für Thomas Mann, 1875-1975",
+    "year": 1975
+   },
+   {
+    "creator": "Koopmann, Helmut",
+    "description": [
+     "187 p. 23 cm",
+     "Bibliography: p. 170-174"
+    ],
+    "identifier": "dieentwicklungde0000koop_v6d4",
+    "language": "ger",
+    "title": "Die Entwicklung des intellektualen Romans bei Thomas Mann; Untersuchungen zur Struktur von Buddenbrooks, Königliche Hoheit und Der Zauberberg",
+    "year": 1971
+   },
+   {
+    "creator": [
+     "Mann, Thomas, 1875-1955",
+     "Lowe-Porter, H. T. (Helen Tracy), 1876-1963"
+    ],
+    "identifier": "magicmountain00thom",
+    "mediatype": "texts",
+    "title": "The magic mountain = Der Zauberberg",
+    "year": 1969
+   }
+  ]
+ }
+}

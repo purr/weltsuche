@@ -1,0 +1,50 @@
+{
+ "version": "6.9",
+ "hitCount": 1,
+ "resultList": {
+  "result": [
+   {
+    "id": "31644010",
+    "source": "MED",
+    "pmid": "31644010",
+    "title": "Hydrocodone",
+    "pubYear": "2012",
+    "abstractText": "Hydrocodone is a semisynthetic, moderately potent, orally available opioid that, in combination with acetaminophen, is widely used for treatment of acute or chronic pain, and in combination with antihistamines or anticholinergics used to treat cough. Hydrocodone by itself has not been linked to serum enzyme elevations during therapy or to clinically apparent liver injury, but the combination with acetaminophen has been linked to many cases of acute liver failure due to unintentional overdose with acetaminophen.",
+    "pubTypeList": {
+     "pubType": [
+      "Review"
+     ]
+    },
+    "bookOrReportDetails": {
+     "publisher": "National Institute of Diabetes and Digestive and Kidney Diseases, Bethesda (MD)",
+     "comprisingTitle": "LiverTox: Clinical and Research Information on Drug-Induced Liver Injury",
+     "yearOfPublication": 2012
+    },
+    "fullTextUrlList": {
+     "fullTextUrl": [
+      {
+       "availability": "Free",
+       "availabilityCode": "F",
+       "documentStyle": "html",
+       "site": "Europe_PMC",
+       "url": "http://europepmc.org/books/NBK548700"
+      },
+      {
+       "availability": "Free",
+       "availabilityCode": "F",
+       "documentStyle": "html",
+       "site": "NCBI_Bookshelf",
+       "url": "https://www.ncbi.nlm.nih.gov/books/NBK548700"
+      }
+     ]
+    },
+    "isOpenAccess": "Y",
+    "inEPMC": "Y",
+    "inPMC": "Y",
+    "hasBook": "Y",
+    "bookid": "NBK548700",
+    "firstPublicationDate": "2020-11-24"
+   }
+  ]
+ }
+}

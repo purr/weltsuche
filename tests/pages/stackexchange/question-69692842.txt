@@ -1,0 +1,310 @@
+question (score 2573; tags: node.js, reactjs, webpack)
+
+I created the default IntelliJ IDEA React project and got this:
+
+Error: error:0308010C:digital envelope routines::unsupported
+    at new Hash (node:internal/crypto/hash:67:19)
+    at Object.createHash (node:crypto:130:10)
+    at module.exports (/Users/user/Programming Documents/WebServer/untitled/node_modules/webpack/lib/util/createHash.js:135:53)
+    at NormalModule._initBuildHash (/Users/user/Programming Documents/WebServer/untitled/node_modules/webpack/lib/NormalModule.js:417:16)
+    at handleParseError (/Users/user/Programming Documents/WebServer/untitled/node_modules/webpack/lib/NormalModule.js:471:10)
+    at /Users/user/Programming Documents/WebServer/untitled/node_modules/webpack/lib/NormalModule.js:503:5
+    at /Users/user/Programming Documents/WebServer/untitled/node_modules/webpack/lib/NormalModule.js:358:12
+    at /Users/user/Programming Documents/WebServer/untitled/node_modules/loader-runner/lib/LoaderRunner.js:373:3
+    at iterateNormalLoaders (/Users/user/Programming Documents/WebServer/untitled/node_modules/loader-runner/lib/LoaderRunner.js:214:10)
+    at iterateNormalLoaders (/Users/user/Programming Documents/WebServer/untitled/node_modules/loader-runner/lib/LoaderRunner.js:221:10)
+/Users/user/Programming Documents/WebServer/untitled/node_modules/react-scripts/scripts/start.js:19
+  throw err;
+  ^
+
+It seems to be a recent issue - webpack ran into this 4 days ago and is still working on it.
+
+answer (score 3060; accepted)
+
+The error comes from your dependency relying on an obsolete version of SSL, so you have two good, and two questionable-at-best options:
+1. Try to just reinstall your dependency
+Delete your node_modules folder and rerun npm install. If your dependency relies on compiling against whatever version of Node you have installed, this may immediately fix the problem. This is the least likely solution to work, but may fix the problem without any "real" work on your part so is always worth trying.
+2. Update your dependency
+Almost all dependencies with this problem have a newer version available that you can install instead. Find out which version of your dependency corresponds to after Node 18 became the LTS version of Node, band uplift your dependency to that version.
+This is, really, the only proper solution: update your dependencies, because just like Node.js itself, they can leave your project vulnerable to attacks and exploits.
+3. Downgrade to Node.js v16.
+You can downgrade Node itself so that you're using a version that uses the old, insecure, version of LibSSL. That doesn't "solve" the problem of running insecure and potentially exploitable code, of course, but your code will at least run.
+(You can either do that using the official Node installers, or you can use something like nvm. For Windows, use nvm-windows.)
+This is, obviously, a bad idea. As is the next one:
+4. Tell Node to use the legacy OpenSSL provider
+On Unix-like (Linux, macOS, Git bash, etc.):
+
+export NODE_OPTIONS=--openssl-legacy-provider
+
+On Windows command prompt:
+
+set NODE_OPTIONS=--openssl-legacy-provider
+
+On PowerShell:
+
+$env:NODE_OPTIONS = "--openssl-legacy-provider"
+
+When Node 18 had just become the active LTS options 1 and 2 weren't really available, but for anyone still finding this answer, 3 and 4 should no longer be considered serious options in any way.
+
+answer (score 1594)
+
+Danger
+This question has more than 30 answers, most suggesting to either downgrade Node.js to pre v17 or to use the legacy SSL provider. Both of those solutions are hacks that leave your builds open to security threats.
+Reason For The Error
+In Node.js v17, the Node.js developers closed a security hole in the SSL provider. This fix was a breaking change that corresponded with similar breaking changes in the SSL packages in NPM. When you attempt to use SSL in Node.js v17 or later without also upgrading those SSL packages in your package.json, then you will see this error.
+The Correct (safe) Solution (for npm users)
+Use an up-to-date version of Node.js, and also use packages that are up-to-date with security fixes.
+You can first try an update to see if that solves the problem:
+
+npm update
+
+If that is not enough, for many people, the following command will fix the issue:
+
+npm audit fix --force
+
+However, be aware that, for complex builds, the above command will pull in breaking security fixes that can potentially break your build.
+Note for Yarn users
+Yarn users can use yarn-audit-fix which can be run without installing as a dependency via
+
+npm_config_yes=true npx yarn-audit-fix
+
+or windows powershell:
+
+$env:npm_config_yes = 1; npx yarn-audit-fix
+
+A less heavy-handed (also correct) solution for Webpack
+In your Webpack config, set either of the following:
+(See the ouput.hashFunction docs)
+A. (Webpack v5) Set output.hashFunction = 'xxhash64'.
+B. (Webpack v4) This will depend on what hash algorithms nodejs supports on your system. Some common options you can try are output.hashFunction = 'sha512' or output.hashFunction = 'sha256'.
+See more info in Greg's answer.
+
+answer (score 1212)
+
+In your package.json: change this line
+
+"start": "react-scripts start"
+
+to
+
+"start": "react-scripts --openssl-legacy-provider start"
+
+
+answer (score 268)
+
+If we use the current LTS version of Node.js then this error will not come. Downgrade your Node.js version to the current LTS version (16.13.0).
+There can be multiple ways to install the required version. One of them is using nvm (Node.js version manager).
+Step 1: Install nvm (if not installed, follow Install Node.js Locally with Node Version Manager (nvm))
+Step 2: nvm install 16.13.0 (or lts)
+
+answer (score 203)
+
+This is the simplest answer and works.
+If you're using react-scripts you can now simply upgrade to version 5.0.0 (or above) which seems to have addressed this issue (it includes a newer version of webpack).
+Example:
+npm i react-scripts@latest
+
+answer (score 108)
+
+I had this issue when using Vue.js.
+A disadvantage of using --openssl-legacy-provider is that it is not supported by older Node.js versions. Older Node.js versions simply don't run when this flag is provided.
+But I still want to be compatible with Node.js v16 and older.
+Vue.js uses the MD4 algorithm to generate hashes (well, actually it's Webpack under the hood). MD4 can be easily replaced by MD5 for these kind of purposes. The type of algorithm used is hard coded in most places, so there isn't any way to configure another algorithm.
+So I came up with another workaround. A function that intercepts the original createHash() call from the crypto module and replaces it with a modified version. This is at the start of my vue.config.js file:
+
+const crypto = require('crypto');
+
+/**
+ * The MD4 algorithm is not available anymore in Node.js 17+ (because of library SSL 3).
+ * In that case, silently replace MD4 by the MD5 algorithm.
+ */
+try {
+  crypto.createHash('md4');
+} catch (e) {
+  console.warn('Crypto "MD4" is not supported anymore by this Node.js version');
+  const origCreateHash = crypto.createHash;
+  crypto.createHash = (alg, opts) => {
+    return origCreateHash(alg === 'md4' ? 'md5' : alg, opts);
+  };
+}
+
+
+answer (score 95)
+
+There are a lot of workarounds posted (mostly downgrading Node.js, OpenSSL, or allowing insecure hashing), but the underlying problem is that Webpack's output.hashFunction defaults to md4, which triggers this error in recent versions of OpenSSL.
+From Webpack's output.hashFunction docs:
+Since Webpack v5.54.0+, hashFunction supports xxhash64 as a faster algorithm, which will be used as default when
+experiments.futureDefaults is enabled.
+The solution is either:
+Set output.hashFunction = 'xxhash64'
+Set experiments.futureDefaults = true
+in your Webpack configuration.
+If you're on an older version of Webpack, (prior to v5.54.0) follow the output.hashFunction link above to see what other hashing algorithms are available to you.
+
+answer (score 91)
+
+For macos, windows and linux:
+After updating to Node.js version 18.17.1, I got into this issue running on my local host, and I was able to resolve it by updating my start command in the package.json file.
+Please find the appropriate command below.
+
+"start": "export NODE_OPTIONS=--openssl-legacy-provider && react-scripts start"
+
+You can also use npm audit fix --force. This will also fix it, but somehow it didn't work for me.
+
+answer (score 88)
+
+Update April 2023:
+This answer was first posted in December 2021, it has been over a year so this answer might not as reliable or relevant anymore. See other answers about more causes behind this problem and the most updated solution.
+Some top answers did not work.
+
+export NODE_OPTIONS=--openssl-legacy-provider
+
+And some top answers were not applicable, modifying package.json file:
+
+"start": "react-scripts --openssl-legacy-provider start"
+
+This is caused by the latest node.js V17 compatible issues with OpenSSL, see this and this issue on GitHub.
+The easiest thing is just downgrade from node.js V17 to node.js V16. See this post on how to downgrade node.js.
+
+answer (score 83)
+
+I found the commands below on GitHub:
+For windows, use the below command in cmd:
+
+set NODE_OPTIONS=--openssl-legacy-provider
+
+For unix, use:
+
+export NODE_OPTIONS=--openssl-legacy-provider
+
+
+answer (score 60)
+
+It's the Node.js version.
+I have this error on Node.js 17, but it's fine when I switch my Node.js version to an older version (16) by using nvm.
+
+answer (score 52)
+
+For vue.js related:
+Enable the legacy OpenSSL provider.
+On Unix-like systems (Linux, macOS, Git Bash, etc.):
+
+export NODE_OPTIONS=--openssl-legacy-provider
+
+On the Windows command prompt:
+
+set NODE_OPTIONS=--openssl-legacy-provider
+
+On PowerShell:
+
+$env:NODE_OPTIONS = "--openssl-legacy-provider"
+
+In package.json
+Reconfigure this script for npm run serve as below;
+
+"scripts": {
+    "serve": "vue-cli-service serve --openssl-legacy-provider",
+ },
+
+
+answer (score 41)
+
+Temporary solution below. Actual solution is upgrading to Webpack 5.
+Updated December 2022
+This worked for me (downgrading to Node.js 16):
+
+nvm install 16 --lts
+nvm use 16
+
+Using Node.js Version Manager (for Windows).
+
+answer (score 39)
+
+Failed to construct transformer: Error: error:0308010C:digital envelope routines::unsupported
+The simplest and easiest solution to solve the above error is to downgrade Node.js to v14.18.1. And then just delete folder node_modules and try to rebuild your project and your error must be solved.
+
+answer (score 38)
+
+I had the same error.
+My case:
+I installed a fresh React TypeScript application, added some SCSS content and some components.
+Locally, my build was working, but when I tried to publish, it was failing with an error:
+Error: error:0308010C:digital envelope routines::unsupported
+I fixed this issue by updating my React script library to 5.0.1:
+
+"react-scripts": "^5.0.1",
+
+
+answer (score 37)
+
+To bypass the error (in a development environment) you can simply run
+
+export NODE_OPTIONS=--openssl-legacy-provider
+
+before launching your Node.js application.
+
+answer (score 30)
+
+For angular apps:
+You can also edit the npm start script in package.json. Instead of:
+
+"start": "ng serve -o"
+
+to:
+
+"start": "set NODE_OPTIONS=--openssl-legacy-provider && ng serve -o"
+
+When you run npm run start in the terminal/command line, it will first set the NODE_OPTIONS to avoid the problem.
+
+answer (score 26)
+
+windows:
+Install nvm-windows.
+Install the Node.js version that you want.
+
+nvm install 16
+
+Change your Node.js version
+
+nvm use 16
+
+Check the Node.js versions installed
+
+nvm list
+
+Output:
+macos:
+Just setting NODE_OPTIONS then restart again:
+
+export NODE_OPTIONS=--openssl-legacy-provider
+
+
+answer (score 22)
+
+This is a common error when packages on a project are not updated and the React version that you use is not the latest.
+To fix this problem, you need to change your package.json file this way:
+Change this 👇
+
+"scripts": {
+    "start": "react-scripts start",
+    "build": "react-scripts build",
+    "test": "react-scripts test",
+    "eject": "react-scripts eject"
+}
+
+to this 👇
+
+"scripts": {
+    "start": "react-scripts --openssl-legacy-provider start",
+    "build": "react-scripts --openssl-legacy-provider build",
+    "test": "react-scripts test",
+    "eject": "react-scripts eject"
+}
+
+
+answer (score 20)
+
+Running audit fixed the problem for me:
+
+npm audit fix --force
+

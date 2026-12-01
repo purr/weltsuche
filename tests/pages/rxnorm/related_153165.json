@@ -1,0 +1,52 @@
+{
+ "relatedGroup": {
+  "rxcui": null,
+  "conceptGroup": [
+   {
+    "tty": "BN",
+    "conceptProperties": [
+     {
+      "rxcui": "153165",
+      "name": "Lipitor",
+      "synonym": "",
+      "tty": "BN",
+      "language": "ENG",
+      "suppress": "N",
+      "umlscui": ""
+     }
+    ]
+   },
+   {
+    "tty": "DF",
+    "conceptProperties": [
+     {
+      "rxcui": "317541",
+      "name": "Oral Tablet",
+      "synonym": "",
+      "tty": "DF",
+      "language": "ENG",
+      "suppress": "N",
+      "umlscui": ""
+     }
+    ]
+   },
+   {
+    "tty": "IN",
+    "conceptProperties": [
+     {
+      "rxcui": "83367",
+      "name": "atorvastatin",
+      "synonym": "",
+      "tty": "IN",
+      "language": "ENG",
+      "suppress": "N",
+      "umlscui": ""
+     }
+    ]
+   },
+   {
+    "tty": "MIN"
+   }
+  ]
+ }
+}

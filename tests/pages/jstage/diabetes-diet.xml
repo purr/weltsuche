@@ -1,0 +1,120 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed  xmlns="http://www.w3.org/2005/Atom"
+  xmlns:prism="http://prismstandard.org/namespaces/basic/2.0/"
+  xmlns:opensearch="http://a9.com/-/spec/opensearch/1.1/"
+  xml:lang="ja" > 
+  <result>
+    <status>WARN_002</status>
+    <message>WARN_002</message>
+  </result>
+  <title>Articles</title>
+  <link href="https://api.jstage.jst.go.jp/searchapi/do?service=3&amp;text=%E7%B3%96%E5%B0%BF%E7%97%85+%E9%A3%9F%E4%BA%8B%E7%99%82%E6%B3%95&amp;count=5"/>
+  <id>https://api.jstage.jst.go.jp/searchapi/do?service=3&amp;text=%E7%B3%96%E5%B0%BF%E7%97%85+%E9%A3%9F%E4%BA%8B%E7%99%82%E6%B3%95&amp;count=5</id>
+  <servicecd>3</servicecd>
+  <updated>2026-11-28T22:44+09:00</updated>
+  <opensearch:totalResults>11175</opensearch:totalResults>
+  <opensearch:startIndex>1</opensearch:startIndex>
+  <opensearch:itemsPerPage>5</opensearch:itemsPerPage>
+  <entry>
+    <article_title>
+      <en><![CDATA[Burden of Dietary Therapy on Elderly Patients with Diabetes Mellitus]]></en>
+      <ja><![CDATA[老年糖尿病患者の食事療法の負担感について]]></ja>
+    </article_title>
+    <article_link>
+      <en>https://www.jstage.jst.go.jp/article/geriatrics1964/32/12/32_12_804/_article</en>
+      <ja>https://www.jstage.jst.go.jp/article/geriatrics1964/32/12/32_12_804/_article/-char/ja/</ja>
+    </article_link>
+    <author>
+      <en>
+        <name><![CDATA[Atsushi Araki]]></name>
+        <name><![CDATA[Yuuji Izumo]]></name>
+        <name><![CDATA[Jun-ichiro Inoue]]></name>
+        <name><![CDATA[Akinori Hattori]]></name>
+        <name><![CDATA[Tetsuro Nakamura]]></name>
+        <name><![CDATA[Ryutaro Takahashi]]></name>
+        <name><![CDATA[Kaoru Takanashi]]></name>
+        <name><![CDATA[Takashi Teshima]]></name>
+        <name><![CDATA[Naomi Yatomi]]></name>
+        <name><![CDATA[Yutaka Shimizu]]></name>
+        <name><![CDATA[Hideki Ito]]></name>
+      </en>
+      <ja>
+        <name><![CDATA[荒木 厚]]></name>
+        <name><![CDATA[出雲 祐二]]></name>
+        <name><![CDATA[井上 潤一郎]]></name>
+        <name><![CDATA[服部 明徳]]></name>
+        <name><![CDATA[中村 哲郎]]></name>
+        <name><![CDATA[高橋 龍太郎]]></name>
+        <name><![CDATA[高梨 薫]]></name>
+        <name><![CDATA[手島 陸久]]></name>
+        <name><![CDATA[矢富 直美]]></name>
+        <name><![CDATA[冷水 豊]]></name>
+        <name><![CDATA[井藤 英喜]]></name>
+      </ja>
+    </author>
+    <cdjournal>geriatrics1964</cdjournal>
+    <material_title>
+      <en><![CDATA[Nippon Ronen Igakkai Zasshi. Japanese Journal of Geriatrics]]></en>
+      <ja><![CDATA[日本老年医学会雑誌]]></ja>
+    </material_title>
+    <prism:issn>0300-9173</prism:issn>
+    <prism:eIssn>         </prism:eIssn>
+    <prism:volume>32</prism:volume>
+    <prism:number>12</prism:number>
+    <prism:startingPage>804</prism:startingPage>
+    <prism:endingPage>809</prism:endingPage>
+    <pubyear>1995</pubyear>
+    <prism:doi>10.3143/geriatrics.32.804</prism:doi>
+    <systemcode>1</systemcode>
+    <systemname>J-STAGE</systemname>
+    <title><![CDATA[老年糖尿病患者の食事療法の負担感について]]></title>
+    <link href="https://www.jstage.jst.go.jp/article/geriatrics1964/32/12/32_12_804/_article/-char/ja/"/>
+    <id>https://www.jstage.jst.go.jp/article/geriatrics1964/32/12/32_12_804/_article/-char/ja/</id>
+    <updated>2009-11-24T09:00+09:00</updated>
+  </entry>
+  <entry>
+    <article_title>
+      <en/>
+      <ja><![CDATA[糖尿病患者における高尿酸血症の病態について]]></ja>
+    </article_title>
+    <article_link>
+      <en>https://www.jstage.jst.go.jp/article/gnam1977/7/1/7_31/_article</en>
+      <ja>https://www.jstage.jst.go.jp/article/gnam1977/7/1/7_31/_article/-char/ja/</ja>
+    </article_link>
+    <author>
+      <en>
+        <name><![CDATA[Masako Iwatani]]></name>
+        <name><![CDATA[Hisashi Yamanaka]]></name>
+        <name><![CDATA[Kusuki Nishioka]]></name>
+        <name><![CDATA[Kiyonobu Mikanagi]]></name>
+        <name><![CDATA[Yukimasa Hirata]]></name>
+      </en>
+      <ja>
+        <name><![CDATA[岩谷 征子]]></name>
+        <name><![CDATA[山中 寿]]></name>
+        <name><![CDATA[西岡 久寿樹]]></name>
+        <name><![CDATA[御巫 清允]]></name>
+        <name><![CDATA[平田 幸正]]></name>
+      </ja>
+    </author>
+    <cdjournal>gnam1977</cdjournal>
+    <material_title>
+      <en><![CDATA[Uric acid research]]></en>
+      <ja><![CDATA[尿酸]]></ja>
+    </material_title>
+    <prism:issn>0388-4120</prism:issn>
+    <prism:eIssn>2187-0098</prism:eIssn>
+    <prism:volume>7</prism:volume>
+    <prism:number>1</prism:number>
+    <prism:startingPage>31</prism:startingPage>
+    <prism:endingPage>36</prism:endingPage>
+    <pubyear>1983</pubyear>
+    <prism:doi>10.14867/gnam1977.7.1_31</prism:doi>
+    <systemcode>1</systemcode>
+    <systemname>J-STAGE</systemname>
+    <title><![CDATA[糖尿病患者における高尿酸血症の病態について]]></title>
+    <link href="https://www.jstage.jst.go.jp/article/gnam1977/7/1/7_31/_article/-char/ja/"/>
+    <id>https://www.jstage.jst.go.jp/article/gnam1977/7/1/7_31/_article/-char/ja/</id>
+    <updated>2012-11-27T09:00+09:00</updated>
+  </entry>
+</feed>

@@ -70,8 +70,9 @@ def hit(found):
     weekly = (found.get("downloads") or {}).get("weekly")
     facts = [package.get("description") or "", f"v{package['version']}" if package.get("version") else "",
              f"{weekly:,} downloads a week" if isinstance(weekly, int) else "", (package.get("date") or "")[:10]]
-    return {"title": package.get("name") or "",
-            "url": (package.get("links") or {}).get("npm") or f"{HOME}package/{package.get('name')}",
+    # the name read strictly: a package without it was a hit linking package/None (test 2026-11-28)
+    name = package["name"]
+    return {"title": name, "url": (package.get("links") or {}).get("npm") or f"{HOME}package/{name}",
             "snippet": " · ".join(f for f in facts if f)}
 
 
@@ -89,4 +90,6 @@ async def search(http, query, lang, region, n):
     data = await api_json(http, NAME, "https://registry.npmjs.org/-/v1/search", query,
                           params={"text": fitted(query), "size": max(n, POOL)})
     with answer_shape():
-        return hits_of(NAME, rank(data.get("objects") or [])[:n], hit)
+        # read strictly: an empty answer has its objects list too (seen 2026-11-28), so
+        # one without it is drift, not "no results"
+        return hits_of(NAME, rank(data["objects"])[:n], hit)

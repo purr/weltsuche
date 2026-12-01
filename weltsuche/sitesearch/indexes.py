@@ -68,7 +68,7 @@ def stem(word):
     w = word.lower()
     if len(w) <= 2:
         return w
-    if w.endswith("sses") or w.endswith("ies"):
+    if w.endswith(("sses", "ies")):
         w = w[:-2]
     elif w.endswith("s") and not w.endswith("ss"):
         w = w[:-1]

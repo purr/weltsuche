@@ -20,8 +20,8 @@ how (measured 2026-11-24):
    member: xls takes xlsx) is a file; an "Index of /" page is an open
    directory; a viewer's url (viewer.html?file=/a.pdf) gives its file; an
    engine's redirect (brave's /go/, baidu's /link?) is resolved in that
-   engine's own session, spaced like its searches (google's opaque /url?q=
-   only its engine resolves: a filetype hit keeps it as it came); a download
+   engine's own session, spaced like its searches (a filetype hit behind a
+   redirect no engine session resolves keeps it as it came); a download
    link without an extension (download.php?id=5, its title saying pdf) is
    checked by one request that reads the headers only (type, size, file
    name). any other hit is a web page; the best SCAN_PAGES of those are
@@ -149,8 +149,7 @@ _PASSING = re.compile(r"worth (?:a|one) retry|retry in \d|busy or failing|networ
 # the engines a language's dorks go to: its own engines first, then the web
 # engines that take google-style operators. each gets at most FILES_ENGINE_BUDGET
 # dorks per call (skills/weltsuche/operators.md: bursts of filetype: and
-# site: queries get startpage and duckduckgo to answer with captchas);
-# google (direct) throttles per ip and gets one
+# site: queries get startpage and duckduckgo to answer with captchas)
 WEB_ENGINES = ("startpage", "google", "duckduckgo", "brave", "bing", "yahoo")
 OWN_ENGINES = {"ru": ("yandex",), "uk": ("yandex",), "be": ("yandex",), "kk": ("yandex",), "zh": ("baidu", "so360")}
 # engines that read google's syntax, where several types go into one dork
@@ -218,8 +217,7 @@ MIME = {
 
 # the engine session a redirect link (search.REDIRECTS) resolves in. brave's
 # /go/v1/ links answered fetch's session with a 200 page of brave's own, and
-# the engine's session with the 302 to the target (2026-11-24); google's
-# /url? links need the google engine's opera mini identity and are left to it
+# the engine's session with the 302 to the target (2026-11-24)
 _REDIRECT_SESSIONS = {"search.brave.com": "brave", "www.baidu.com": "baidu", "baidu.com": "baidu",
                       "www.so.com": "so360", "so.com": "so360"}
 
@@ -875,8 +873,7 @@ async def find_files(rt, query, filetypes=("pdf",), langs=None, sites=None, max_
         reply = await _find(rt, query, filetypes, langs, sites, max_results, crawl_dirs, read, focus, scan_pages, fresh)
     except Exception as e:  # the tool reply names the failure; the log keeps the traceback
         log.exception("find_files: %r", query)
-        return FilesReply(query=str(query or ""), error=f"internal {type(e).__name__}: {e} (a weltsuche bug; the "
-                                                        f"traceback is in weltsuche.log in the data folder)")
+        return FilesReply(query=str(query or ""), error=net.bug(e))
     return reply if reply.files else reply.model_copy(update={"next": nextcalls.for_files(reply)})
 
 
@@ -996,9 +993,11 @@ def fit(reply, limit=None):
     return reply
 
 
-async def _resting(rt, names):
-    """the engines among `names` whose breaker (theirs, or the one they rest
-    with) is open now; none when the breakers cannot be read."""
+async def _resting(rt, names, region):
+    """the engines among `names` whose breaker for a search in `region` is
+    open now: theirs, the one they rest with, or their region's
+    (engines.breaker_of: one per amazon store, whose own breaker no rest
+    opens, 2026-11-28); none when the breakers cannot be read."""
     breakers = getattr(rt, "breakers", None)
     out = set()
     if breakers is None:
@@ -1008,7 +1007,7 @@ async def _resting(rt, names):
         if mod is None:
             continue
         try:
-            if (await breakers.status(getattr(mod, "BREAKER", name)))[0]:
+            if (await breakers.status(engines_mod.breaker_of(mod, name, region)))[0]:
                 out.add(name)
         except Exception as e:  # noqa: BLE001 - a breaker that cannot be read plans the engine as up
             log.warning("find_files: breaker of %s unreadable (%s: %s)", name, type(e).__name__, e)
@@ -1026,7 +1025,9 @@ async def _discover(rt, text, types, exts, langs, sites, max_results, crawl_dirs
     notes = []
     budget = rt.config.FILES_ENGINE_BUDGET
     available = set(engines_mod.MODULES)
-    resting = await _resting(rt, [*WEB_ENGINES, *(e for own in OWN_ENGINES.values() for e in own)])
+    # the region of the first language: the searches plan consults `resting` for are all in it
+    resting = await _resting(rt, [*WEB_ENGINES, *(e for own in OWN_ENGINES.values() for e in own)],
+                             search_mod.parse_lang(rt.config, langs[0], None)[1])
     planned, skipped = plan(text, types, langs, sites, budget, available, resting)
     if resting:
         notes.append(f"resting when the dorks were planned: {', '.join(sorted(resting))}; their dorks went to the "
@@ -1080,7 +1081,7 @@ async def _discover(rt, text, types, exts, langs, sites, max_results, crawl_dirs
         if task.exception() is not None:
             e = task.exception()
             log.error("find_files: search %r failed", item.text, exc_info=e)
-            queries_run.append(f"{item.text} [{item.lang}] -> internal {type(e).__name__}: {e} (a weltsuche bug)")
+            queries_run.append(f"{item.text} [{item.lang}] -> {net.bug(e)}")
             continue
         r = task.result()
         n_files = 0
@@ -1104,10 +1105,9 @@ async def _discover(rt, text, types, exts, langs, sites, max_results, crawl_dirs
                 if host in _REDIRECT_SESSIONS:
                     redirects.append((hit, item, rank))
                 elif item.variant in ("filetype", "mime", "ext"):
-                    # google's /url?q=<token> names no target, and only its own
-                    # engine resolves one (it did its first few). six of them
-                    # took the place of six brave links that resolve
-                    # (2026-11-24); as it came, it leads to the file when fetched
+                    # a redirect no engine session resolves (google's old
+                    # /url?q=<token>, 2026-11-24): as it came, it leads to the
+                    # file when fetched
                     n_files += 1
                     pool.add(hit.url, item.filetype, how=[f"{e}:{item.variant}" for e in hit.engines]
                              + ["redirect not resolved"], title=hit.title, snippet=hit.snippet, lang=item.lang,
@@ -1388,7 +1388,9 @@ async def _discover(rt, text, types, exts, langs, sites, max_results, crawl_dirs
                 # a download link, or one whose text says "pdf" (ti.com:
                 # /lit/gpn/LM358, "document-pdfAcrobat"): its headers tell
                 unsure.append(link)
-        hay = lambda link: f"{unquote(link.url)} {link.text}".lower()  # noqa: E731
+        def hay(link):
+            return f"{unquote(link.url)} {link.text}".lower()
+
         unsure.sort(key=lambda link: -sum(1 for w in words | codes if w in hay(link)))
         for link in unsure[:SCAN_PROBES]:
             found, p = await check_file(rt, link.url, item.lang, exts)
@@ -1473,7 +1475,7 @@ async def _discover(rt, text, types, exts, langs, sites, max_results, crawl_dirs
                     running.discard(t)
                     if not t.cancelled() and t.exception() is not None:
                         log.error("find_files: a step failed", exc_info=t.exception())
-                        phase_notes.append(f"internal {type(t.exception()).__name__}: {t.exception()} (a weltsuche bug)")
+                        phase_notes.append(net.bug(t.exception()))
         finally:
             # at the deadline, and when the call itself is cancelled: no walk or check goes on unasked
             for t in running:
@@ -1495,7 +1497,7 @@ async def _discover(rt, text, types, exts, langs, sites, max_results, crawl_dirs
                      + ("; " + "; ".join(sibling_lines) if sibling_lines else ""))
     if unasked:
         notes.append(f"{len(unasked)} more directories of found files not asked (SIBLING_MAX={SIBLING_MAX}, "
-                     f"{SIBLING_PER_HOST} per host; like {_short(sorted(unasked)[0], 80)}): crawl one to see whether "
+                     f"{SIBLING_PER_HOST} per host; like {_short(min(unasked), 80)}): crawl one to see whether "
                      f"it lists itself")
     for host, whys in unresolved.items():
         notes.append(f"{len(whys)} {host} redirect link{'s' if len(whys) > 1 else ''} left unresolved: {_short(whys[0], 120)}")

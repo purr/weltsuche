@@ -29,8 +29,9 @@ there) is never read; one that another host gave after a redirect is read and
 named, and a consent page a redirect led to is named and passed over. answers
 with suggestions are cached a day; failures, empty answers and the answers of
 a fallback endpoint or another host (yahoo's us site for a german query)
-never are. the whole call ends within ALPHABET_DEADLINE_S, the probe in
-flight included.
+never are. the whole call ends within SUGGEST_ALPHABET_DEADLINE_S (a
+setting), the probe in flight included; one engine gets
+SUGGEST_ENGINE_DEADLINE_S.
 
 the text of a suggestion is kept as the engine wrote it: "&nbsp; html",
 "<br> tag" and "vector<int> c++" are what people type, and japanese keeps the
@@ -53,8 +54,8 @@ import random
 import re
 import time
 import unicodedata
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
-from typing import Callable
 from urllib.parse import quote, urlsplit
 
 from curl_cffi.requests.exceptions import DNSError, RequestException
@@ -85,15 +86,12 @@ GAP_S = 1.0
 # went out 0.96 to 1.19 s apart and took 27 s (same day, no refusal)
 ALPHABET_MAX = 36
 ALPHABET_JITTER_S = (0.7, 1.3)
-# counted from the start of the call, and the probe in flight is cut there
-# too: an mcp client gives a tool call about two minutes. checked only
-# between probes (and 120 s), the last probe could start at 119 s and run its
-# 45 s, 165 s in all (found 2026-11-24)
-ALPHABET_DEADLINE_S = 100
+# SUGGEST_ALPHABET_DEADLINE_S counts from the start of the call, and the
+# probe in flight is cut there too: an mcp client gives a tool call about two
+# minutes. checked only between probes (and 120 s), the last probe could
+# start at 119 s and run its 45 s, 165 s in all (found 2026-11-24)
 # a probe is not started with less than this left: it would only be cut
 ALPHABET_MIN_LEFT_S = 3
-# one engine, every endpoint and browser profile included
-ENGINE_DEADLINE_S = 45
 # suggestions complete what a person types; no engine completes a longer
 # text, and a 5000-character query went to every host as it was (2026-11-24)
 MAX_QUERY_CHARS = 200
@@ -537,9 +535,9 @@ def parse_amazon(text):
     # all 220 suggestions of 2026-11-24 were keywords; whatever else comes is
     # named, not dropped unseen
     other = [s for s in rows if s.get("type", "KEYWORD") != "KEYWORD"]
+    named = ", ".join(f"{clean(s.get('value'))[:40]!r} {s.get('type')}" for s in other[:3])
     skipped = (f"left out {len(other)} that {'are' if len(other) > 1 else 'is'} no search "
-               f"({', '.join(f'{clean(s.get('value'))[:40]!r} {s.get('type')}' for s in other[:3])}"
-               f"{', ...' if len(other) > 3 else ''})") if other else ""
+               f"({named}{', ...' if len(other) > 3 else ''})") if other else ""
     return Answer(_texts(s.get("value") for s in keywords), skipped=skipped)
 
 
@@ -1289,15 +1287,16 @@ async def ask_engine(rt, name, query, lang, region, fresh=False):
 
 
 async def _bounded(rt, name, query, lang, region, fresh):
-    """ask_engine within ENGINE_DEADLINE_S, any fault an Outcome."""
+    """ask_engine within SUGGEST_ENGINE_DEADLINE_S, any fault an Outcome."""
+    limit = rt.config.SUGGEST_ENGINE_DEADLINE_S
     try:
-        return await asyncio.wait_for(ask_engine(rt, name, query, lang, region, fresh), ENGINE_DEADLINE_S)
+        return await asyncio.wait_for(ask_engine(rt, name, query, lang, region, fresh), limit)
     except TimeoutError:
-        return Outcome(name, error=f"no answer within {ENGINE_DEADLINE_S}s, every endpoint and profile included; "
-                                   f"worth a retry later")
-    except Exception as e:  # noqa: BLE001 - one engine's bug must not take the others' answers down; logged
+        return Outcome(name, error=f"no answer within {limit}s (SUGGEST_ENGINE_DEADLINE_S), every endpoint and "
+                                   f"profile included; worth a retry later")
+    except Exception as e:  # one engine's bug must not take the others' answers down; logged
         log.exception("suggest: %s failed for %r", name, query)
-        return Outcome(name, error=f"internal error, a weltsuche bug (the traceback is in weltsuche.log): {net.describe(e)}")
+        return Outcome(name, error=net.bug(e, "internal error,"))
 
 
 # -- the alphabet run ----------------------------------------------------------------------
@@ -1378,15 +1377,16 @@ async def _alphabet(rt, query, lang, region, fresh, deadline):
     raises."""
     probes, notes = alphabet_probes(query, lang)
     out, asked, cached = [], 0, 0
+    run_s, engine_s = rt.config.SUGGEST_ALPHABET_DEADLINE_S, rt.config.SUGGEST_ENGINE_DEADLINE_S
     for i, probe in enumerate(probes):
         left = deadline - time.monotonic()
         if left < ALPHABET_MIN_LEFT_S:
-            notes.append(f"alphabet: stopped after {i} of {len(probes)} probes at the {ALPHABET_DEADLINE_S}s limit; "
-                         f"not asked: {' '.join(probes[i:])}")
+            notes.append(f"alphabet: stopped after {i} of {len(probes)} probes at the {run_s}s limit "
+                         f"(SUGGEST_ALPHABET_DEADLINE_S); not asked: {' '.join(probes[i:])}")
             break
         q = f"{query} {probe}"
         try:
-            async with asyncio.timeout(min(ENGINE_DEADLINE_S, left)):
+            async with asyncio.timeout(min(engine_s, left)):
                 outcome = None if fresh else await _cached(rt, "google", q, lang, region)
                 if outcome is None:
                     if asked:
@@ -1396,12 +1396,11 @@ async def _alphabet(rt, query, lang, region, fresh, deadline):
                 else:
                     cached += 1
         except TimeoutError:
-            outcome = Outcome("google", error=f"no answer before the run's {ALPHABET_DEADLINE_S}s limit"
-                              if left < ENGINE_DEADLINE_S else f"no answer within {ENGINE_DEADLINE_S}s")
-        except Exception as e:  # noqa: BLE001 - the run ends with what it has; the traceback is logged
+            outcome = Outcome("google", error=f"no answer before the run's {run_s}s limit"
+                              if left < engine_s else f"no answer within {engine_s}s")
+        except Exception as e:  # the run ends with what it has; the traceback is logged
             log.exception("suggest: alphabet probe %r failed", q)
-            outcome = Outcome("google", error=f"internal error, a weltsuche bug (the traceback is in weltsuche.log): "
-                                              f"{net.describe(e)}")
+            outcome = Outcome("google", error=net.bug(e, "internal error,"))
         if outcome.error:
             notes.append(f"alphabet: stopped after {i} of {len(probes)} probes, google failed on {q!r}: "
                          f"{outcome.error}; unanswered: {' '.join(probes[i:])}")
@@ -1466,7 +1465,7 @@ async def suggest(rt, query, lang=None, region=None, engines=None, alphabet=Fals
     shopping, video, all); without them the language's defaults.
     `alphabet` also runs "<query> a".."z", "0".."9" (or the language's
     follow-up words and letters) on google. never raises: every failure is
-    in `error` or `notes`; the call ends within ALPHABET_DEADLINE_S."""
+    in `error` or `notes`; the call ends within SUGGEST_ALPHABET_DEADLINE_S."""
     started = time.monotonic()
     notes = []
     query = " ".join(str(query or "").split())
@@ -1518,11 +1517,11 @@ async def suggest(rt, query, lang=None, region=None, engines=None, alphabet=Fals
         return reply.model_copy(update={"notes": notes, "error": "empty query: nothing was asked"})
     try:
         return await _suggest(rt, reply, engines, _flag(alphabet), max_per_engine, _flag(fresh), notes, started)
-    except Exception as e:  # noqa: BLE001 - every call gets an answer; the traceback is logged
+    except Exception as e:  # every call gets an answer; the traceback is logged
         log.exception("suggest: %r failed", query)
         return reply.model_copy(update={
             "notes": notes,
-            "error": f"internal error, a weltsuche bug (the traceback is in weltsuche.log): {net.describe(e)}"})
+            "error": net.bug(e, "internal error,")})
 
 
 def _flag(value):
@@ -1552,11 +1551,10 @@ async def _suggest(rt, reply, engines_arg, alphabet, max_per_engine, fresh, note
         if not alphabet:
             return [], [], 0, 0
         try:
-            return await _alphabet(rt, query, lang, region, fresh, started + ALPHABET_DEADLINE_S)
-        except Exception as e:  # noqa: BLE001 - the engines' answers stand without it; the traceback is logged
+            return await _alphabet(rt, query, lang, region, fresh, started + rt.config.SUGGEST_ALPHABET_DEADLINE_S)
+        except Exception as e:  # the engines' answers stand without it; the traceback is logged
             log.exception("suggest: alphabet run for %r failed", query)
-            return [], [f"alphabet: internal error, a weltsuche bug (the traceback is in weltsuche.log): "
-                        f"{net.describe(e)}; nothing was added"], 0, 0
+            return [], [f"alphabet: {net.bug(e, 'internal error,')}; nothing was added"], 0, 0
 
     outcomes, (alpha, alpha_notes, asked, from_cache) = await asyncio.gather(
         asyncio.gather(*(_bounded(rt, name, query, lang, region, fresh) for name in names)), alphabet_run())

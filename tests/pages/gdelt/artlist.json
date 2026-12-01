@@ -1,0 +1,28 @@
+{
+ "articles": [
+  {
+   "url": "https://www.heute.at/s/hochwasser-mauer-soll-rannersdorf-kuenftig-schuetzen-120283608",
+   "title": "50 Zentimeter hoch – Hochwasser - Mauer soll Rannersdorf künftig schützen",
+   "seendate": "20261121T143000Z",
+   "domain": "heute.at",
+   "language": "German",
+   "sourcecountry": "Austria"
+  },
+  {
+   "url": "https://www.bild.de/news/ausland/unwetter-erst-feuer-mit-31-toten-jetzt-hochwasser-6b000edfb237b5b41c9a21d0",
+   "title": "Unwetter : Erst Feuer mit 31 Toten , jetzt Hochwasser",
+   "seendate": "20261121T133000Z",
+   "domain": "bild.de",
+   "language": "German",
+   "sourcecountry": "Germany"
+  },
+  {
+   "url": "https://www.onvista.de/news/2026/11-25-sturmwellen-und-fluten-in-kalifornien-pier-bricht-ein-0-10-26580603",
+   "title": "Sturmwellen und Fluten in Kalifornien - Pier bricht ein",
+   "seendate": "20261126T021500Z",
+   "domain": "onvista.de",
+   "language": "German",
+   "sourcecountry": "Germany"
+  }
+ ]
+}

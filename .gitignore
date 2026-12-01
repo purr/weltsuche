@@ -12,9 +12,11 @@ __pycache__/
 # never committed, even by accident
 .env
 
-# saved result pages and live captures: kept locally, not published (they are
-# captures of real sessions). the tests themselves are committed: the last
-# suite lived only on one machine and was lost with it (2026-11)
+# untrimmed result pages captured in real sessions (tests/fixtures/) and live
+# captures (tests/live/): they can carry cookies, tokens and the visitor's
+# location. the
+# trimmed and scrubbed test pages in tests/pages/ and the tests are committed:
+# the last suite lived only on one machine and was lost with it (2026-11)
 tests/fixtures/
 tests/live/
 
@@ -24,3 +26,6 @@ tests/live/
 *.swp
 .DS_Store
 Thumbs.db
+.ruff_cache/
+.pytest_cache/
+*.local.md

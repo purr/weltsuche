@@ -21,12 +21,33 @@ def test_the_deadline_and_budget_keys_the_code_reads_are_known(tmp_path):
         (60, 70, 80, {"bing": 3})
 
 
+def test_the_suggest_deadlines_and_the_pacing_are_settings_with_the_old_defaults(tmp_path):
+    assert (config().SUGGEST_ALPHABET_DEADLINE_S, config().SUGGEST_ENGINE_DEADLINE_S) == (100, 45)
+    assert (config().PACING_MAX_GAP_S, config().PACING_EASE_AFTER) == (300, 10)
+    (tmp_path / "config.py").write_text("SUGGEST_ALPHABET_DEADLINE_S = 90\nSUGGEST_ENGINE_DEADLINE_S = 30\n"
+                                        "PACING_MAX_GAP_S = 240\nPACING_EASE_AFTER = 5\n", encoding="utf-8")
+    cfg, _, unknown = settings.load(tmp_path)
+    assert unknown == []
+    assert (cfg.SUGGEST_ALPHABET_DEADLINE_S, cfg.SUGGEST_ENGINE_DEADLINE_S, cfg.PACING_MAX_GAP_S,
+            cfg.PACING_EASE_AFTER) == (90, 30, 240, 5)
+
+
 @pytest.mark.parametrize("over, fault", [
     ({"CRAWL_DEADLINE_S": 0}, "CRAWL_DEADLINE_S must be > 0"),
     ({"FILES_DEADLINE_S": -1}, "FILES_DEADLINE_S must be > 0"),
     ({"MAPS_DEADLINE_S": 0}, "MAPS_DEADLINE_S must be > 0"),
     ({"FILES_ENGINE_BUDGET": {"bingo": 1}}, "FILES_ENGINE_BUDGET: 'bingo' is not a web engine"),
     ({"FILES_ENGINE_BUDGET": {"bing": -1}}, "FILES_ENGINE_BUDGET['bing'] must be >= 0"),
+    ({"SUGGEST_ALPHABET_DEADLINE_S": 0}, "SUGGEST_ALPHABET_DEADLINE_S must be > 0"),
+    ({"SUGGEST_ENGINE_DEADLINE_S": -5}, "SUGGEST_ENGINE_DEADLINE_S must be > 0"),
+    ({"PACING_MAX_GAP_S": 0}, "PACING_MAX_GAP_S must be > 0"),
+    ({"PACING_EASE_AFTER": 0}, "PACING_EASE_AFTER must be a whole number >= 1"),
+    ({"PACING_EASE_AFTER": 2.5}, "PACING_EASE_AFTER must be a whole number >= 1"),
+    ({"CALL_DEADLINE_S": 0}, "CALL_DEADLINE_S must be > 0"),
+    ({"BREAKER_MAX_REST_S": 0}, "BREAKER_MAX_REST_S must be > 0"),
+    ({"SEARCH_QUEUE_GRACE_S": -1}, "SEARCH_QUEUE_GRACE_S must be >= 0"),
+    ({"DECOY_STRIKES": 0}, "DECOY_STRIKES must be a whole number >= 1"),
+    ({"DECOY_STRIKES": 2.5}, "DECOY_STRIKES must be a whole number >= 1"),
 ])
 def test_a_deadline_or_budget_out_of_range_is_refused(over, fault):
     assert settings.config_faults(config(**over)) == [fault]

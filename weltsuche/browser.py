@@ -25,19 +25,33 @@ the same context, a moment there, then the page again. the status reported
 is the last main-frame document response's, the url the page's own. until
 2026-11-24 the first response's status was reported, so a challenge the
 browser had passed (zhihu's 403, which reloads) still came back as http 403.
+a pdf address that lands on an html page of its own site (ssrn's
+Delivery.cfm on the paper's abstract page) has that page's one link to the
+document clicked in the same tab, and the download or the pdf it brings is
+the answer (_landed_document).
 
 the browser binary is downloaded by camoufox itself on first use, once:
 about 1.3 gb to download and 2.4 gb on disk (docs/landscape.md, measured
-2026-11-27); `uv run python -m camoufox fetch` does it by hand.
+2026-11-27); `uv run python -m camoufox fetch` does it by hand. it stays in
+camoufox's own folder (platformdirs' cache: %LOCALAPPDATA%\\camoufox\\camoufox\\Cache
+on windows), not the data folder: camoufox 0.5.9 binds that folder when its
+modules load (multiversion's BROWSERS_DIR, CONFIG_FILE and COMPAT_FLAG, utils'
+INSTALL_DIR, the cli's), not only in pkgman.INSTALL_DIR, so setting that one
+would split where camoufox looks for its install and where it puts one, and
+`camoufox fetch` would still install into the old folder (read 2026-11-28).
 """
 
 import asyncio
 import base64
 import collections
 import dataclasses
+import functools
+import inspect
 import ipaddress
 import json
 import logging
+import mimetypes
+import os
 import random
 import re
 import sys
@@ -45,8 +59,10 @@ import time
 import warnings
 from http.cookiejar import Cookie
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from typing import TYPE_CHECKING, cast
+from urllib.parse import parse_qs, parse_qsl, urljoin, urlsplit
 
+from selectolax.parser import HTMLParser
 from tld import get_fld
 from tld.helpers import project_dir
 
@@ -54,15 +70,55 @@ from . import net, state
 from .models import Page
 from .text import visible_text
 
+if TYPE_CHECKING:
+    # for the type checker alone: playwright is imported lazily (start-up time)
+    from playwright.async_api import Browser
+
+if sys.platform == "win32":
+    import msvcrt
+else:
+    import fcntl
+
 log = logging.getLogger("weltsuche.browser")
 
 # renders at once; a browser tab costs memory, and a toll page costs cpu
 SLOTS = 2
 
-# the first read that needs the browser downloads it (about 1.3 gb) and waits
-# this long for it, less than a first download takes: it goes on in the
-# background and the reply says to try again
-DOWNLOAD_WAIT_S = 90
+# the first read that needs the browser starts its download (about 1.3 gb)
+# and waits for it at most this long, and only while the download's pace
+# says it ends in the read's time: a read that waited out 90 s for a download
+# of many minutes answered a bare "still downloading" (2026-11-27). else the
+# read answers at once with how far it is and how long it may take, and the
+# download goes on in the background
+DOWNLOAD_WAIT_S = 90.0
+# seconds of bytes before the download's pace is judged: the first ones come
+# slower than the rest
+DOWNLOAD_SAMPLE_S = 5
+# no bytes for this long and the download is named as stalled: camoufox's
+# download (pkgman.webdl) has no timeout, so it never fails by itself
+DOWNLOAD_STALL_S = 60
+# one weltsuche process downloads the browser at a time, holding a lock
+# beside camoufox's folder: two at once could damage the install, since
+# camoufox's install_versioned deletes its folder when its own download fails
+# (read 2026-11-28). the one downloading writes its progress to a file there
+# at most every PROGRESS_WRITE_S; another process that needs the browser
+# meanwhile reads it every FOLLOW_S and takes the download over when the
+# first one lets go of the lock without the browser in
+PROGRESS_WRITE_S = 1.0
+FOLLOW_S = 1.0
+PROGRESS_VERSION = 1
+# what a render needs once the download is in: the first start probes the
+# gpu (12 of 13.7 s, measured 2026-11-24) and the page wants a MIN_STEP_S
+INSTALL_RESERVE_S = 20
+
+# how long a page load that turned into a file download waits for
+# playwright's download event, which may follow goto's error
+DOWNLOAD_EVENT_S = 2
+
+# a pdf address that landed on an html page of its site: how long the click
+# on the page's link to the document may take to start a download or bring
+# the pdf. ssrn's download began 1.1 s after the click (measured 2026-11-29)
+DOCUMENT_CLICK_S = 15
 
 # sites whose context (cookies, storage, cache) is kept at once
 MAX_CONTEXTS = 8
@@ -147,6 +203,13 @@ _NO_WAIT = ("challenge redirect", "captcha", "access denied", "unusual traffic",
             "prove your humanity", "smartcaptcha", "px-captcha", "wappass.baidu.com", "百度安全验证",
             *CAPTCHA_MARKERS)
 
+# cloudflare's interactive check, a captcha: "interactive challenge pages
+# require a visitor to interact with the challenge to pass" (cloudflare's
+# docs, read 2026-11-28). redlib.cow.rip's page names it in _cf_chl_opt as
+# cType: 'interactive' (2026-11-28), and the browser waited 59 s on it
+_CF_INTERACTIVE = re.compile(r"""\bcType\s*:\s*['"]interactive['"]""")
+CF_INTERACTIVE = "cloudflare's interactive check (a captcha)"
+
 # a host or path that is a captcha page: qcaptcha.so.com, /showcaptcha
 _CAPTCHA_URL = re.compile(r"captcha", re.I)
 
@@ -182,8 +245,8 @@ _NET_ERRORS = {
 _NET_ERROR = re.compile(r"\b(NS_ERROR_[A-Z_]+|SSL_ERROR_[A-Z_]+|SEC_ERROR_[A-Z_]+)\b")
 _LOGIN_HOST = ("login.", "signin.", "accounts.", "account.", "passport.", "auth.", "sso.", "wappass.")
 
-_state = {"loop": None, "cm": None, "browser": None, "download": None, "lock": None, "slots": None,
-          "contexts": collections.OrderedDict(), "starting": None, "start_failed": None, "ua": ""}
+_state = {"loop": None, "cm": None, "browser": None, "download": None, "progress": None, "ready": False, "lock": None,
+          "slots": None, "contexts": collections.OrderedDict(), "starting": None, "start_failed": None, "ua": ""}
 
 
 class BrowserError(Exception):
@@ -310,7 +373,7 @@ def challenge(status, url, html, visible=None):
     javascript check is named first, even at a captcha's url (yandex runs
     one at /showcaptchafast): it is waited on, a captcha is not. then a
     captcha's url, a captcha's words, a wall's phrases, a refusal status."""
-    from .fetch import WALL_MAX_CHARS, _wall  # fetch imports this module; the import waits for the call
+    from .fetch import WALL_MAX_CHARS, WEAK_WALL_MAX_CHARS, _wall  # fetch imports this module; the import waits for the call
     html = html or ""
     if visible is None:
         visible = visible_text(html)
@@ -319,7 +382,7 @@ def challenge(status, url, html, visible=None):
     if short:
         marker = next((m for m in CHALLENGE_MARKERS if m in low), None)
         if marker:
-            return marker
+            return CF_INTERACTIVE if _CF_INTERACTIVE.search(html[:60000]) else marker
     url_marker = net.challenge_marker(200, url, "")
     if url_marker:
         return url_marker
@@ -330,10 +393,13 @@ def challenge(status, url, html, visible=None):
     parts = urlsplit(url or "")
     if _CAPTCHA_URL.search(f"{parts.hostname or ''}{parts.path}"):
         return "captcha redirect"
-    text = visible.lower()
-    marker = next((m for m in CAPTCHA_MARKERS if m in text), None)
-    if marker:
-        return marker
+    # captcha word matches are limited to very short pages: a captcha
+    # product page (人机验证 six times in 926 chars) is not a challenge
+    if len(visible) <= WEAK_WALL_MAX_CHARS:
+        text = visible.lower()
+        marker = next((m for m in CAPTCHA_MARKERS if m in text), None)
+        if marker:
+            return marker
     wall = _wall(html, visible)
     if wall:
         return wall
@@ -452,10 +518,233 @@ def _installed():
         return False
 
 
-def _download():
-    """camoufox's own fetch: the browser build and its fingerprint data."""
-    from camoufox.pkgman import CamoufoxFetcher  # lazy: start-up time
-    CamoufoxFetcher().install()
+@dataclasses.dataclass
+class _Download:
+    """how far a download of the browser is: the bytes so far and in all (0
+    until the answer names its size), when the download began and when its
+    first and its latest bytes came (time.monotonic). `by` names the
+    weltsuche process that downloads it, "" for this one: then the
+    download's thread writes this, and the progress file `publish` names at
+    most every PROGRESS_WRITE_S, while the event loop reads it. another
+    process's download comes from its progress file (_followed)."""
+    began: float = dataclasses.field(default_factory=time.monotonic)
+    got: int = 0
+    size: int = 0
+    first: float = 0.0
+    last: float = 0.0
+    by: str = ""
+    publish: Path | None = None
+    written: float = 0.0
+
+    def update(self, got, size):
+        """camoufox's progress callback (pkgman.webdl): bytes so far, in all."""
+        now = time.monotonic()
+        self.first = self.first or now
+        self.got, self.size, self.last = got, size, now
+        if self.publish is not None and (now - self.written >= PROGRESS_WRITE_S or got >= size > 0):
+            _publish(self)
+
+    def eta(self, now):
+        """seconds until the last byte at the pace so far; None until the
+        size is known and DOWNLOAD_SAMPLE_S of bytes came."""
+        if not self.size or not self.got or now - self.first < DOWNLOAD_SAMPLE_S:
+            return None
+        return max(0.0, (self.size - self.got) * (now - self.first) / self.got)
+
+
+def _publish(dl):
+    """this process's download as the progress file the other weltsuche
+    processes read, its times on the wall clock: time.monotonic's reference
+    point is undefined, so another process's may be another."""
+    dl.written = time.monotonic()
+    shift = time.time() - dl.written
+
+    def wall(t):
+        return t + shift if t else 0.0
+
+    record = {"version": PROGRESS_VERSION, "pid": os.getpid(), "began": wall(dl.began), "got": dl.got,
+              "size": dl.size, "first": wall(dl.first), "last": wall(dl.last)}
+    try:
+        state.write_json_atomic(dl.publish, record)
+    except (state.StateUnavailable, OSError) as e:
+        # the download goes on; another process only sees no bytes of it
+        log.info("browser: could not write the download's progress to %s (%s)", dl.publish, e)
+
+
+def _followed(record):
+    """another process's download as its progress file `record` tells it, on
+    this process's clock; None for a record that is no progress file."""
+    shift = time.monotonic() - time.time()
+
+    def mono(t):
+        return float(t) + shift if t else 0.0
+
+    try:
+        return _Download(began=mono(record["began"]), got=int(record["got"]), size=int(record["size"]),
+                         first=mono(record["first"]), last=mono(record["last"]),
+                         by=f"weltsuche process {int(record['pid'])}")
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+class _Lock:
+    """a lock between processes on one file, taken without waiting and held
+    until release() or the end of the process: the system lets go of a dead
+    process's locks, so a download killed midway leaves none behind."""
+
+    def __init__(self, path):
+        self.path, self._fd = Path(path), None
+
+    def take(self):
+        """True when this process holds the lock now, False while another one does."""
+        if self._fd is not None:
+            return True
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o644)
+        try:
+            if sys.platform == "win32":
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            else:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            os.close(fd)
+            return False
+        self._fd = fd
+        return True
+
+    def release(self):
+        fd, self._fd = self._fd, None
+        if fd is None:
+            return
+        try:
+            if sys.platform == "win32":
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
+
+def _download_files():
+    """(the download's lock, its progress file): beside camoufox's own
+    folder, which every weltsuche process shares whatever its data folder,
+    and never in it: camoufox deletes that folder while it holds files but no
+    .0.5_FLAG, which a finished install writes (multiversion's
+    remove_incompatible_data, 0.5.9)."""
+    from camoufox.pkgman import INSTALL_DIR  # lazy: start-up time
+    folder = Path(INSTALL_DIR)
+    return (folder.with_name(folder.name + ".weltsuche-download.lock"),
+            folder.with_name(folder.name + ".weltsuche-download.json"))
+
+
+def _progress_of(progress_path):
+    """the download another process writes to `progress_path`, or None."""
+    try:
+        record = state.read_json(progress_path, PROGRESS_VERSION)
+    except (state.StateUnavailable, OSError) as e:
+        log.info("browser: the download's progress file is unreadable (%s)", e)
+        return None
+    return _followed(record) if isinstance(record, dict) else None
+
+
+def _elsewhere(lock_path, progress_path):
+    """another weltsuche process's download, from its progress file while it
+    holds the lock; None when no other process downloads the browser."""
+    if not progress_path.exists():
+        return None
+    lock = _Lock(lock_path)
+    if lock.take():
+        lock.release()  # a file a killed download left: nobody downloads
+        return None
+    return _progress_of(progress_path) or _Download(by="another weltsuche process")
+
+
+def _download(progress):
+    """camoufox's own fetch of the browser build and its fingerprint data,
+    its bytes counted in `progress` (a _Download)."""
+    from camoufox.pkgman import CamoufoxFetcher, webdl  # lazy: start-up time
+
+    class Fetcher(CamoufoxFetcher):
+        # camoufox's own download (install_versioned calls it so in 0.5.9),
+        # with its progress callback in place of a bar on the console
+        @staticmethod
+        def download_file(file, url):
+            return webdl(url, buffer=file, progress_callback=progress.update)
+
+    Fetcher().install()
+
+
+def _fetch(s, lock_path, progress_path):
+    """in a worker thread: camoufox's fetch while this process holds the
+    download's lock, unless the browser is in by now, its bytes counted in
+    the s["progress"] it sets. True when it held the lock, False while
+    another process holds it. the lock is taken and let go within this one
+    call, so a call that never runs (its task cancelled first) takes none;
+    the progress file goes before the lock does, so the next process to take
+    the lock reads no stale one."""
+    lock = _Lock(lock_path)
+    if not lock.take():
+        return False
+    try:
+        if not _installed():
+            log.info("browser: camoufox not downloaded yet; downloading it now (once, about 1.3 gb)")
+            s["progress"] = progress = _Download(publish=progress_path)
+            _publish(progress)
+            _download(progress)
+    finally:
+        try:
+            progress_path.unlink(missing_ok=True)
+        except OSError as e:
+            # the next process to download writes its own over it
+            log.info("browser: could not remove the download's progress file (%s)", e)
+        lock.release()
+    return True
+
+
+async def _obtain(s):
+    """the browser installed by one weltsuche process at a time: by this one
+    once it holds the download's lock, else by the one that holds it, whose
+    progress file s["progress"] follows until it lets go. raises what this
+    process's download raised."""
+    lock_path, progress_path = _download_files()
+    while not await asyncio.to_thread(_fetch, s, lock_path, progress_path):
+        theirs = await asyncio.to_thread(_progress_of, progress_path)
+        s["progress"] = theirs or (s["progress"] if s["progress"].by else _Download(by="another weltsuche process"))
+        await asyncio.sleep(FOLLOW_S)
+
+
+def _mb(n):
+    return f"{n / 1e6:,.0f} mb"
+
+
+def _span(seconds):
+    return f"{seconds / 60:.0f} min" if seconds >= 90 else f"{seconds:.0f}s"
+
+
+def download_note(dl, now):
+    """what a read that needs the browser answers while camoufox downloads
+    it: how far, at what pace, how long it may take, and which weltsuche
+    process downloads it. pure, for the tests."""
+    if dl.by:
+        after = (f"{dl.by} downloads it, and this process goes on once it is in (or takes the download over if that "
+                 f"one stops)")
+    else:
+        after = "it goes on in the background of this weltsuche process (a restart starts it over)"
+    if not dl.first:
+        return (f"the browser (camoufox, about 1.3 gb, downloaded once) is starting its download, {_span(now - dl.began)} "
+                f"so far (camoufox looks up its release on github first); {after}: retry in a few minutes")
+    if dl.size and dl.got >= dl.size:
+        return (f"the browser (camoufox) is downloaded ({_mb(dl.size)}) and being unpacked, about 2.4 gb on disk, "
+                f"{_span(now - dl.last)} so far; {after}: retry in a minute")
+    done = f"{dl.got / 1e6:,.0f} of {_mb(dl.size)} ({dl.got / dl.size:.0%})" if dl.size else _mb(dl.got)
+    if now - dl.last > DOWNLOAD_STALL_S:
+        return (f"the browser (camoufox) download stalled at {done}: no bytes for {_span(now - dl.last)}, and "
+                f"camoufox's download has no timeout; restarting {dl.by or 'weltsuche'} starts it over")
+    pace = dl.got / max(0.001, now - dl.first)
+    eta = dl.eta(now)
+    return (f"the browser (camoufox) is downloading, once: {done} in {_span(now - dl.first)} at {pace / 1e6:.1f} mb/s"
+            + (f", about {_span(eta)} to go" if eta is not None else "") + f", then it is unpacked; {after}: retry then")
 
 
 def _shared():
@@ -464,7 +753,7 @@ def _shared():
     pipes belong to that loop: it starts its own."""
     loop = asyncio.get_running_loop()
     if _state["loop"] is not loop:
-        _state.update(loop=loop, cm=None, browser=None, download=None, lock=asyncio.Lock(),
+        _state.update(loop=loop, cm=None, browser=None, download=None, progress=None, ready=False, lock=asyncio.Lock(),
                       slots=asyncio.Semaphore(SLOTS), contexts=collections.OrderedDict(), starting=None,
                       start_failed=None)
     return _state
@@ -480,22 +769,49 @@ def running():
 
 
 async def ensure_installed(wait_s=DOWNLOAD_WAIT_S):
-    """'' when the browser is ready, otherwise why not (the download runs
-    once per process, in a worker thread, and survives this call)."""
-    if _installed():
-        return ""
+    """'' when the browser is ready, otherwise why not. one weltsuche process
+    downloads it at a time (PROGRESS_WRITE_S): this one, in a worker thread,
+    or the one that holds the download's lock, whose progress this one shows
+    and whose download it takes over when that one lets go without the
+    browser in. the download, or the watch on another one's, outlives this
+    call, which waits for it up to `wait_s` while its pace says it ends by
+    then, and answers download_note's word on it when it will not. a browser
+    that is in is ready once no other process downloads it: camoufox deletes
+    an install whose last step has not run yet."""
     s = _shared()
+    if s["ready"]:
+        return ""
+    if s["download"] is None and _installed() and _elsewhere(*_download_files()) is None:
+        s["ready"] = True
+        return ""
     if s["download"] is None or (s["download"].done() and s["download"].exception()):
-        log.info("browser: camoufox not downloaded yet; downloading it now (once, about 1.3 gb)")
-        s["download"] = asyncio.ensure_future(asyncio.to_thread(_download))
-    try:
-        await asyncio.wait_for(asyncio.shield(s["download"]), max(0.1, wait_s))
-    except TimeoutError:
-        return (f"the browser (camoufox, a download of about 1.3 gb, once) is still downloading after "
-                f"{wait_s:.0f}s; it goes on in the background, retry in a few minutes")
-    except Exception as e:  # noqa: BLE001 - the reply names the fault
+        s["progress"] = _Download()
+        s["download"] = asyncio.ensure_future(_obtain(s))
+    task = s["download"]
+    end = time.monotonic() + max(0.0, wait_s)
+    while not task.done():
+        now, dl = time.monotonic(), s["progress"]
+        eta = dl.eta(now)
+        if now >= end or (eta is not None and now + eta > end):
+            return download_note(dl, now)
+        await asyncio.wait({task}, timeout=min(POLL_S, end - now))
+    if task.exception() is not None:
+        e = task.exception()
         return f"downloading the browser failed: {type(e).__name__}: {e}; run `uv run python -m camoufox fetch` in the weltsuche folder"
-    return "" if _installed() else "the browser download finished but camoufox does not find it; run `uv run python -m camoufox fetch`"
+    if _installed():
+        s["ready"] = True
+        return ""
+    return "the browser download finished but camoufox does not find it; run `uv run python -m camoufox fetch`"
+
+
+# camoufox 0.5.9's gpu probe is host_rendering.host_gpu(executable_path,
+# headless, env, prefs), which camoufox.utils imports by name and calls
+# through that name at each launch (utils.launch_options and
+# utils.host_identity, lines 1622 and 809; read 2026-11-28). the cache takes
+# that name's place in camoufox.utils, as a wrapper of the probe with its
+# parameters; a camoufox whose probe has another home, name or parameters
+# keeps its own, which a release can change without notice
+_GPU_PROBE_PARAMS = ("executable_path", "headless", "env", "prefs")
 
 
 def _cache_gpu_probe(path):
@@ -503,23 +819,35 @@ def _cache_gpu_probe(path):
     really renders with, camoufox starts a firefox of its own once per
     process and reads webgl's renderer: 12 s of every process's first render
     (measured 2026-11-24). the answer changes with the hardware or the build
-    only, so it is kept a week per build, mode and display. any fault here
-    leaves camoufox's own probe in place."""
-    from camoufox import utils as cu  # lazy: start-up time
-    original = getattr(cu, "host_gpu", None)
-    if original is None or getattr(original, "_weltsuche_cached", False):
+    only, so it is kept a week per build, mode and display. a camoufox whose
+    probe is not the one above, and any fault here, leave camoufox's own
+    probe in place."""
+    try:
+        from camoufox import host_rendering, utils as cu  # lazy: start-up time
+    except ImportError as e:
+        # a camoufox before host_rendering (0.5) probes as it always did
+        log.warning("browser: camoufox's gpu probe is not cached (%s); each process's first start probes", e)
+        return
+    probe, names = getattr(host_rendering, "host_gpu", None), cu.__dict__
+    if probe is not None and getattr(names.get("host_gpu"), "__wrapped__", None) is probe:
+        return  # an earlier start of this process cached it
+    try:
+        params = tuple(inspect.signature(probe).parameters) if probe is not None else ()
+    except (TypeError, ValueError):
+        params = ()  # no python signature to read: not the probe the cache was written for
+    if probe is None or names.get("host_gpu") is not probe or params != _GPU_PROBE_PARAMS:
+        log.warning("browser: camoufox's gpu probe is not the one weltsuche caches (host_rendering.host_gpu(%s), "
+                    "called through camoufox.utils, as in camoufox 0.5.9); camoufox probes at each process's first "
+                    "start", ", ".join(_GPU_PROBE_PARAMS))
         return
 
-    def cached(*args, **kwargs):
-        if len(args) != 4 or kwargs:
-            # another camoufox than the one this was written for (0.5.9)
-            return original(*args, **kwargs)
-        executable_path, headless, env, prefs = args
+    @functools.wraps(probe)
+    def cached(executable_path, headless, env, prefs):
         try:
             gfx = sorted((k, str(v)) for k, v in dict(prefs or {}).items() if "gfx" in k or "webgl" in k)
             display = (dict(env or {}).get("DISPLAY"), dict(env or {}).get("WAYLAND_DISPLAY"))
         except (TypeError, ValueError, AttributeError):
-            return original(*args)
+            return probe(executable_path, headless, env, prefs)
         key = f"{executable_path}|{bool(headless)}|{display}|{gfx}"
         try:
             hit = ((state.read_json(path, 1) or {}).get("probes") or {}).get(key)
@@ -527,19 +855,18 @@ def _cache_gpu_probe(path):
                 return tuple(hit["gpu"]) if hit.get("gpu") else None
         except (state.StateUnavailable, OSError, TypeError, ValueError, AttributeError) as e:
             log.info("browser: gpu probe cache unreadable (%s); probing", e)
-        gpu = original(*args)
+        gpu = probe(executable_path, headless, env, prefs)
         try:
             with state.file_lock(path):
-                obj = state.read_json(path, 1) or {}
-                probes = obj.get("probes") if isinstance(obj.get("probes"), dict) else {}
+                probes = (state.read_json(path, 1) or {}).get("probes")
+                probes = probes if isinstance(probes, dict) else {}
                 probes[key] = {"gpu": list(gpu) if gpu else None, "at": time.time()}
                 state.write_json_atomic(path, {"version": 1, "probes": probes})
         except (state.StateUnavailable, OSError) as e:
             log.info("browser: could not keep the gpu probe (%s)", e)
         return gpu
 
-    cached._weltsuche_cached = True
-    cu.host_gpu = cached
+    names["host_gpu"] = cached
 
 
 async def _browser(rt, deadline):
@@ -568,7 +895,8 @@ async def _browser(rt, deadline):
             s["starting"] = (cm, task, time.monotonic())
         cm, task, started = s["starting"]
     try:
-        browser = await asyncio.wait_for(asyncio.shield(task), max(0.1, deadline - time.monotonic()))
+        # camoufox answers a BrowserContext only for persistent_context, which is never asked for here
+        browser = cast("Browser", await asyncio.wait_for(asyncio.shield(task), max(0.1, deadline - time.monotonic())))
     except TimeoutError:
         if not task.done():
             raise BrowserError(f"the browser is still starting ({time.monotonic() - started:.0f}s so far) and this "
@@ -576,7 +904,7 @@ async def _browser(rt, deadline):
         reason = f"camoufox did not start within {START_TIMEOUT_S}s; retry in a minute"
         await _start_failed(s, task, reason)
         raise BrowserError(reason) from None
-    except Exception as e:  # noqa: BLE001 - the reply names the fault
+    except Exception as e:  # the reply names the fault
         msg = str(e)
         if any(w in msg.lower() for w in ("fetch", "not installed", "executable", "doesn't exist")):
             reason = f"the camoufox browser is not downloaded; run `uv run python -m camoufox fetch` once ({type(e).__name__})"
@@ -610,7 +938,7 @@ async def _drop(s):
     if cm is not None:
         try:
             await asyncio.wait_for(cm.__aexit__(None, None, None), 10)
-        except Exception:  # noqa: BLE001 - a dead browser's teardown may fail too; nothing left to keep
+        except Exception:  # a dead browser's teardown may fail too; nothing left to keep
             log.info("browser: teardown of the old browser failed", exc_info=True)
 
 
@@ -646,12 +974,12 @@ async def close():
     for site in contexts:
         try:
             await asyncio.wait_for(site.context.close(), 5)
-        except Exception:  # noqa: BLE001 - shutting down; the browser goes next anyway
+        except Exception:  # shutting down; the browser goes next anyway
             log.info("browser: closing the %s context failed", site.key, exc_info=True)
     if cm is not None:
         try:
             await asyncio.wait_for(cm.__aexit__(None, None, None), 15)
-        except Exception:  # noqa: BLE001 - shutting down; logged
+        except Exception:  # shutting down; logged
             log.exception("browser: close failed")
 
 
@@ -666,7 +994,10 @@ class _Site:
 
 
 def _cookie_path(rt, site):
-    return Path(rt.http.cookie_dir) / f"browser-{site}.json"
+    # an ipv6 site's ':' named an alternate data stream on windows: anything a file name may not hold is
+    # percent-encoded, '%' too, so two sites never share a file (security review 2026-12-01)
+    safe = re.sub(r"[^a-z0-9._-]", lambda m: "".join(f"%{b:02x}" for b in m.group().encode()), site)
+    return Path(rt.http.cookie_dir) / f"browser-{safe}.json"
 
 
 def _read_site_cookies(path):
@@ -765,6 +1096,13 @@ PREFS = {
     "network.proxy.no_proxies_on": "",
     "network.proxy.failover_direct": False,
     "network.dns.disableIPv6": True,
+    # names over dns-over-https first, the system's resolver after it (mode
+    # 2), as net looks names up: the system's resolver failed www.baidu.com and
+    # took 11 s to answer a name that does not exist, for the pac file's
+    # lookups too (2026-11-30). firefox takes one doh server; net asks more
+    "network.trr.mode": 2,
+    "network.trr.uri": "https://dns.google/dns-query",
+    "network.trr.custom_uri": "https://dns.google/dns-query",
     # no lookups or connections a page only hints at (<link rel=preconnect>,
     # dns-prefetch, link prefetch, the predictor): they skip the route
     "network.http.speculative-parallel-limit": 0,
@@ -773,6 +1111,10 @@ PREFS = {
     "network.predictor.enabled": False,
     "network.prefetch-next": False,
     "network.early-hints.preconnect.enabled": False,
+    # udp past the pac file and the route guard, which see tcp only: webtransport and http/3 (quic)
+    # (security review 2026-12-01)
+    "network.webtransport.enabled": False,
+    "network.http.http3.enable": False,
 }
 
 
@@ -830,7 +1172,7 @@ async def _judge(url):
 async def _verdict(guard, url):
     try:
         return await guard.why(url)
-    except Exception as e:  # noqa: BLE001 - a fault in the vetting refuses the request: none goes out unvetted
+    except Exception as e:  # a fault in the vetting refuses the request: none goes out unvetted
         log.warning("browser: vetting %s failed (%s); refused", url[:120], _first_line(e), exc_info=True)
         return f"vetting failed ({type(e).__name__})"
 
@@ -926,7 +1268,7 @@ async def _site(rt, browser, url, lang):
         del s["contexts"][old_key]
         try:
             await old.context.close()
-        except Exception:  # noqa: BLE001 - a context that does not close is dropped anyway
+        except Exception:  # a context that does not close is dropped anyway
             log.info("browser: closing the %s context failed", old_key, exc_info=True)
     return site
 
@@ -977,11 +1319,10 @@ class _Tab:
         self.responses.append(resp)
 
     async def _on_download(self, download):
-        self.download = download.suggested_filename or download.url
-        try:
-            await download.cancel()
-        except Exception:  # noqa: BLE001 - a download that cannot be cancelled ends with the context
-            pass
+        # kept, not cancelled: a file only the browser reaches, a pdf sent as
+        # an attachment behind a wall its script clears, is read from the
+        # browser's copy (_downloaded)
+        self.download = download
 
     async def _on_dialog(self, dialog):
         self.dismissed.append(f"{dialog.type}: {dialog.message[:80]}")
@@ -1108,10 +1449,21 @@ def _ctype(resp):
     return ((resp.headers.get("content-type") if resp is not None else "") or "").split(";")[0].strip().lower()
 
 
+def _declared_size(resp):
+    """the content-length an answer declares, or None."""
+    length = (resp.headers.get("content-length") or "").strip()
+    return int(length) if length.isdigit() else None
+
+
 async def _document_view(tab, resp, status, ctype, notes, host, max_bytes):
     """a pdf (which the browser shows in pdf.js), json or text: the document
     itself out of the response, not the viewer around it."""
     error, _ = _errors()
+    declared = _declared_size(resp)
+    if declared is not None and declared > max_bytes:
+        # body() pulled a whole answer out of the browser before the cut (security review 2026-12-01)
+        raise BrowserError(f"{ctype} at {host} is {declared:,} bytes, past FETCH_MAX_BYTES ({max_bytes:,}); "
+                           f"fetch it without route='browser'")
     try:
         body = await resp.body()
     except error as e:
@@ -1149,6 +1501,7 @@ async def _visit(tab, url, end, challenge_s, settle_s, nav_s, max_bytes, referer
     tab.left = ""
     host = urlsplit(url).hostname or url
     timeout = max(1.0, min(nav_s, end - time.monotonic()))
+    handed = False
     try:
         await page.goto(url, wait_until="domcontentloaded", timeout=timeout * 1000, referer=referer)
     except timeout_error:
@@ -1169,19 +1522,20 @@ async def _visit(tab, url, end, challenge_s, settle_s, nav_s, max_bytes, referer
             # PREFS' dead proxy: a hop the route never saw, not sent
             raise net.UnsafeUrl(f"{host} led to an address off the public web, or to a name that does not resolve, "
                                 "past its first url (a redirect); not sent") from None
-        if tab.download or "download" in msg.lower():
-            raise BrowserError(_download_reason(tab, url)) from None
-        failure = _net_failure(host, msg)
-        if failure and all(300 <= r.status < 400 for r in tab.responses):
-            # nothing but redirects came before it: firefox's own upgrade of
-            # http://www.dmoz.org/ to https, then a host that does not resolve
-            raise BrowserError(failure) from None
-        if not tab.responses:
-            raise BrowserError(f"the browser could not load {host}: {msg}") from None
-        # a challenge that reloads interrupts the first navigation
-        notes.append(f"the first load was cut short ({msg}); read what followed")
-    if tab.download:
-        raise BrowserError(_download_reason(tab, url))
+        # goto fails with "Download is starting" when the answer is a download
+        handed = tab.download is not None or "download" in msg.lower()
+        if not handed:
+            failure = _net_failure(host, msg)
+            if failure and all(300 <= r.status < 400 for r in tab.responses):
+                # nothing but redirects came before it: firefox's own upgrade of
+                # http://www.dmoz.org/ to https, then a host that does not resolve
+                raise BrowserError(failure) from None
+            if not tab.responses:
+                raise BrowserError(f"the browser could not load {host}: {msg}") from None
+            # a challenge that reloads interrupts the first navigation
+            notes.append(f"the first load was cut short ({msg}); read what followed")
+    if handed or tab.download is not None:
+        return await _downloaded(tab, url, end, max_bytes, notes)
     await _settle(page, min(settle_s, end - time.monotonic()))
     await _vet(tab, url)
 
@@ -1206,7 +1560,10 @@ async def _visit(tab, url, end, challenge_s, settle_s, nav_s, max_bytes, referer
         seen, started, first, first_status = len(tab.responses), time.monotonic(), wall, status
         stop = min(end, started + challenge_s)
         # a page is only taken once it holds still: a challenge that has just
-        # reloaded shows an empty document for a moment
+        # reloaded shows an empty document for a moment. a challenge whose dom
+        # does not change is no sign that it stays: cloudflare's check on
+        # papers.ssrn.com kept its page unchanged and cleared after 18 s, its
+        # work done in the turnstile frame (measured 2026-11-28)
         while time.monotonic() < stop:
             await asyncio.sleep(POLL_S)
             try:
@@ -1224,7 +1581,10 @@ async def _visit(tab, url, end, challenge_s, settle_s, nav_s, max_bytes, referer
                     if pressed:
                         notes.append(f"pressed the wall's {pressed!r} button after {time.monotonic() - started:.0f}s")
                 continue
-            await _settle(page, min(settle_s, stop - time.monotonic()))
+            # the page the check let through settles in the render's time, not
+            # the check's: ssrn's cleared at 20 s of BROWSER_CHALLENGE_S's 20, and
+            # its abstract page was read before it loaded, empty (2026-11-29)
+            await _settle(page, min(settle_s, end - time.monotonic()))
             html = await _content(tab, min(end, time.monotonic() + 10))
             status = _status_of(tab, status)
             wall = await asyncio.to_thread(challenge, status, page.url, html)
@@ -1275,10 +1635,14 @@ async def _visit(tab, url, end, challenge_s, settle_s, nav_s, max_bytes, referer
     await _vet(tab, url)
     source = ""
     resp = tab.last()
-    if resp is not None:
+    declared = _declared_size(resp) if resp is not None else None
+    if declared is not None and declared > max_bytes:
+        # resp.text() pulled the whole answer out of the browser (security review 2026-12-01)
+        notes.append(f"its served html ({declared:,} bytes, past FETCH_MAX_BYTES) was not read; the dom stands alone")
+    elif resp is not None:
         try:
             source = await resp.text()
-        except Exception as e:  # noqa: BLE001 - no body kept for it (a replaced navigation): the dom stands alone
+        except Exception as e:  # no body kept for it (a replaced navigation): the dom stands alone
             if _crashed(e):
                 raise
             log.debug("browser: the served html of %s is not available (%s)", host, _first_line(e))
@@ -1307,11 +1671,251 @@ async def _press(tab):
         return ""
 
 
-def _download_reason(tab, url):
-    name = str(tab.download or url)
-    if name.lower().split("?")[0].endswith(".pdf"):
-        return "pdf: the browser was handed a file download; use fetch without route='browser' (it reads pdfs itself)"
-    return f"the url is a file download ({name[:80]}), which the browser does not read; use fetch without route='browser'"
+async def _downloaded(tab, url, end, max_bytes, notes):
+    """the file a page handed the browser as a download, read from the
+    browser's copy: its first max_bytes, once the browser has all of it
+    within the render's time. the copy is deleted after. it was cancelled
+    and the read failed, so a pdf sent as an attachment (zenodo's
+    ?download=1, seen 2026-11-28) behind a wall only the browser passes was
+    never read."""
+    error, _ = _errors()
+    # goto's "Download is starting" can come before the download event
+    handed_by = time.monotonic() + DOWNLOAD_EVENT_S
+    while tab.download is None and time.monotonic() < handed_by:
+        await asyncio.sleep(POLL_S / 5)
+    d = tab.download
+    if d is None:
+        raise BrowserError(f"{urlsplit(url).hostname or url}: the browser began a download and handed over none")
+    name = d.suggested_filename or urlsplit(d.url).path.rsplit("/", 1)[-1] or "the file"
+    try:
+        path = await _finished(d, max(time.monotonic() + 1.0, end), max_bytes)
+        body = await asyncio.to_thread(_head, path, max_bytes + 1)
+    except TimeoutError:
+        raise BrowserError(f"the browser's download of {name[:80]} did not end within the render's time") from None
+    except (error, OSError) as e:
+        if isinstance(e, error) and _crashed(e):
+            raise
+        raise BrowserError(f"the browser's download of {name[:80]} failed: {_first_line(e)}") from None
+    finally:
+        await _discard(d)
+    cut = ""
+    if len(body) > max_bytes:
+        body, cut = body[:max_bytes], f"cut at {max_bytes} bytes (FETCH_MAX_BYTES)"
+    notes.append(f"the page handed the browser {name[:80]!r} as a download; read from the browser's copy")
+    ctype = mimetypes.guess_type(name)[0] or "application/octet-stream"
+    return _View(d.url, 200, ctype, "", body, cut, "", notes)
+
+
+async def _finished(download, end, max_bytes):
+    """the path of the browser's copy once the download finished, or of
+    its partial copy once that holds more than max_bytes (_discard stops the
+    download after). TimeoutError at `end`."""
+    # the download ran whole before its first max_bytes were read: a page handing over gigabytes filled
+    # the disk (security review 2026-12-01). playwright names no progress; the artifact's path is where
+    # the browser writes the copy
+    where = str(download._artifact.absolute_path)
+    finishing = asyncio.ensure_future(download.path())
+    try:
+        while not finishing.done():
+            partial = await asyncio.to_thread(_partial, where)
+            if partial is not None and partial[1] > max_bytes:
+                return partial[0]
+            left = end - time.monotonic()
+            if left <= 0:
+                raise TimeoutError
+            await asyncio.wait({finishing}, timeout=min(POLL_S / 5, left))
+        return finishing.result()
+    finally:
+        finishing.cancel()
+
+
+def _partial(where):
+    """(path, size) of the bigger of a running download's copy and the .part
+    file firefox may write beside it, or None before either exists."""
+    found = []
+    for path in (where, where + ".part"):
+        try:
+            found.append((path, os.path.getsize(path)))
+        except OSError:
+            pass  # not written yet, or renamed into place meanwhile
+    return max(found, key=lambda f: f[1], default=None)
+
+
+def _head(path, n):
+    with open(path, "rb") as fh:
+        return fh.read(n)
+
+
+async def _discard(download):
+    """stop the browser's download if it still runs, and delete its copy."""
+    error, _ = _errors()
+    for step in (download.cancel, download.delete):
+        try:
+            await asyncio.wait_for(step(), 5)
+        except (error, TimeoutError) as e:
+            # the copy goes when the context closes: playwright deletes a
+            # context's downloads then
+            log.info("browser: the download's copy was not removed now (%s)", _first_line(e))
+
+
+_PDF_META = re.compile(r"citation_pdf_url", re.I)
+
+
+def _extends(link, url):
+    """how many query parameters `link` adds to the address `url` when it
+    names the same document: the same host and port, the same path or one
+    under it (ssrn's href was Delivery.cfm/SSRN_ID....pdf?abstractid= in
+    the archived copy of 2025-12-04, the address itself on 2026-11-29), and
+    every query parameter of `url` kept with its value. None when it names
+    another."""
+    try:
+        a, b = urlsplit(link), urlsplit(url)
+        if a.scheme not in ("http", "https") or (a.hostname, a.port) != (b.hostname, b.port):
+            return None
+    except ValueError:
+        return None  # a port that is no number: no address to compare
+    path, asked = a.path or "/", b.path or "/"
+    under = asked.rstrip("/")
+    if path != asked and not (under and path.startswith(under + "/")):
+        return None
+    have = collections.Counter(parse_qsl(a.query, keep_blank_values=True))
+    want = collections.Counter(parse_qsl(b.query, keep_blank_values=True))
+    return None if want - have else (have - want).total()
+
+
+def document_link(url, final_url, html):
+    """(the href as the page writes it, the address) of the one link on the
+    html page `final_url`, where the pdf address `url` landed, to the
+    document `url` names; None when the page is another site's, `url` is no
+    pdf address, or not exactly one link names it. a pdf address ends in
+    .pdf, or the page's citation_pdf_url names it (ssrn's abstract page
+    names Delivery.cfm?abstractid=3557504, 2026-11-29). of the links that
+    name it (_extends), the one adding the fewest query parameters wins
+    when it is alone with that count: ssrn's "Download This Paper" adds
+    none, its "Open PDF in Browser" type=2, and its related papers' buttons
+    name other abstractids."""
+    named = urlsplit(url).path.lower().endswith(".pdf")
+    # most renders are of pages, whose html need not be parsed for this
+    if site_of(final_url) != site_of(url) or not (named or _PDF_META.search(html)):
+        return None
+    tree = HTMLParser(html)
+    tag = tree.css_first("base[href]")
+    base = _joined(final_url, tag.attributes.get("href") if tag is not None else None) or final_url
+    for meta in tree.css("meta[name]"):
+        if not named and (meta.attributes.get("name") or "").strip().lower() == "citation_pdf_url":
+            # the asked address itself, but for its query: one under its path made an
+            # article page (<article>/pdf) a pdf address, and its one link under the
+            # page's path was clicked, a sub-page or a review report (review 2026-11-29)
+            pdf = _joined(base, meta.attributes.get("content"))
+            named = bool(pdf) and _same_path(url, pdf)
+    if not named:
+        return None
+    found = {}
+    for a in tree.css("a[href]"):
+        href = a.attributes.get("href") or ""
+        link = _joined(base, href)
+        extra = _extends(link, url) if link else None
+        if extra is not None:
+            found.setdefault(link, (extra, href))
+    if not found:
+        return None
+    fewest = min(extra for extra, _ in found.values())
+    best = [(href, link) for link, (extra, href) in found.items() if extra == fewest]
+    return best[0] if len(best) == 1 else None
+
+
+def _same_path(a, b):
+    """whether the addresses `a` and `b` differ in their query alone: the
+    same host, port and path."""
+    try:
+        pa, pb = urlsplit(a), urlsplit(b)
+        return (pa.hostname, pa.port, pa.path or "/") == (pb.hostname, pb.port, pb.path or "/")
+    except ValueError:
+        return False  # a port that is no number: no address to compare
+
+
+def _joined(base, ref):
+    """`ref` (an href, a <base>, a meta's address) against `base`, without
+    its fragment; "" for none, or for one no url can be read from
+    ("http://[x"), which a browser passes over too."""
+    if not ref or not ref.strip():
+        return ""
+    try:
+        return urlsplit(urljoin(base, ref.strip()))._replace(fragment="").geturl()
+    except ValueError:
+        return ""
+
+
+# the page's link to the document, clicked in the same tab the way a page's
+# script clicks it: a consent dialog's overlay took playwright's pointer
+# click on ssrn's button for its whole 5 s (onetrust, 2026-11-29), and
+# target _self keeps the download out of a popup, which _Tab closes
+_CLICK_LINK = """(href) => {
+  const link = [...document.querySelectorAll("a[href]")].find(a => a.getAttribute("href") === href);
+  if (!link) return false;
+  link.target = "_self";
+  link.click();
+  return true;
+}"""
+
+
+def _document_answer(tab):
+    """the last main-frame answer, when it is a document and no page (a pdf,
+    inline or as an attachment); None before one came."""
+    resp = tab.last()
+    if resp is None or not 200 <= resp.status < 300:
+        return None
+    ctype = _ctype(resp)
+    return resp if ctype and "html" not in ctype else None
+
+
+async def _landed_document(tab, url, view, end, max_bytes, notes):
+    """the document the pdf address `url` names, as a _View, when it landed
+    on `view`, an html page of its own site with one link to that document
+    (document_link): the link clicked in the same tab, and the download or
+    the inline pdf it brings read as _visit reads them. ssrn's Delivery.cfm
+    lands on the paper's abstract page once cloudflare's check clears, and
+    its button brings the pdf from download.ssrn.com (2026-11-29). None
+    otherwise, with a note in `notes` when a link was clicked."""
+    found = await asyncio.to_thread(document_link, url, view.final_url, view.html)
+    if found is None:
+        return None
+    href, link = found
+    error, _ = _errors()
+    tab.responses.clear()
+    tab.download = None
+    try:
+        clicked = await tab.page.evaluate(_CLICK_LINK, href)
+    except error as e:
+        if _crashed(e):
+            raise
+        notes.append(f"the page's link to the document ({link[:100]}) could not be clicked: {_first_line(e)}")
+        return None
+    if not clicked:
+        notes.append(f"the page's link to the document ({link[:100]}) was gone when it was to be clicked")
+        return None
+    notes.append(f"the pdf address landed on {view.final_url[:100]}; clicked its link to the document "
+                 f"({link[:100]}) in the same tab")
+    stop = min(end, time.monotonic() + DOCUMENT_CLICK_S)
+    while tab.download is None and _document_answer(tab) is None and time.monotonic() < stop:
+        await asyncio.sleep(POLL_S / 5)
+    resp = _document_answer(tab)
+    if tab.download is None and resp is None:
+        last = tab.last()
+        notes.append(f"no document came within {DOCUMENT_CLICK_S}s of the click"
+                     + (f" (the last answer: http {last.status}, {_ctype(last) or 'no type'})" if last else ""))
+        return None
+    await _vet(tab, url)
+    try:
+        if resp is None or tab.download is not None or (
+                (resp.headers.get("content-disposition") or "").lower().startswith("attachment")):
+            return await _downloaded(tab, url, end, max_bytes, notes)
+        return await _document_view(tab, resp, resp.status, _ctype(resp), notes, urlsplit(link).hostname or link,
+                                    max_bytes)
+    except BrowserError as e:
+        # the page it landed on is still an answer, as before the click
+        notes.append(f"the document did not come ({e}); the page stands")
+        return None
 
 
 def _write_identity(path, ua):
@@ -1348,7 +1952,7 @@ async def user_agent(rt):
     return (obj or {}).get("user_agent", "")
 
 
-async def _render_on(rt, site, url, lang, warmup, challenge_s, end, tap=None):
+async def _render_on(rt, site, url, lang, warmup, challenge_s, end, tap=None, documents=False):
     config = rt.config
     settle_s = float(config.BROWSER_WAIT_S)
     nav_s = float(config.TIMEOUT_S) + 15
@@ -1375,17 +1979,31 @@ async def _render_on(rt, site, url, lang, warmup, challenge_s, end, tap=None):
         if warmup and not view.body and (view.wall or signin or view.status in WARMUP_STATUSES):
             why = view.wall or (f"a sign-in page ({view.final_url[:100]})" if signin else f"http {view.status}")
             origin = origin_of(url)
-            if end - time.monotonic() < 2 * MIN_STEP_S:
+            if view.wall and waits(view.wall) and can_change(view.html):
+                # a javascript challenge that stood its whole wait (BROWSER_CHALLENGE_S) on the page stands on the
+                # front page too: cloudflare's stayed a wall on redlib.cow.rip's, and the second wait took a walled
+                # ascopubs render to its whole RENDER_BUDGET_S, 60.1 s (2026-11-28)
+                notes.append(f"first render: {why}; not warmed up on {origin}: its challenge stood the whole wait "
+                             f"on the page itself")
+            elif end - time.monotonic() < 2 * MIN_STEP_S:
                 notes.append(f"first render: {why}; no time left to warm up on {origin}")
             else:
+                again = None
                 try:
                     if not _same_page(origin, url):
                         front = await visit(origin)
-                        notes.append(f"first render: {why}; warmed up on {origin} (http {front.status}"
-                                     f"{', ' + front.wall if front.wall else ''}) and loaded the page again")
-                        # a person looks at the front page a moment before going on
-                        await asyncio.sleep(min(random.uniform(1.0, 2.5), max(0.0, end - time.monotonic() - MIN_STEP_S)))
-                        again = await visit(url, referer=origin)
+                        if front.wall:
+                            # a front page that stayed a wall handed on no cookie of a
+                            # cleared check: the page asked again met cloudflare's wall
+                            # with 2 s left of the render (redlib.cow.rip, 2026-11-28)
+                            notes.append(f"first render: {why}; warmed up on {origin}, a wall too (http {front.status}, "
+                                         f"{front.wall}), so the page was not loaded again")
+                        else:
+                            notes.append(f"first render: {why}; warmed up on {origin} (http {front.status}) "
+                                         f"and loaded the page again")
+                            # a person looks at the front page a moment before going on
+                            await asyncio.sleep(min(random.uniform(1.0, 2.5), max(0.0, end - time.monotonic() - MIN_STEP_S)))
+                            again = await visit(url, referer=origin)
                     else:
                         notes.append(f"first render: {why}; loaded it again with the cookies it set")
                         again = await visit(url)
@@ -1394,10 +2012,14 @@ async def _render_on(rt, site, url, lang, warmup, challenge_s, end, tap=None):
                     # warm-up: as a refusal it ended the read as final and kept
                     # the archives from being tried (2026-11-24)
                     notes.append(f"the warm-up failed ({e}); the first render stands")
-                else:
+                if again is not None:
                     view = again
                     notes.extend(view.notes)
                     signin = not view.body and login_redirect(url, view.final_url)
+        if documents and not view.body and not view.wall and not signin and end - time.monotonic() > MIN_STEP_S:
+            document = await _landed_document(tab, url, view, end, max_bytes, notes)
+            if document is not None:
+                view = document
         if tap is not None:
             await tap.linger(page, end)
         if tab.refused:
@@ -1416,23 +2038,31 @@ async def _render_on(rt, site, url, lang, warmup, challenge_s, end, tap=None):
                     content_type=view.content_type, body=view.body, cut=view.cut, wall=wall, source=view.source)
 
 
-async def render(rt, url, lang=None, *, warmup=True, wait_s=None, budget_s=None, tap=None):
+async def render(rt, url, lang=None, *, warmup=True, wait_s=None, budget_s=None, tap=None, documents=False):
     """`url` rendered in the browser, as a Rendered. `wait_s` is how long a
     challenge on the page may take to clear (BROWSER_CHALLENGE_S), `budget_s`
     the bound of the whole render, warm-up included (RENDER_BUDGET_S).
     `warmup=False` takes the first render as it is. `tap` watches the page:
     tap.attach(page) before the first load, `await tap.linger(page, end)`
     after the last, while the page is still open (inspect_tool's capture).
+    `documents`: a pdf address that lands on an html page of its site has
+    the page's link to that document clicked (_landed_document), which a
+    read wants (fetch); inspect watches the page itself, harvest takes its
+    cookies, and crawl its links (review 2026-11-29).
 
     raises net.UnsafeUrl for a url off the public web (the page's own
     redirects included) and BrowserError when nothing could be rendered: not
-    installed, not started, no answer, a file download. a page that is still
-    a wall after every wait comes back with `wall` set, not as an error."""
+    installed, not started, no answer, a file download that did not end. a
+    file the page hands over as a download comes back as its `body`. a page
+    that is still a wall after every wait comes back with `wall` set, not as
+    an error."""
     await net.vet_url(url)
     challenge_s = float(wait_s if wait_s is not None else rt.config.BROWSER_CHALLENGE_S)
     budget = float(budget_s if budget_s is not None else RENDER_BUDGET_S)
     end = time.monotonic() + budget
-    missing = await ensure_installed(min(DOWNLOAD_WAIT_S, budget))
+    # the wait for a download leaves the start and the page their time: a
+    # download that ended with the budget left them none
+    missing = await ensure_installed(min(DOWNLOAD_WAIT_S, budget - INSTALL_RESERVE_S))
     if missing:
         raise BrowserError(missing)
     s = _shared()
@@ -1449,7 +2079,7 @@ async def render(rt, url, lang=None, *, warmup=True, wait_s=None, budget_s=None,
                 raise BrowserError(f"the browser could not open a page: {_first_line(e)}") from None
             site.busy += 1
             try:
-                return await _render_on(rt, site, url, lang, warmup, challenge_s, end, tap)
+                return await _render_on(rt, site, url, lang, warmup, challenge_s, end, tap, documents)
             except error as e:
                 if _crashed(e) or not browser.is_connected():
                     if attempt == 1 and end - time.monotonic() > 2 * MIN_STEP_S:
@@ -1469,9 +2099,14 @@ async def read(rt, url, lang, raw, document, *, warmup=True):
     """the page rendered by the browser, as a Page built by `document` (the
     fetch module's _document). failures come back in `error`: "refused:" off
     the public web, "blocked:" a wall or a sign-in page that stayed one after
-    the waits and the warm-up, "browser route:" no render at all."""
+    the waits and the warm-up, "browser route:" no render at all. a page that
+    rendered but still fails has its last xhr and fetch calls kept as an
+    inspect capture, which its error names: what the page loaded is what is
+    left to go on (docs/landscape.md gap 12)."""
+    from .inspect_tool import RescueTap, keep_rescue  # inspect_tool imports this module; the import waits for the call
+    tap = RescueTap()
     try:
-        r = await render(rt, url, lang, warmup=warmup)
+        r = await render(rt, url, lang, warmup=warmup, tap=tap, documents=True)
     except net.UnsafeUrl as e:
         return Page(url=url, error=f"refused: {e}")
     except net.DNSError as e:
@@ -1490,12 +2125,13 @@ async def read(rt, url, lang, raw, document, *, warmup=True):
                      f"accounts only (the notes say what the browser tried)")
         else:
             error = f"blocked: still a bot wall in a real browser ({r.wall}); the notes say what it tried"
-        return Page(url=url, via=via, status=r.status, notes=notes, error=error)
+        return Page(url=url, via=via, status=r.status, notes=notes, error=error + await keep_rescue(rt, tap, r, url))
     body = r.body or r.html.encode("utf-8")
     ctype = r.content_type if r.body else "text/html; charset=utf-8"
     page = await asyncio.to_thread(document, url, r.final_url, r.status, ctype, body, r.cut, raw)
     if page.error:
-        return page.model_copy(update={"via": _bare(page.via), "notes": [*notes, *page.notes]})
+        return page.model_copy(update={"via": _bare(page.via), "notes": [*notes, *page.notes],
+                                       "error": page.error + await keep_rescue(rt, tap, r, url)})
     return page.model_copy(update={"via": via or "browser", "notes": [*notes, *page.notes]})
 
 
@@ -1544,6 +2180,12 @@ async def harvest(rt, url, session, lang=None, *, warmup=True, budget_s=None):
 def summary():
     """one line on the browser's state, for a status reply."""
     if not _installed():
+        task, dl = _state["download"], _state["progress"]
+        if task is not None and not task.done() and dl is not None:
+            return download_note(dl, time.monotonic())
+        theirs = _elsewhere(*_download_files())
+        if theirs is not None:
+            return download_note(theirs, time.monotonic())
         return "not downloaded yet (downloads itself on first use)"
     if not running():
         return "ready (starts on first use)"

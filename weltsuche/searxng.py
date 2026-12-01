@@ -38,6 +38,9 @@ KEEP_S = 86400
 # an instance is asked only with this many seconds of the search left
 MIN_LEFT_S = 5
 SESSION = "searxng"
+# an instance's results page or json; a third party's answer is read no
+# further (security review 2026-12-01)
+SEARCH_MAX_BYTES = 4_000_000
 _SAFE = {"off": "0", "moderate": "1", "strict": "2"}
 
 
@@ -54,14 +57,18 @@ def _number(value, default):
     return value if isinstance(value, (int, float)) and not isinstance(value, bool) else default
 
 
+def _obj(value):
+    """`value` when it is a json object, else {}: a field of another shape reads as missing."""
+    return value if isinstance(value, dict) else {}
+
+
 def ranked(data):
     """the instance urls of searx.space's list worth asking, best first: on
     the clear web over https, answering http 200 without an error, by the
     share of searx.space's own test searches that worked, then the month's
     uptime, then how fast the front page came; the url breaks ties."""
-    entries = data.get("instances") if isinstance(data, dict) else None
     out = []
-    for url, info in (entries.items() if isinstance(entries, dict) else ()):
+    for url, info in _obj(_obj(data).get("instances")).items():
         if not (isinstance(url, str) and url.startswith("https://") and isinstance(info, dict)):
             continue
         try:
@@ -72,14 +79,13 @@ def ranked(data):
             # "https://[x" raised out of frontends.ready on every search the
             # list stayed cached, a day (review 2026-11-27)
             continue
-        http = info.get("http") if isinstance(info.get("http"), dict) else {}
+        http = _obj(info.get("http"))
         if info.get("network_type") != "normal" or http.get("status_code") != 200 or info.get("error"):
             continue
-        timing = info.get("timing") if isinstance(info.get("timing"), dict) else {}
-        search = timing.get("search") if isinstance(timing.get("search"), dict) else {}
-        initial = timing.get("initial") if isinstance(timing.get("initial"), dict) else {}
-        first = initial.get("all") if isinstance(initial.get("all"), dict) else {}
-        uptime = info.get("uptime") if isinstance(info.get("uptime"), dict) else {}
+        timing = _obj(info.get("timing"))
+        search = _obj(timing.get("search"))
+        first = _obj(_obj(timing.get("initial")).get("all"))
+        uptime = _obj(info.get("uptime"))
         out.append((-_number(search.get("success_percentage"), 0), -_number(uptime.get("uptimeMonth"), 0),
                     _number(first.get("value"), 99.0), url.rstrip("/")))
     return [url for *_, url in sorted(out)]
@@ -151,7 +157,8 @@ async def _ask(rt, instance, query, lang, region, time_range, n, budget, json_ok
     try:
         async with asyncio.timeout(budget):
             resp = await rt.http.request(SESSION, "GET", f"{instance}/search", lang=lang, referer=f"{instance}/",
-                                         params=args, check=False, bucket=f"searxng:{host}")
+                                         params=args, check=False, bucket=f"searxng:{host}",
+                                         max_bytes=SEARCH_MAX_BYTES)
     except TimeoutError:
         # the search's own time ran out: parked as a network error, a working
         # instance rested 600 s in every process (review 2026-11-27)
@@ -160,6 +167,8 @@ async def _ask(rt, instance, query, lang, region, time_range, n, budget, json_ok
         raise _Refused(f"network error: {net.describe(e)}") from None
     except (net.Blocked, net.UnsafeUrl) as e:
         raise _Refused(f"blocked: {e}") from None
+    except net.TooLarge as e:
+        raise _Refused(str(e)) from None
     marker = net.wall_marker(resp, query)
     if as_json and (resp.status_code != 200 or marker):
         # a results page that offers the json download said nothing of the

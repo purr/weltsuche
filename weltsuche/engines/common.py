@@ -17,6 +17,7 @@ import math
 import re
 import unicodedata
 from contextlib import contextmanager
+from typing import Any
 from datetime import date, datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from types import SimpleNamespace
@@ -26,12 +27,14 @@ from selectolax.parser import HTMLParser
 
 from .. import browser, jsonshape, net
 from ..models import SNIPPET_MAX_CHARS, Hit
+from ..text import _INLINE_SET, NO_MARKS
 
 log = logging.getLogger("weltsuche.engines")
 
 
 class ParseError(Exception):
     """the page came back but the selectors found nothing. markup drift."""
+    page: str = ""  # set by settle() so engines.run can show the page start
 
 
 class QueryError(Exception):
@@ -134,7 +137,7 @@ class NeedsLogin(Exception):
 
 
 async def api_json(http, name, url, query, *, lang="en", params=None, json_body=None, method="GET", headers=None,
-                   spaced=True, expect=dict, bucket=None):
+                   spaced=True, expect: Any = dict, bucket=None) -> Any:
     """one json api request through the engine's session: refusals by status
     (429, 403, 5xx) raise as for a results page; an answer that is not json,
     or not of the `expect` type at its top, is drift. `spaced=False` for the
@@ -148,7 +151,7 @@ async def api_json(http, name, url, query, *, lang="en", params=None, json_body=
     return decode_json(resp, query, expect)
 
 
-def decode_json(resp, query="", expect=dict):
+def decode_json(resp, query="", expect: Any = dict) -> Any:
     """the json of an api answer, of the `expect` type at its top. an answer
     that is not json is a challenge page when it reads like one (grep.app
     answers clients it distrusts that way), else drift (ParseError)."""
@@ -167,6 +170,25 @@ def decode_json(resp, query="", expect=dict):
         raise ParseError(f"answered http {resp.status_code} with a json {type(data).__name__}, "
                          f"not the {expect.__name__} its api gives")
     return data
+
+
+# the error codes of mediawiki's api that are the server's state, not the query's
+_MEDIAWIKI_BUSY = ("maxlag", "readonly")
+
+
+def mediawiki_error(site, error):
+    """the exception for the error object of a mediawiki api (wikipedia's,
+    commons'), named for `site`: a rate limit, the server's own state, or
+    the query's fault. a RuntimeError reached the catch-all of engines.run
+    as a weltsuche bug (review 2026-11-25)."""
+    error = error if isinstance(error, dict) else {"info": error}
+    code = str(error.get("code") or "")
+    what = f"{site} api error {code or 'without a code'}: {error.get('info') or ''}".rstrip(": ")
+    if code == "ratelimited":
+        return net.RateLimited(what)
+    if code in _MEDIAWIKI_BUSY or code.startswith("internal_api_error"):
+        return net.Unavailable(what)
+    return QueryError(what)
 
 
 # what reading a json answer the way its api documents it raises when a value
@@ -217,17 +239,44 @@ def hits_of(name, entries, to_hit):
 
 
 _HIGHLIGHT = re.compile(r"</?(?:em|mark|b|strong)\b[^>]*>", re.I)
+# a punctuation mark right after an inline element, and an opening bracket
+# right before one: plain's own space there read "mit den Kranhäusern , dem
+# Dom" (wikicommons) and "( Highlight Search Terms )" (bailii, 2026-11-28)
+_CLOSING = re.compile(r"[,.;:!?)\]]")
+_OPENING = ("(", "[")
+
+
+def _block_of(node):
+    """the mem_id of the nearest ancestor of `node` that is no inline element."""
+    node = node.parent
+    while node is not None and node.tag in _INLINE_SET:
+        node = node.parent
+    return node.mem_id if node is not None else None
 
 
 def plain(html):
     """visible text of an html snippet, with a space at every tag boundary so
-    words in neighbouring elements do not glue together ("Python'sasyncio").
+    words in neighbouring elements do not glue together ("Python'sasyncio"),
+    but none at an inline element's edge that a punctuation mark follows or
+    an opening bracket comes before ("<a>Dom</a>," and "(<a>Dom</a>)").
     search highlights (<em>, <b>, <mark>, <strong>) are removed first: they
     sit inside a word as often as around one, and a space there split
     chinese words and russian compounds ("爬虫 的进阶", "Python -приложение",
     csdn, habr, startpage and baidu, 2026-09-29)."""
     body = HTMLParser(_HIGHLIGHT.sub("", html or "")).body
-    return " ".join(body.text(separator=" ").split()) if body is not None else ""
+    if body is None:
+        return ""
+    parts, last = [], None
+    for node in body.traverse(include_text=True):
+        piece = node.text(deep=False) if node.tag == "-text" else ""
+        if not piece:
+            continue
+        block = _block_of(node)
+        if parts and not (block == last and (_CLOSING.match(piece) or parts[-1].endswith(_OPENING))):
+            parts.append(" ")
+        parts.append(piece)
+        last = block
+    return " ".join("".join(parts).split())
 
 
 def text(node):
@@ -262,9 +311,12 @@ def clean_hits(raw, n):
     """raw hits to models.Hit: absolute http urls only, with blank space and
     control characters in them escaped (a line break in an address made a
     line of its own in the reply; found in review 2026-10-30), strings
-    trimmed, capped at n; a hit whose title, url or snippet is no string is
-    left out. a parser that found hits of which none survive has drifted
-    (relative links, say), which must not read as "no results"."""
+    trimmed and without invisible marks (text.INVISIBLE_MARKS: daum's runs
+    of zero-width spaces), capped at n; a hit whose title, url or snippet
+    is no string is left out. a hit's doi goes on (models.Hit spells it
+    with bare_doi); one that is no string is dropped and the hit kept. a
+    parser that found hits of which none survive has drifted (relative
+    links, say), which must not read as "no results"."""
     out, mistyped = [], ""
     for h in raw:
         wrong = [k for k in ("title", "url", "snippet") if not isinstance(h.get(k) or "", str)]
@@ -280,10 +332,17 @@ def clean_hits(raw, n):
         url = _URL_NOISE.sub(lambda m: quote(m.group()), (h.get("url") or "").strip())
         if not url.startswith("http"):
             continue
+        doi = h.get("doi") or ""
+        if not isinstance(doi, str):
+            # the doi only joins one paper's hits (search.hit_key): such a hit
+            # stays, counted by its address
+            log.info("engines: a hit's doi left out, a json %s, not a string", type(doi).__name__)
+            doi = ""
         out.append(Hit(
-            title=" ".join((h.get("title") or "").split())[:300],
+            title=" ".join((h.get("title") or "").translate(NO_MARKS).split())[:300],
             url=url,
-            snippet=" ".join((h.get("snippet") or "").split())[:SNIPPET_MAX_CHARS],
+            snippet=" ".join((h.get("snippet") or "").translate(NO_MARKS).split())[:SNIPPET_MAX_CHARS],
+            doi=doi,
         ))
         if len(out) >= n:
             break
@@ -357,7 +416,37 @@ def query_tokens(query):
     return tokens
 
 
-def looks_relevant(query, hits):
+# "showing results for X" and "including results for X" (bing) are how
+# search engines report an auto-corrected query; X is the corrected form
+_CORRECTION_RE = re.compile(
+    r"\b(?:showing|including)\s+results\s+for\s+(.{2,100}?)(?:[.\n]|instead\b)",
+    re.I,
+)
+
+
+def find_correction(html):
+    """corrected query when an engine auto-applied a spelling correction,
+    visible as 'showing results for X' or 'including results for X' in the
+    page's first few kilobytes. empty when the engine did not correct the
+    query."""
+    visible = plain(html[:8000])
+    m = _CORRECTION_RE.search(visible)
+    return m.group(1).strip().strip("'\"\u201c\u201d\u2018\u2019") if m else ""
+
+
+class HitsResult(list):
+    """a list of raw hit dicts with an optional `corrected` attribute: the
+    query the engine auto-corrected the original to (e.g. 'python' for
+    'pytohn'). compatible with any code that treats the result as a plain list.
+    engines that detect a correction set this attribute; others do not, and
+    callers read it with getattr(result, 'corrected', ''). `note` says what
+    an answer lacks (crates: one of its two lists failed): engines.run shows
+    it in the engine's status and does not cache such hits."""
+    corrected: str = ""
+    note: str = ""
+
+
+def looks_relevant(query, hits, corrected=""):
     """false when no hit mentions the query: none names one of its words,
     or, for a query of three words or more, none names two.
 
@@ -366,12 +455,64 @@ def looks_relevant(query, hits):
     beancount importer" were five pages that each named "plain" alone
     (playplain.app, plaingame.app, 2026-11-24). such a page is a decoy, not
     an answer, and must not be cached.
+
+    when an engine auto-corrected the query (corrected="python" for "pytohn"),
+    the hits are judged against either the original or the corrected tokens, so
+    a correctly spelled result page is not wrongly flagged as a decoy.
     """
     tokens = query_tokens(query)
     if not tokens or not hits:
         return True
     need = 2 if len(tokens) >= 3 else 1
-    return any(sum(t in f"{h.title} {h.snippet} {h.url}".lower() for t in tokens) >= need for h in hits)
+    if corrected:
+        tokens = tokens | query_tokens(corrected)
+    tokens = {_fold(t) for t in tokens}
+    for h in hits:
+        text = _fold(f"{h.title} {h.snippet} {h.url}")
+        words = list(_words(text))
+        if sum(t in text or _stem_shown(t, words) for t in tokens) >= need:
+            return True
+    return False
+
+
+def _fold(text):
+    """`text` casefolded and without the accents of latin, greek and
+    cyrillic letters ("Mietverträge" as "mietvertrage", "ё" as "е"), so a
+    query typed without them still matches; the marks of other scripts
+    stay, and hangul and kana recompose."""
+    out = []
+    for ch in unicodedata.normalize("NFKD", text.casefold()):
+        if out and out[-1] < "\u0530" and unicodedata.category(ch) == "Mn":
+            continue
+        out.append(ch)
+    return unicodedata.normalize("NFC", "".join(out))
+
+
+def _stem_shown(token, words):
+    """whether one of `words` shares the stem of a word `token` of five
+    letters or more: its first 60 %, at least four letters, in a word at
+    most four letters longer than `token` (an ending, where "schimmel" and
+    "schimpfwörter" share "schim" alone). an inflected language changes a
+    word's end, and by substrings "лечение сахарного диабета" found nothing
+    in "Сахарный диабет: лечения", so the decoy check threw a right answer
+    away (2026-11-30)."""
+    if len(token) < 5 or not token.isalpha() or _UNSPACED.search(token):
+        return False
+    stem = token[:max(4, math.ceil(len(token) * 0.6))]
+    return any(w.startswith(stem) and len(w) <= len(token) + 4 for w in words)
+
+
+def tokens_shown(tokens, text):
+    """how many of a query's `tokens` (query_tokens) the lowercase `text`
+    shows: a token of five letters or more, a number or a run of a script
+    without spaces anywhere in it ("statin" in simvastatin), a shorter word
+    only at the start of one of its words, and a longer one also by its
+    stem (_stem_shown). by substrings alone ema's Quintanrix showed "line"
+    inside GlaxoSmithKline (2026-11-29)."""
+    text = _fold(text)
+    words = list(_words(text))
+    return sum(t in text or _stem_shown(t, words) if len(t) >= 5 or not t.isalpha() or _UNSPACED.match(t)
+               else any(w.startswith(t) for w in words) for t in map(_fold, tokens))
 
 
 # the fingerprint of a session that sends the real browser's cookies:

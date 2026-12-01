@@ -16,7 +16,7 @@ from urllib.parse import unquote, urlencode, urlparse, urlsplit
 from selectolax.parser import HTMLParser
 
 from .. import net
-from .common import ParseError, safe_value, settle, text
+from .common import HitsResult, ParseError, find_correction, safe_value, settle, text
 
 NAME = "yahoo"
 HOME = "https://search.yahoo.com/"
@@ -97,17 +97,24 @@ UNAPPLIED = {"time": ("year",)}
 SAFE = {"off": "p", "strict": "r"}
 
 
+def query_params(query, params, nojs=False):
+    """the query string of a search: with `nojs`, the one search() sends
+    for this client, which runs no script; without, the one browser_url()
+    opens."""
+    q = {"p": query, "ei": "UTF-8", **({"nojs": "1"} if nojs else {})}
+    if params and params.get("time") in ("day", "week", "month"):
+        q["btf"] = params["time"][0]
+    if safe_value(SAFE, params):
+        q["vm"] = safe_value(SAFE, params)
+    return q
+
+
 async def search(http, query, lang, region, n, params=None):
     # yahoo answers non-safari fingerprints with an empty 500 (chrome again on
     # 2026-11-26): always safari, since another profile cannot get past a wall
     base = host(region)
-    q = {"p": query, "ei": "UTF-8", "nojs": "1"}
-    if (params or {}).get("time") in ("day", "week", "month"):
-        q["btf"] = params["time"][0]
-    if safe_value(SAFE, params):
-        q["vm"] = safe_value(SAFE, params)
     resp = await http.get(NAME, f"{base}/search", lang=lang, referer=base + "/", impersonate=PROFILE,
-                          params=q, check=False)
+                          params=query_params(query, params, nojs=True), check=False)
     if resp.status_code == 999:
         # yahoo's "unable to process request at this time", its limit on one
         # ip address; classify read any status from 500 up as a server fault
@@ -118,16 +125,13 @@ async def search(http, query, lang, region, n, params=None):
     if final in _CONSENT_HOSTS:
         raise net.Blocked(f"yahoo answered with its cookie-consent page ({final}) instead of results; weltsuche "
                           "answers no consent form, the other engines carry the query")
-    return settle(resp, parse, query)[:n]
+    result = HitsResult(settle(resp, parse, query)[:n])
+    result.corrected = find_correction(resp.text)
+    return result
 
 
 def browser_url(query, lang, region, params=None):
     """the regional results page, for the real browser when this client is
     blocked (engines.run). no nojs: the browser runs the page's script, and
     the results are in the page's markup either way."""
-    q = {"p": query, "ei": "UTF-8"}
-    if (params or {}).get("time") in ("day", "week", "month"):
-        q["btf"] = params["time"][0]
-    if safe_value(SAFE, params):
-        q["vm"] = safe_value(SAFE, params)
-    return f"{host(region)}/search?{urlencode(q)}"
+    return f"{host(region)}/search?{urlencode(query_params(query, params))}"

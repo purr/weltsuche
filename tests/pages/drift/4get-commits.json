@@ -1,0 +1,552 @@
+[
+{
+"sha": "e03c582f74f440b4b381284588b077afda4dfe9a",
+"html_url": "https://git.lolcat.ca/lolcat/4get/commit/e03c582f74f440b4b381284588b077afda4dfe9a",
+"created": "2026-11-27T20:06:37-05:00",
+"commit": {
+"message": "naver fix kyaaa saranghae\n",
+"committer": {
+"date": "2026-11-27T20:06:37-05:00"
+}
+},
+"files": [
+{
+"filename": "scraper/naver.php",
+"status": "modified"
+}
+]
+},
+{
+"sha": "03df7d30b341f52c6cae5ff5efaf2015edf3f632",
+"html_url": "https://git.lolcat.ca/lolcat/4get/commit/03df7d30b341f52c6cae5ff5efaf2015edf3f632",
+"created": "2026-11-25T02:52:32-05:00",
+"commit": {
+"message": "remove yandex webcache, add wikiwix\n",
+"committer": {
+"date": "2026-11-25T02:52:32-05:00"
+}
+},
+"files": [
+{
+"filename": "lib/frontend.php",
+"status": "modified"
+}
+]
+},
+{
+"sha": "568f8f26bf5411c7c1b30ba61aefb8eac7d6319d",
+"html_url": "https://git.lolcat.ca/lolcat/4get/commit/568f8f26bf5411c7c1b30ba61aefb8eac7d6319d",
+"created": "2026-11-21T21:33:14-05:00",
+"commit": {
+"message": "duckduckgo fix\n",
+"committer": {
+"date": "2026-11-21T21:33:14-05:00"
+}
+},
+"files": [
+{
+"filename": "scraper/ddg.php",
+"status": "modified"
+}
+]
+},
+{
+"sha": "0de82e73b936dbee46965605bebc2cc90aae3e85",
+"html_url": "https://git.lolcat.ca/lolcat/4get/commit/0de82e73b936dbee46965605bebc2cc90aae3e85",
+"created": "2026-11-19T22:36:48-05:00",
+"commit": {
+"message": "fix docker\n",
+"committer": {
+"date": "2026-11-19T22:36:48-05:00"
+}
+},
+"files": [
+{
+"filename": "Dockerfile",
+"status": "modified"
+}
+]
+},
+{
+"sha": "9f637443a7465d9de8b9d87ff9e4d4cfd43b40f2",
+"html_url": "https://git.lolcat.ca/lolcat/4get/commit/9f637443a7465d9de8b9d87ff9e4d4cfd43b40f2",
+"created": "2026-11-17T21:17:09-05:00",
+"commit": {
+"message": "500px fix\n",
+"committer": {
+"date": "2026-11-17T21:17:09-05:00"
+}
+},
+"files": [
+{
+"filename": "scraper/fivehpx.php",
+"status": "modified"
+}
+]
+},
+{
+"sha": "3481829d7c885387592634c3dae566bea9b82998",
+"html_url": "https://git.lolcat.ca/lolcat/4get/commit/3481829d7c885387592634c3dae566bea9b82998",
+"created": "2026-11-17T18:25:25-05:00",
+"commit": {
+"message": "use opensearch compatible yahoo ac\n",
+"committer": {
+"date": "2026-11-17T18:25:25-05:00"
+}
+},
+"files": [
+{
+"filename": "api/v1/ac.php",
+"status": "modified"
+}
+]
+},
+{
+"sha": "4c7c4ea0723cf3db83d43ff4dc2aaa23144cf2a4",
+"html_url": "https://git.lolcat.ca/lolcat/4get/commit/4c7c4ea0723cf3db83d43ff4dc2aaa23144cf2a4",
+"created": "2026-11-15T19:41:29-05:00",
+"commit": {
+"message": "forgot settings woopsies tehehe\n",
+"committer": {
+"date": "2026-11-15T19:41:29-05:00"
+}
+},
+"files": [
+{
+"filename": "settings.php",
+"status": "modified"
+}
+]
+},
+{
+"sha": "761a1e91cd66e43d1be7c1053a44343c49edf8dc",
+"html_url": "https://git.lolcat.ca/lolcat/4get/commit/761a1e91cd66e43d1be7c1053a44343c49edf8dc",
+"created": "2026-11-15T19:14:37-05:00",
+"commit": {
+"message": "added coccoc and naver autocomplete, added google aliases\n",
+"committer": {
+"date": "2026-11-15T19:14:37-05:00"
+}
+},
+"files": [
+{
+"filename": "api/v1/ac.php",
+"status": "modified"
+}
+]
+},
+{
+"sha": "c5311bc399ae47ed1b5a1bc4782c78c59bf1d993",
+"html_url": "https://git.lolcat.ca/lolcat/4get/commit/c5311bc399ae47ed1b5a1bc4782c78c59bf1d993",
+"created": "2026-11-15T18:44:14-05:00",
+"commit": {
+"message": "autocomplete fixes\n",
+"committer": {
+"date": "2026-11-15T18:44:14-05:00"
+}
+},
+"files": [
+{
+"filename": "api/v1/ac.php",
+"status": "modified"
+},
+{
+"filename": "settings.php",
+"status": "modified"
+}
+]
+},
+{
+"sha": "4536cef88ff5b5436c2182250ece92f7d3fa4cc5",
+"html_url": "https://git.lolcat.ca/lolcat/4get/commit/4536cef88ff5b5436c2182250ece92f7d3fa4cc5",
+"created": "2026-11-13T03:57:07-05:00",
+"commit": {
+"message": "how is it fucking 4am again\n",
+"committer": {
+"date": "2026-11-13T03:57:07-05:00"
+}
+},
+"files": [
+{
+"filename": "data/config.php",
+"status": "modified"
+}
+]
+},
+{
+"sha": "0c3844d578d119cbcd684f3da12eafc7ca422fe8",
+"html_url": "https://git.lolcat.ca/lolcat/4get/commit/0c3844d578d119cbcd684f3da12eafc7ca422fe8",
+"created": "2026-11-13T03:56:13-05:00",
+"commit": {
+"message": "added brave api support since theyre bragging about adding goto tracking links soon wtf are they even thinking\n",
+"committer": {
+"date": "2026-11-13T03:56:13-05:00"
+}
+},
+"files": [
+{
+"filename": "data/api_keys/brave.txt",
+"status": "added"
+},
+{
+"filename": "scraper/brave.php",
+"status": "modified"
+}
+]
+},
+{
+"sha": "30cd3c849218338559e568c1e24b1903a69b139f",
+"html_url": "https://git.lolcat.ca/lolcat/4get/commit/30cd3c849218338559e568c1e24b1903a69b139f",
+"created": "2026-11-12T11:06:28-05:00",
+"commit": {
+"message": "brave fix fuck you brave\n",
+"committer": {
+"date": "2026-11-12T11:06:28-05:00"
+}
+},
+"files": [
+{
+"filename": "scraper/brave.php",
+"status": "modified"
+}
+]
+},
+{
+"sha": "aa818ac92508339676f4df5cd12e431c9c1c3e0b",
+"html_url": "https://git.lolcat.ca/lolcat/4get/commit/aa818ac92508339676f4df5cd12e431c9c1c3e0b",
+"created": "2026-11-11T00:08:00-05:00",
+"commit": {
+"message": "im starting to understand chinese\n",
+"committer": {
+"date": "2026-11-11T00:08:00-05:00"
+}
+},
+"files": [
+{
+"filename": "lib/frontend.php",
+"status": "modified"
+},
+{
+"filename": "scraper/baidu.php",
+"status": "modified"
+}
+]
+},
+{
+"sha": "5967462b6ef5d81ec58f93e37cf895e4da88bfae",
+"html_url": "https://git.lolcat.ca/lolcat/4get/commit/5967462b6ef5d81ec58f93e37cf895e4da88bfae",
+"created": "2026-11-10T20:26:00-05:00",
+"commit": {
+"message": "baidu captchawalls all requests, removing\n",
+"committer": {
+"date": "2026-11-10T20:26:00-05:00"
+}
+},
+"files": [
+{
+"filename": "lib/frontend.php",
+"status": "modified"
+}
+]
+},
+{
+"sha": "b014a3199dece277312f07c5bdeb20d6816c2fa9",
+"html_url": "https://git.lolcat.ca/lolcat/4get/commit/b014a3199dece277312f07c5bdeb20d6816c2fa9",
+"created": "2026-11-08T16:50:37-05:00",
+"commit": {
+"message": "ok this should work now, make sure to enable browser.search.suggest.enabled in ff aaaaaaaaaa\n",
+"committer": {
+"date": "2026-11-08T16:50:37-05:00"
+}
+},
+"files": [
+{
+"filename": "opensearch.php",
+"status": "modified"
+}
+]
+},
+{
+"sha": "24130effe6208f9d690191f28bdec26bf883e634",
+"html_url": "https://git.lolcat.ca/lolcat/4get/commit/24130effe6208f9d690191f28bdec26bf883e634",
+"created": "2026-11-08T16:33:02-05:00",
+"commit": {
+"message": "autocomplete fixes\n",
+"committer": {
+"date": "2026-11-08T16:33:02-05:00"
+}
+},
+"files": [
+{
+"filename": "api/v1/ac.php",
+"status": "modified"
+},
+{
+"filename": "opensearch.php",
+"status": "modified"
+}
+]
+},
+{
+"sha": "5d8c9a579832f15f536f92fa09326a65e36de403",
+"html_url": "https://git.lolcat.ca/lolcat/4get/commit/5d8c9a579832f15f536f92fa09326a65e36de403",
+"created": "2026-11-08T15:55:20-05:00",
+"commit": {
+"message": "startpage fix\n",
+"committer": {
+"date": "2026-11-08T15:55:20-05:00"
+}
+},
+"files": [
+{
+"filename": "scraper/startpage.php",
+"status": "modified"
+}
+]
+},
+{
+"sha": "6bbb37d86eb7451b3a5284650330b8f43b169819",
+"html_url": "https://git.lolcat.ca/lolcat/4get/commit/6bbb37d86eb7451b3a5284650330b8f43b169819",
+"created": "2026-11-07T02:09:26-05:00",
+"commit": {
+"message": "yep fic\n",
+"committer": {
+"date": "2026-11-07T02:09:26-05:00"
+}
+},
+"files": [
+{
+"filename": "scraper/yep.php",
+"status": "modified"
+}
+]
+},
+{
+"sha": "c0324d7d6159c901ea8c98fe303c39a4f7001fd8",
+"html_url": "https://git.lolcat.ca/lolcat/4get/commit/c0324d7d6159c901ea8c98fe303c39a4f7001fd8",
+"created": "2026-11-01T13:03:03-05:00",
+"commit": {
+"message": "Merge pull request 'fix ami4get 500 error' (#101) from docker_fix_ami4get into master\n\nReviewed-on: http://git.lolcat.ca/lolcat/4get/pulls/101\n",
+"committer": {
+"date": "2026-11-01T13:03:03-05:00"
+}
+},
+"files": [
+{
+"filename": "ami4get.php",
+"status": "modified"
+}
+]
+},
+{
+"sha": "2218fd6f0478fff889814996deff08fa4da55771",
+"html_url": "https://git.lolcat.ca/lolcat/4get/commit/2218fd6f0478fff889814996deff08fa4da55771",
+"created": "2026-11-01T00:27:32-07:00",
+"commit": {
+"message": "change variable\n",
+"committer": {
+"date": "2026-11-01T00:27:32-07:00"
+}
+},
+"files": [
+{
+"filename": "ami4get.php",
+"status": "modified"
+}
+]
+},
+{
+"sha": "be91ec1806012f25e1d7928ce1b20ea1de17b3ca",
+"html_url": "https://git.lolcat.ca/lolcat/4get/commit/be91ec1806012f25e1d7928ce1b20ea1de17b3ca",
+"created": "2026-10-31T14:11:20-04:00",
+"commit": {
+"message": "fix google news\n",
+"committer": {
+"date": "2026-10-31T14:11:20-04:00"
+}
+},
+"files": [
+{
+"filename": "scraper/google.php",
+"status": "modified"
+}
+]
+},
+{
+"sha": "57a72e5b5eb1b25af65646297e0f6bd031d3c150",
+"html_url": "https://git.lolcat.ca/lolcat/4get/commit/57a72e5b5eb1b25af65646297e0f6bd031d3c150",
+"created": "2026-10-31T14:01:52-04:00",
+"commit": {
+"message": "url redirect bypass\n",
+"committer": {
+"date": "2026-10-31T14:01:52-04:00"
+}
+},
+"files": [
+{
+"filename": "scraper/google.php",
+"status": "modified"
+}
+]
+},
+{
+"sha": "9f0437d94959ef72d91ff339de851f272d4ec0df",
+"html_url": "https://git.lolcat.ca/lolcat/4get/commit/9f0437d94959ef72d91ff339de851f272d4ec0df",
+"created": "2026-10-30T00:18:06-04:00",
+"commit": {
+"message": "rotate ips on url resolution\n",
+"committer": {
+"date": "2026-10-30T00:18:06-04:00"
+}
+},
+"files": [
+{
+"filename": "data/config.php",
+"status": "modified"
+},
+{
+"filename": "lib/backend.php",
+"status": "modified"
+},
+{
+"filename": "scraper/google.php",
+"status": "modified"
+}
+]
+},
+{
+"sha": "d91834f86fdb5df763c46f0c3d03f0f25776b2a3",
+"html_url": "https://git.lolcat.ca/lolcat/4get/commit/d91834f86fdb5df763c46f0c3d03f0f25776b2a3",
+"created": "2026-10-29T23:56:12-04:00",
+"commit": {
+"message": "fix filter bugs on google scraper\n",
+"committer": {
+"date": "2026-10-29T23:56:12-04:00"
+}
+},
+"files": [
+{
+"filename": "scraper/google.php",
+"status": "modified"
+}
+]
+},
+{
+"sha": "42d0252e2ff1d15a4adfee9fef0decee6aefcccb",
+"html_url": "https://git.lolcat.ca/lolcat/4get/commit/42d0252e2ff1d15a4adfee9fef0decee6aefcccb",
+"created": "2026-10-28T22:59:45-04:00",
+"commit": {
+"message": "handle failed redirect fetches\n",
+"committer": {
+"date": "2026-10-28T22:59:45-04:00"
+}
+},
+"files": [
+{
+"filename": "scraper/google.php",
+"status": "modified"
+}
+]
+},
+{
+"sha": "a27a8ed01a322e0af33d0b260a3234f4d4a105da",
+"html_url": "https://git.lolcat.ca/lolcat/4get/commit/a27a8ed01a322e0af33d0b260a3234f4d4a105da",
+"created": "2026-10-27T01:12:32-04:00",
+"commit": {
+"message": "fix potential xss with scraper supplied data in table, ty cynic\n",
+"committer": {
+"date": "2026-10-27T01:12:32-04:00"
+}
+},
+"files": [
+{
+"filename": "web.php",
+"status": "modified"
+}
+]
+},
+{
+"sha": "9db95c79d27f35b4a0677119e0f5ceef00fc64ea",
+"html_url": "https://git.lolcat.ca/lolcat/4get/commit/9db95c79d27f35b4a0677119e0f5ceef00fc64ea",
+"created": "2026-10-24T05:24:27-04:00",
+"commit": {
+"message": "update example apache2 config\n",
+"committer": {
+"date": "2026-10-24T05:24:27-04:00"
+}
+},
+"files": [
+{
+"filename": "docs/apache2-example.md",
+"status": "modified"
+}
+]
+},
+{
+"sha": "25d4f991c2ffc880e0fe41eaf77e6711859a4292",
+"html_url": "https://git.lolcat.ca/lolcat/4get/commit/25d4f991c2ffc880e0fe41eaf77e6711859a4292",
+"created": "2026-10-24T04:03:00-04:00",
+"commit": {
+"message": "fix some php warnings\n",
+"committer": {
+"date": "2026-10-24T04:03:00-04:00"
+}
+},
+"files": [
+{
+"filename": "api/v1/ac.php",
+"status": "modified"
+},
+{
+"filename": "scraper/brave.php",
+"status": "modified"
+},
+{
+"filename": "scraper/google.php",
+"status": "modified"
+},
+{
+"filename": "scraper/google_api.php",
+"status": "modified"
+},
+{
+"filename": "scraper/yt.php",
+"status": "modified"
+}
+]
+},
+{
+"sha": "e1d0ab121fa8ae394fac4901b982c2617a2492da",
+"html_url": "https://git.lolcat.ca/lolcat/4get/commit/e1d0ab121fa8ae394fac4901b982c2617a2492da",
+"created": "2026-10-24T03:24:52-04:00",
+"commit": {
+"message": "fix google cse crash\n",
+"committer": {
+"date": "2026-10-24T03:24:52-04:00"
+}
+},
+"files": [
+{
+"filename": "scraper/google_cse.php",
+"status": "modified"
+}
+]
+},
+{
+"sha": "33ce0a062bc67eaa6d6ddf67265a8182bd77d8f6",
+"html_url": "https://git.lolcat.ca/lolcat/4get/commit/33ce0a062bc67eaa6d6ddf67265a8182bd77d8f6",
+"created": "2026-10-24T03:19:13-04:00",
+"commit": {
+"message": "Merge branch 'master' of https://git.lolcat.ca/lolcat/4get\n",
+"committer": {
+"date": "2026-10-24T03:19:13-04:00"
+}
+},
+"files": [
+{
+"filename": "Dockerfile",
+"status": "modified"
+}
+]
+}
+]

@@ -31,6 +31,18 @@ def test_next_never_sends_a_secret_url_to_a_third_party():
         ("fetch", {"url": "https://e.org/doc?token=abc", "route": "browser"})]
 
 
+def test_next_for_an_onion_page_is_nothing():
+    # fetch reads an onion address through tor only and refuses every other route
+    onion_page = "http://" + "a" * 56 + ".onion/forum/1"
+    page = Page(url=onion_page, error="network error through tor: Timeout: Operation timed out; the onion service "
+                                      "may be offline, as they often are: try again later, or another address")
+    assert nextcalls.for_page(page, private=fetch_mod.private_url(onion_page)) == []
+    assert nextcalls.for_page(page, rescue=False, private=True) == []
+    # a gateway's or an archive's copy holds the address too, and fetch reads that through tor as well
+    copy = Page(url="https://web.archive.org/web/2026/" + onion_page, status=404, error="http 404")
+    assert nextcalls.for_page(copy, private=True) == []
+
+
 def test_next_for_a_gone_page_read_without_rescues():
     # the title of a page that failed is the error page's own ("Not Found")
     page = Page(url="https://e.org/old", status=404, error="http 404", title="Not Found")

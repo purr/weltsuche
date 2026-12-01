@@ -6,7 +6,6 @@ run: uv run --frozen pytest -q tests/test_tolls.py"""
 import asyncio
 import hashlib
 import json
-import threading
 import time
 from types import SimpleNamespace
 from urllib.parse import parse_qsl, urlsplit
@@ -345,6 +344,15 @@ class Resp:
         self.status_code, self.url, self.primary_ip = status, url, PUBLIC_IP
         self.text, self.content = text, text.encode()
         self.headers = {"content-type": ctype, **(headers or {})}
+        self.quit_now = None
+
+    async def aiter_content(self):
+        # net.Http streams every body (BODY_MAX_BYTES)
+        if self.content:
+            yield self.content
+
+    async def aclose(self):
+        return None
 
 
 class FakeHttp:
@@ -796,25 +804,47 @@ def test_amazon_and_akamai_tolls_refuse_to_send_to_another_site():
         ("https://www.amazon.fr/_sec/verify", '{"bm-verify":"TOKEN","pow":3}', "application/json")
 
 
-# -- anubis: stoppable, one payment per origin and session -------------------------------
+# -- anubis: solved in a child process, one payment per origin and session ------------------
 
-def test_a_stopped_solve_ends_within_one_block():
-    stop = threading.Event()
-    done = []
+@pytest.mark.parametrize("difficulty, nonce, digest", [
+    (1, 26, "0d56d5ce616422904a584cf3735a45ae611817d96c4717b17369ef6778025848"),
+    (2, 252, "00e6fe2fa1d885b56b771f9f9098ddc018d72efb61c0e10367bb5a8b82289f6a"),
+    (3, 1322, "000213955c51ad382c14a1634987938c793bb005b6106a3943a16795b65227cd"),
+    (4, 93803, "00007e6516048fbcbdc5b9e74f8de7f539cba9503fba4c2b418ff2fc4e55d141"),
+])
+def test_the_proof_of_work_is_the_first_nonce_with_the_zeros(difficulty, nonce, digest):
+    # an odd difficulty ends on half a byte
+    assert run(anubis._solved("abc", difficulty)) == (nonce, digest)
 
-    def search():
+
+def test_a_proof_of_work_given_up_ends_its_child_process(monkeypatch):
+    # in a worker thread the search held the server's gil, and went on for
+    # minutes after the read that wanted it was given up
+    children, spawn = [], asyncio.create_subprocess_exec
+
+    async def spawned(*args, **kw):
+        children.append(await spawn(*args, **kw))
+        return children[-1]
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawned)
+
+    async def give_up():
+        solving = asyncio.ensure_future(anubis._solved("abc", 6))  # its first nonce is 37,196,346: minutes
         try:
-            anubis.solve("abc", 6, stop)  # about 17 million hashes: minutes
-        except anubis.Stopped:
-            done.append(time.monotonic())
+            while not children:
+                await asyncio.sleep(0.05)
+            await asyncio.sleep(0.3)
+            solving.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await solving
+            return children[0].returncode
+        finally:
+            for child in children:
+                if child.returncode is None:  # only when the kill is missing: no child outlives the test
+                    child.kill()
+                    await child.wait()
 
-    worker = threading.Thread(target=search, daemon=True)
-    worker.start()
-    time.sleep(0.05)
-    stopped = time.monotonic()
-    stop.set()
-    worker.join(5)
-    assert done and done[0] - stopped < 2
+    assert run(give_up()) is not None
 
 
 CHALLENGE = ('<html><script id="anubis_challenge" type="application/json">{"challenge": {"id": "c1", '
@@ -823,14 +853,14 @@ CHALLENGE = ('<html><script id="anubis_challenge" type="application/json">{"chal
 
 def test_one_anubis_payment_per_origin_and_session(monkeypatch):
     solves = []
-    real = anubis.solve
+    real = anubis._solved
 
-    def counted(data, difficulty, stop):
+    async def counted(data, difficulty):
         solves.append(data)
-        time.sleep(0.05)  # long enough for the second request to queue behind the first
-        return real(data, difficulty, stop)
+        await asyncio.sleep(0.05)  # long enough for the second request to queue behind the first
+        return await real(data, difficulty)
 
-    monkeypatch.setattr(anubis, "solve", counted)
+    monkeypatch.setattr(anubis, "_solved", counted)
     monkeypatch.setattr(anubis, "_paid", {})
     http = FakeHttp([Resp(302) for _ in range(4)])
 
@@ -964,3 +994,39 @@ def test_a_refresh_in_a_comment_inside_the_no_script_is_not_followed():
     # a browser never sees it; a copy of refresh_target's loop followed it (review 2026-11-28)
     commented = CONSENT_JS.replace("<noscript>", '<noscript><!-- <meta http-equiv="refresh" content="0;url=/old"> -->', 1)
     assert tolls.google_consent_fallback(CONSENT_JS_URL, commented) == ML_URL
+
+
+# -- google's consent page in front of a request through net.Http -------------------------
+
+# the real page is 650 to 880 kb (2026-11-27/28), far past TOLL_MAX_BYTES
+BIG_CONSENT = CONSENT_PAGE.replace("x" * 100000, "x" * 700000)
+
+
+def test_googles_consent_page_is_read_for_its_toll_up_to_a_megabyte():
+    # read up to TOLL_MAX_BYTES, it was never seen, and a request through net.Http got the page itself
+    assert net.toll_html(Resp(200, CONSENT_URL, BIG_CONSENT)) == BIG_CONSENT
+    assert net.toll_html(Resp(200, "https://www.google.com/travel/flights", BIG_CONSENT)) == ""
+    assert net.toll_html(Resp(200, CONSENT_URL, BIG_CONSENT + "x" * 400000)) == ""
+
+
+def test_a_paid_consent_is_asked_again_without_the_callers_own_socs():
+    # curl sends a caller's SOCS as a host-only cookie ahead of the one google's
+    # answer set, google reads the first, and the consent page came back
+    # (/travel/flights, 2026-11-27)
+    http = net.Http(config(), None, ".")
+    back = "https://www.google.com/search?q=x"
+
+    def save(method, url, kw):
+        http.session("google").cookies.set("SOCS", "CAISNQgDEitib3E", domain=".google.com")
+        return Resp(303, url, "", headers={"location": back})
+
+    sent = scripted(http, [Resp(200, CONSENT_URL, BIG_CONSENT), save,
+                           Resp(200, back, "<html>" + "<div>result</div>" * 3000 + "</html>")])
+    stand_ins = {"SOCS": "CAESHAgBEhIaAB", "CONSENT": "PENDING+987"}
+    resp = run(http.request("google", "GET", "https://www.google.com/search", lang="en", params={"q": "x"},
+                            cookies=stand_ins, check=False, warm=False))
+    assert "result" in resp.text and resp.weltsuche_notes == ["paid on the way: google consent page"]
+    (_, m1, _, k1), (_, m2, u2, _), (_, m3, u3, k3) = sent
+    assert (m1, k1["cookies"]) == ("GET", stand_ins)
+    assert (m2, u2) == ("POST", "https://consent.google.com/save")
+    assert (m3, u3, k3["cookies"]) == ("GET", back, {"CONSENT": "PENDING+987"})

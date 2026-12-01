@@ -13,10 +13,11 @@ LABEL_WIDTH = 18
 def _enable_windows_vt():
     """ansi escapes on a windows console (windows 10 and later). a pipe or
     file is not a console, and the reader on the other end handles escapes."""
-    if os.name != "nt":
+    # sys.platform, which type checkers narrow on, so ctypes.windll is known below
+    if sys.platform != "win32":
         return True
     try:
-        kernel32 = getattr(ctypes, "windll").kernel32
+        kernel32 = ctypes.windll.kernel32
         handle = kernel32.GetStdHandle(-11)  # STD_OUTPUT_HANDLE
         mode = ctypes.c_uint32()
         if not kernel32.GetConsoleMode(handle, ctypes.byref(mode)):

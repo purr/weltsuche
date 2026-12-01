@@ -30,7 +30,8 @@ GAP_S = 20.0
 # `time` as yandex's own operator date:>yyyymmdd (the date a page was added,
 # yandex's help "поиск по дате, языку и типу файла"), in the form dorks.py
 # writes for an after: date, so both paths agree. not checked on a results
-# page: the one try drew the captcha (2026-11-24)
+# page: the one try drew the captcha (2026-11-24), and so did one touch-page
+# request for "climate summit date:>20261123" (2026-11-30)
 PARAMS = {"time": ("day", "week", "month", "year")}
 # safe search, the family setting in yandex's `yp` cookie:
 # yp=<expiry>.sp.family:0 off, 1 moderate (the default), 2 family, with the
@@ -93,13 +94,21 @@ def dated(query, params):
     return f"{query} date:>{since_date(params['time']) - timedelta(days=1):%Y%m%d}"
 
 
+def site(lang):
+    return "https://yandex.ru" if lang in ("ru", "uk", "be", "kk") else "https://yandex.com"
+
+
+def query_params(query, lang, params):
+    """the query string of a search, sent by search() and opened by browser_url()."""
+    return {"text": dated(query, params), "lang": lang}
+
+
 async def search(http, query, lang, region, n, params=None):
-    host = "https://yandex.ru" if lang in ("ru", "uk", "be", "kk") else "https://yandex.com"
+    host = site(lang)
     family = safe_value(SAFE, params)
     cookies = {"yp": f"{int(time.time()) + 365 * 86400}.sp.family:{family}"} if family else None
     resp = await http.get(NAME, f"{host}/search/touch/", lang=lang, referer=host + "/", impersonate=IMPERSONATE,
-                          gap=GAP_S, params={"text": dated(query, params), "lang": lang}, cookies=cookies,
-                          check=False)
+                          gap=GAP_S, params=query_params(query, lang, params), cookies=cookies, check=False)
     return settle(resp, parse, query)[:n]
 
 
@@ -107,5 +116,4 @@ def browser_url(query, lang, region, params=None):
     """the desktop results page, for the real browser when this client is
     blocked (engines.run). the browser is a desktop firefox, and the desktop
     page is what one opens; `parse` reads its li.serp-item cards."""
-    host = "https://yandex.ru" if lang in ("ru", "uk", "be", "kk") else "https://yandex.com"
-    return f"{host}/search/?{urlencode({'text': dated(query, params), 'lang': lang})}"
+    return f"{site(lang)}/search/?{urlencode(query_params(query, lang, params))}"

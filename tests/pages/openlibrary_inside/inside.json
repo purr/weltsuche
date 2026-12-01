@@ -1,0 +1,170 @@
+{
+ "took": 772,
+ "timed_out": false,
+ "hits": {
+  "total": 5059,
+  "hits": [
+   {
+    "_id": "thomasmannsnovel0000weig|270943f2fd5af5c5ab815d48def213019c408379",
+    "highlight": {
+     "text": [
+      "are analyzed as follows:\n‘{{{Hans Castorp}}} konnte sich, wenn er “{{{Hans Castorp}}}, when he rose from\nvon einer",
+      "each other, each covet- ing the mastery over {{{Hans Castorp}}}, like God and the Devil in the medieval mysteries"
+     ]
+    },
+    "fields": {
+     "identifier": [
+      "thomasmannsnovel0000weig"
+     ],
+     "meta_title": [
+      "Thomas Mann's novel: Der Zauberberg"
+     ],
+     "meta_creator": [
+      "Weigand, Hermann J."
+     ],
+     "meta_year": [
+      1933
+     ],
+     "page_num": [
+      [
+       206
+      ]
+     ]
+    },
+    "edition": {
+     "key": "/books/OL59076981M",
+     "title": "Thomas Mann's novel",
+     "authors": [
+      {
+       "key": "/authors/OL2689708A",
+       "name": "Hermann J. Weigand"
+      }
+     ],
+     "ocaid": "thomasmannsnovel0000weig"
+    },
+    "availability": {
+     "status": "borrow_available",
+     "is_readable": false,
+     "is_lendable": true,
+     "is_printdisabled": true
+    }
+   },
+   {
+    "_id": "thomasmannundder0000na|82a3591b84759fefb91868bd9fb274e08f3c01fb",
+    "highlight": {
+     "text": [
+      "werden in und durch {{{Hans Castorp}}} als Mittel des Erzahlers geleistet. Indem {{{Hans Castorp}}} an fast allen auf",
+      "sichtbar macht, ist neben dem Er- zahler {{{Hans Castorp}}}. Wenn {{{Hans Castorp}}} in seinem Gedankentraum iiber Set-"
+     ]
+    },
+    "fields": {
+     "identifier": [
+      "thomasmannundder0000na"
+     ],
+     "meta_title": [
+      "Thomas Mann und der deutsche Bildungsroman"
+     ],
+     "meta_creator": [
+      "n/a"
+     ],
+     "meta_year": [
+      1967
+     ],
+     "page_num": [
+      [
+       290
+      ]
+     ]
+    }
+   },
+   {
+    "_id": "magicmountainde00mann|5f1e1061bac6ba6101d5e833d1a6b5360b5c2d5c",
+    "highlight": {
+     "text": [
+      "all.\nH.  T.  L.-P.\nForeword\nThe  story  of  {{{Hans  Castorp}}},  which  we  would  here  set  forth,  not on",
+      "grimly  onward  into  the  Alps  themselves.\n{{{Hans  Castorp}}}  —  such  was  the  young  man's  name  —  sat"
+     ]
+    },
+    "fields": {
+     "identifier": [
+      "magicmountainde00mann"
+     ],
+     "meta_title": [
+      "The magic mountain : der zauberberg"
+     ],
+     "meta_creator": [
+      "Mann, Thomas, 1875-1955",
+      "Lowe-Porter, H. T. (Helen Tracy), 1876-1963"
+     ],
+     "page_num": [
+      [
+       771
+      ]
+     ]
+    },
+    "edition": {
+     "key": "/books/OL13445361M",
+     "title": "The magic mountain",
+     "authors": [
+      {
+       "key": "/authors/OL22973A",
+       "name": "Thomas Mann"
+      }
+     ],
+     "ocaid": "magicmountainde00mann"
+    },
+    "availability": {
+     "status": "private",
+     "is_readable": false,
+     "is_lendable": false,
+     "is_printdisabled": true
+    }
+   },
+   {
+    "_id": "bwb_S0-BBE-416|1d1f84afb351d5d97dd759f7d1d81b52dc61d0e2",
+    "highlight": {
+     "text": [
+      "—capital!’” {{{Hans Castorp}}} laughed.\n“Her Christian name is Adriatica.”\n““Adriatica!”’ shouted {{{Hans Castorp}}}. ‘‘Priceless",
+      ":\nos as 7 i bre\nH\n“FORE W ORDF<\nThe story of {{{Hans Castorp}}}, which we would here set forth, not on his own"
+     ]
+    },
+    "fields": {
+     "identifier": [
+      "bwb_S0-BBE-416"
+     ],
+     "meta_title": [
+      "the magic mountain"
+     ],
+     "meta_creator": [
+      "thomas mann h. t. lowe-porter e& gonzalo fonseca"
+     ],
+     "meta_year": [
+      1924
+     ],
+     "page_num": [
+      [
+       754
+      ]
+     ]
+    },
+    "edition": {
+     "key": "/books/OL58696812M",
+     "title": "the magic mountain",
+     "authors": [
+      {
+       "key": "/authors/OL15319450A",
+       "name": "thomas mann h. t. lowe-porter e& gonzalo fonseca"
+      }
+     ],
+     "ocaid": "bwb_S0-BBE-416"
+    },
+    "availability": {
+     "status": "open",
+     "is_readable": true,
+     "is_lendable": false,
+     "is_printdisabled": false
+    }
+   }
+  ]
+ }
+}

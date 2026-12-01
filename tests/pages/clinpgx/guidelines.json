@@ -1,0 +1,39 @@
+{
+ "data": [
+  {
+   "objCls": "GuidelineAnnotation",
+   "id": "PA166104996",
+   "name": "Annotation of CPIC Clinical Guideline for codeine and CYP2D6",
+   "source": "CPIC",
+   "recommendation": true,
+   "relatedGenes": [
+    {
+     "objCls": "Gene",
+     "id": "PA128",
+     "symbol": "CYP2D6"
+    }
+   ],
+   "summaryMarkdown": {
+    "html": "<p>In the CPIC Dosing Guideline, alternate non-tramadol analgesics are recommended for CYP2D6 ultrarapid and poor metabolizers. A label recommended age- or weight-specific dose of codeine is warranted for CYP2D6 normal and intermediate metabolizers.</p>\n"
+   }
+  },
+  {
+   "objCls": "GuidelineAnnotation",
+   "id": "PA166104970",
+   "name": "Annotation of DPWG Clinical Guideline for codeine and CYP2D6",
+   "source": "DPWG",
+   "recommendation": true,
+   "relatedGenes": [
+    {
+     "objCls": "Gene",
+     "id": "PA128",
+     "symbol": "CYP2D6"
+    }
+   ],
+   "summaryMarkdown": {
+    "html": "<p>The Pharmacogenetics Working Group Guideline for codeine includes individual recommendations for cough or pain for CYP2D6 poor, intermediate, and ultrarapid metabolizer. In addition, for ultrarapid metabolizer, higher or lower doses and additional risk factors are taken into consideration.</p>\n"
+   }
+  }
+ ],
+ "status": "success"
+}

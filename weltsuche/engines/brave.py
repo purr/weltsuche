@@ -1,27 +1,31 @@
 """brave search, own index. country and safesearch travel as cookies.
 
 since 2026-11 brave links every organic hit through its own redirect,
-`/go/v1/<token>`, in the html and in the svelte payload alike; the token is
-encrypted (not base64 of the url) and the real address appears nowhere on the
-page. one GET of the redirect without following it answers 302 with the
-target in `Location` (measured 2026-11-24, ~0.1 s each), so the hits are
-resolved that way, all at once, as a browser's click would. a hit whose
-redirect does not answer keeps the absolute redirect url, which still leads
-to the page when fetched.
+`/go/v1/<token>`, in the html and in the svelte payload alike. the token is
+encrypted; the payload's `meta_url` holds only the host and a breadcrumb of
+the path, without the query string and at times the page's own breadcrumb
+titles instead. a browser with javascript never sends the token: a head
+script turns each link into `/go/v1#<token>` and resolves it with a wasm blind
+evaluation (meta url-cloak-wasm, seen 2026-11-30). a GET of `/go/v1/<token>`
+answers 302 to the target when a results page is its referer, and without one
+a 200 "check this link" page with the target in `a.destination`.
+
+the hits keep the absolute redirect url, unresolved. brave's http 429 is a
+captcha it schedules for the ip ("flagged as being suspicious"), and resolving
+the redirects made up to 7 requests of every search. what that costs: a brave
+hit has no known host (search.REDIRECTS), so it merges with no other engine's
+hit for the same page and drops out of a sites= search; files.resolve_redirect
+resolves one when it is opened, a single click.
 """
 
-import asyncio
-import logging
-import random
 from urllib.parse import urlencode
 
 from selectolax.lexbor import LexborHTMLParser
 from selectolax.parser import HTMLParser
 
+from .. import net
 from ..text import strip
-from .common import ParseError, safe_value, settle, text
-
-log = logging.getLogger("weltsuche.engines.brave")
+from .common import HitsResult, ParseError, find_correction, safe_value, settle, text
 
 NAME = "brave"
 HOME = "https://search.brave.com/"
@@ -49,7 +53,7 @@ def _snippet(node):
 
 def parse(html):
     """organic hits as dicts; `url` may still be a relative /go/v1/ redirect,
-    which `search` resolves."""
+    which `search` makes absolute."""
     tree = HTMLParser(html)
     hits = []
     for node in tree.css("div.snippet"):
@@ -78,54 +82,41 @@ def parse(html):
     return hits
 
 
-async def _resolve(http, href, referer, lang):
-    """the target of one /go/v1/ redirect, or its absolute url when the
-    redirect does not say."""
-    absolute = "https://search.brave.com" + href
-    try:
-        resp = await http.request(NAME, "GET", absolute, lang=lang, referer=referer, check=False,
-                                  allow_redirects=False, spaced=False)
-        location = resp.headers.get("location") or ""
-        if resp.status_code in (301, 302, 303, 307, 308) and location.startswith("http"):
-            return location
-        log.info("brave: redirect %s answered %d without a location", href[:40], resp.status_code)
-    except Exception as e:  # one hit's redirect must not cost the others; it keeps the redirect url
-        log.info("brave: redirect %s failed: %s: %s", href[:40], type(e).__name__, e)
-    return absolute
-
-
 PARAMS = {"time": ("day", "week", "month", "year")}
 # safe search, its `safesearch` cookie (strict, moderate, off); moderate is
 # brave's default and what is sent without a level
 SAFE = {"off": "off", "moderate": "moderate", "strict": "strict"}
 
 
-async def search(http, query, lang, region, n, params=None):
-    # "all" is brave's own setting for results from every country
-    cookies = {"country": region or "all", "safesearch": safe_value(SAFE, params) or "moderate", "useLocation": "0"}
+def query_params(query, params):
+    """the query string of a search, sent by search() and opened by browser_url()."""
     q = {"q": query, "source": "web"}
     if (params or {}).get("time"):
         q["tf"] = "p" + params["time"][0]  # pd, pw, pm, py
-    resp = await http.get(NAME, URL, lang=lang, referer=HOME, params=q, cookies=cookies, check=False)
-    hits = settle(resp, parse, query)[:n]
-    pending = [h for h in hits if h["url"].startswith(REDIRECT)]
-    if pending:
-        # one after the other with a short pause, and only the first few: ten
-        # redirects fired at once after every search turned into a 429 on the
-        # next search (2026-11-24). the rest keep the absolute redirect url,
-        # which still opens the page and which fetch follows
-        referer = str(resp.url)
-        for i, h in enumerate(pending):
-            if i >= RESOLVE_MAX:
-                h["url"] = "https://search.brave.com" + h["url"]
-                continue
-            if i:
-                await asyncio.sleep(random.uniform(0.15, 0.45))
-            h["url"] = await _resolve(http, h["url"], referer, lang)
+    return q
+
+
+async def search(http, query, lang, region, n, params=None):
+    # "all" is brave's own setting for results from every country
+    cookies = {"country": region or "all", "safesearch": safe_value(SAFE, params) or "moderate", "useLocation": "0"}
+    resp = await http.get(NAME, URL, lang=lang, referer=HOME, params=query_params(query, params), cookies=cookies,
+                          check=False)
+    if resp.status_code == 429 and "schedule a captcha" in (resp.text or ""):
+        # its 429 page says the ip is flagged for a captcha, which held 33 to
+        # 77 minutes (2026-11-30): a block, not a 600 s pause whose probes
+        # only kept running into it
+        raise net.Blocked(f"brave: captcha scheduled for this address (http 429 from {URL})")
+    corrected = find_correction(resp.text)
+    hits = HitsResult(settle(resp, parse, query)[:n])
+    hits.corrected = corrected
+    # no GET of the redirects here: a javascript browser never sends one, they
+    # made 3 to 7 requests of each search, and brave's captcha 429 fell on the
+    # ip after 25 to 55 requests within minutes to an hour, fresh sessions too
+    # (logs 2026-11-25 to 11-30, probes 2026-11-30)
+    for h in hits:
+        if h["url"].startswith(REDIRECT):
+            h["url"] = "https://search.brave.com" + h["url"]
     return hits
-
-
-RESOLVE_MAX = 6
 
 
 def browser_url(query, lang, region, params=None):
@@ -133,7 +124,4 @@ def browser_url(query, lang, region, params=None):
     (engines.run). its hits link through /go/v1/ there too; engines.run makes
     them absolute against the page, and such a redirect still opens the hit.
     the country rides in a cookie, which a url cannot set."""
-    q = {"q": query, "source": "web"}
-    if (params or {}).get("time"):
-        q["tf"] = "p" + params["time"][0]
-    return f"{URL}?{urlencode(q)}"
+    return f"{URL}?{urlencode(query_params(query, params))}"

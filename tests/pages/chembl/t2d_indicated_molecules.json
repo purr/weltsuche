@@ -1,0 +1,111 @@
+{
+ "molecules": [
+  {
+   "first_approval": 2013,
+   "max_phase": "4.0",
+   "molecule_chembl_id": "CHEMBL376359",
+   "molecule_properties": {
+    "alogp": "0.39",
+    "aromatic_rings": 2,
+    "full_molformula": "C18H21N5O2",
+    "full_mwt": "339.40",
+    "hba": 7,
+    "hbd": 1,
+    "heavy_atoms": 25,
+    "mw_freebase": "339.40",
+    "np_likeness_score": "-1.32",
+    "num_ro5_violations": 0,
+    "psa": "97.05",
+    "qed_weighted": "0.87",
+    "ro3_pass": "N",
+    "rtb": 3
+   },
+   "molecule_type": "Small molecule",
+   "pref_name": "ALOGLIPTIN"
+  },
+  {
+   "first_approval": 2010,
+   "max_phase": "4.0",
+   "molecule_chembl_id": "CHEMBL398435",
+   "molecule_properties": {
+    "alogp": "2.01",
+    "aromatic_rings": 3,
+    "full_molformula": "C23H28F2N6O4S",
+    "full_mwt": "522.58",
+    "hba": 11,
+    "hbd": 4,
+    "heavy_atoms": 36,
+    "mw_freebase": "522.58",
+    "np_likeness_score": "-0.87",
+    "num_ro5_violations": 2,
+    "psa": "138.44",
+    "qed_weighted": "0.23",
+    "ro3_pass": "N",
+    "rtb": 10
+   },
+   "molecule_type": "Small molecule",
+   "pref_name": "TICAGRELOR"
+  },
+  {
+   "first_approval": 2012,
+   "max_phase": "4.0",
+   "molecule_chembl_id": "CHEMBL429910",
+   "molecule_properties": {
+    "alogp": "1.84",
+    "aromatic_rings": 2,
+    "full_molformula": "C21H25ClO6",
+    "full_mwt": "408.88",
+    "hba": 6,
+    "hbd": 4,
+    "heavy_atoms": 28,
+    "mw_freebase": "408.88",
+    "np_likeness_score": "0.61",
+    "num_ro5_violations": 0,
+    "psa": "99.38",
+    "qed_weighted": "0.58",
+    "ro3_pass": "N",
+    "rtb": 6
+   },
+   "molecule_type": "Small molecule",
+   "pref_name": "DAPAGLIFLOZIN"
+  },
+  {
+   "first_approval": 2014,
+   "max_phase": "4.0",
+   "molecule_chembl_id": "CHEMBL2107841",
+   "molecule_properties": null,
+   "molecule_type": "Protein",
+   "pref_name": "ALBIGLUTIDE"
+  },
+  {
+   "first_approval": 2009,
+   "max_phase": "4.0",
+   "molecule_chembl_id": "CHEMBL4084119",
+   "molecule_properties": {
+    "alogp": null,
+    "aromatic_rings": null,
+    "full_molformula": "C172H265N43O51",
+    "full_mwt": "3751.26",
+    "hba": null,
+    "hbd": null,
+    "heavy_atoms": null,
+    "mw_freebase": "3751.26",
+    "np_likeness_score": null,
+    "num_ro5_violations": null,
+    "psa": null,
+    "qed_weighted": null,
+    "ro3_pass": null,
+    "rtb": null
+   },
+   "molecule_type": "Protein",
+   "pref_name": "LIRAGLUTIDE"
+  }
+ ],
+ "page_meta": {
+  "limit": 5,
+  "next": null,
+  "offset": 0,
+  "previous": null,
+  "total_count": 5
+ }
+}

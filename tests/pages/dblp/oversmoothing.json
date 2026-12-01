@@ -1,0 +1,147 @@
+{
+ "result": {
+  "query": "graph* neural* network* oversmoothing*",
+  "status": {
+   "@code": "200",
+   "text": "OK"
+  },
+  "time": {
+   "@unit": "msecs",
+   "text": "28.22"
+  },
+  "completions": {
+   "@total": "1",
+   "@computed": "1",
+   "@sent": "0"
+  },
+  "hits": {
+   "@total": "28",
+   "@computed": "28",
+   "@sent": "4",
+   "@first": "0",
+   "hit": [
+    {
+     "@score": "5",
+     "@id": "376419",
+     "info": {
+      "authors": {
+       "author": {
+        "@pid": "98/6406",
+        "text": "Mostafa Haghir Chehreghani"
+       }
+      },
+      "title": "On the Complexity of Optimal Graph Rewiring for Oversmoothing and Oversquashing in Graph Neural Networks.",
+      "venue": "CoRR",
+      "volume": "abs/2603.26140",
+      "year": "2026",
+      "type": "Informal and Other Publications",
+      "access": "open",
+      "key": "journals/corr/abs-2603-26140",
+      "doi": "10.48550/ARXIV.2603.26140",
+      "ee": "https://doi.org/10.48550/arXiv.2603.26140",
+      "url": "https://dblp.org/rec/journals/corr/abs-2603-26140"
+     },
+     "url": "URL#376419"
+    },
+    {
+     "@score": "4",
+     "@id": "104586",
+     "info": {
+      "authors": {
+       "author": [
+        {
+         "@pid": "379/8775",
+         "text": "Renbiao Wang"
+        },
+        {
+         "@pid": "67/1861-1",
+         "text": "Di Jin 0001"
+        },
+        {
+         "@pid": "228/2618",
+         "text": "Zhizhi Yu"
+        }
+       ]
+      },
+      "title": "Unifying heterophily and oversmoothing in graph neural networks via feature spectral diversity.",
+      "venue": "Inf. Sci.",
+      "volume": "746",
+      "pages": "123437",
+      "year": "2026",
+      "type": "Journal Articles",
+      "access": "closed",
+      "key": "journals/isci/WangJY26",
+      "doi": "10.1016/J.INS.2026.123437",
+      "ee": "https://doi.org/10.1016/j.ins.2026.123437",
+      "url": "https://dblp.org/rec/journals/isci/WangJY26"
+     },
+     "url": "URL#104586"
+    },
+    {
+     "@score": "4",
+     "@id": "276307",
+     "info": {
+      "authors": {
+       "author": [
+        {
+         "@pid": "98/4402",
+         "text": "Kaicheng Zhang"
+        },
+        {
+         "@pid": "310/1838",
+         "text": "Piero Deidda"
+        },
+        {
+         "@pid": "74/2160",
+         "text": "Desmond J. Higham"
+        },
+        {
+         "@pid": "136/5777",
+         "text": "Francesco Tudisco"
+        }
+       ]
+      },
+      "title": "Are we measuring oversmoothing in graph neural networks correctly?",
+      "venue": "ICLR",
+      "year": "2026",
+      "type": "Conference and Workshop Papers",
+      "access": "closed",
+      "key": "conf/iclr/ZhangDHT26",
+      "ee": "https://proceedings.iclr.cc/paper_files/paper/2026/hash/e830d5039c08492baff635fb8beac4a0-Abstract-Conference.html",
+      "url": "https://dblp.org/rec/conf/iclr/ZhangDHT26"
+     },
+     "url": "URL#276307"
+    },
+    {
+     "@score": "4",
+     "@id": "400888",
+     "info": {
+      "authors": {
+       "author": [
+        {
+         "@pid": "272/7699",
+         "text": "Md Sazzad Hossen"
+        },
+        {
+         "@pid": "150/4130",
+         "text": "Avimanyu Sahoo"
+        }
+       ]
+      },
+      "title": "Hierarchical Multi-Scale Graph Neural Networks: Scalable Heterophilous Learning with Oversmoothing and Oversquashing Mitigation.",
+      "venue": "CoRR",
+      "volume": "abs/2605.10975",
+      "year": "2026",
+      "type": "Informal and Other Publications",
+      "access": "open",
+      "key": "journals/corr/abs-2605-10975",
+      "doi": "10.48550/ARXIV.2605.10975",
+      "ee": "https://doi.org/10.48550/arXiv.2605.10975",
+      "url": "https://dblp.org/rec/journals/corr/abs-2605-10975"
+     },
+     "url": "URL#400888"
+    }
+   ]
+  }
+ }
+}

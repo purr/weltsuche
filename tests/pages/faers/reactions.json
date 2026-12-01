@@ -1,0 +1,50 @@
+{
+ "meta": {
+  "disclaimer": "Do not rely on openFDA to make decisions regarding medical care. While we make every effort to ensure that data is accurate, you should assume all results are unvalidated. We may limit or otherwise restrict your access to the API in line with our Terms of Service.",
+  "terms": "https://open.fda.gov/terms/",
+  "license": "https://open.fda.gov/license/",
+  "last_updated": "2026-10-28"
+ },
+ "results": [
+  {
+   "term": "DEATH",
+   "count": 272
+  },
+  {
+   "term": "OFF LABEL USE",
+   "count": 104
+  },
+  {
+   "term": "DIARRHOEA",
+   "count": 100
+  },
+  {
+   "term": "STOMATITIS",
+   "count": 82
+  },
+  {
+   "term": "ONYCHOLYSIS",
+   "count": 58
+  },
+  {
+   "term": "FATIGUE",
+   "count": 53
+  },
+  {
+   "term": "HYPERPHOSPHATAEMIA",
+   "count": 53
+  },
+  {
+   "term": "NAIL DISORDER",
+   "count": 53
+  },
+  {
+   "term": "DRY MOUTH",
+   "count": 46
+  },
+  {
+   "term": "NAIL DISCOLOURATION",
+   "count": 45
+  }
+ ]
+}

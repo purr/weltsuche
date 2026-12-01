@@ -5,7 +5,7 @@ import asyncio
 import logging
 from pathlib import Path
 
-from . import browser, engines, fetch, net, onion, search, settings, state
+from . import browser, engines, extractworker, fetch, net, onion, search, settings, state
 
 log = logging.getLogger("weltsuche.runtime")
 
@@ -22,9 +22,12 @@ class Runtime:
             raise settings.ConfigError("config: " + "; ".join(faults))
         self.config = config
         self.data_dir = Path(data_dir)
-        self.breakers = state.Breakers(self.data_dir / "state.json")
+        self.breakers = state.Breakers(self.data_dir / "state.db")
         self.cache = state.Cache(self.data_dir / "cache", int(config.CACHE_MAX_MB * 1e6))
         self.http = net.Http(config, self.breakers, self.data_dir / "cookies")
+        # the cache too: the reddit engine reads the frontend instance list
+        # that fetch keeps there (frontends.py) through the client it is handed
+        self.http.cache = self.cache
         # tor and the abuse list; the onion engines reach them through http
         self.onion = self.http.onion = onion.Onion(config, self.data_dir, self.http)
 
@@ -62,9 +65,16 @@ class Runtime:
                 log.warning("runtime: %d cancelled tasks still winding down after %.0f s; closing the sessions under them",
                             sum(not t.done() for t in flights), CLOSE_GRACE_S)
         try:
-            await self.http.close()
+            # an idle extraction worker lived on for EXTRACT_IDLE_S after the close
+            await extractworker.close_pool()
         finally:
             try:
-                await browser.close()
+                await self.http.close()
             finally:
-                await self.onion.close()
+                try:
+                    await browser.close()
+                finally:
+                    try:
+                        await self.onion.close()
+                    finally:
+                        await self.breakers.close()

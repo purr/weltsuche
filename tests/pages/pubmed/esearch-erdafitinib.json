@@ -1,0 +1,24 @@
+{
+ "header": {
+  "type": "esearch",
+  "version": "0.3"
+ },
+ "esearchresult": {
+  "count": "444",
+  "retmax": "4",
+  "retstart": "0",
+  "idlist": [
+   "31340094",
+   "34633784",
+   "32352704",
+   "40674532"
+  ],
+  "translationset": [
+   {
+    "from": "erdafitinib",
+    "to": "\"erdafitinib\"[Supplementary Concept] OR \"erdafitinib\"[All Fields]"
+   }
+  ],
+  "querytranslation": "\"erdafitinib\"[Supplementary Concept] OR \"erdafitinib\"[All Fields]"
+ }
+}

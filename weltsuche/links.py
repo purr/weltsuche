@@ -5,6 +5,7 @@ rescues and all, as raw html."""
 
 import asyncio
 import html as html_mod
+import json
 import re
 from urllib.parse import unquote, urljoin, urlsplit, urlunsplit
 
@@ -12,6 +13,7 @@ from selectolax.parser import HTMLParser
 
 from . import fetch as fetch_mod
 from . import formats
+from . import request as request_mod
 from .models import Link, LinksReply
 
 MAX_LINKS = 300
@@ -56,31 +58,79 @@ def backtracks(pattern):
     return False
 
 
-def matcher(match):
-    """(url, text) -> bool for `match`: a regular expression when it has the
-    marks of one (\\.pdf$, manual|handbuch), else plain words, any of which
-    the url or the link text contains (case-insensitive). ValueError for an
-    expression that backtracks (see backtracks)."""
-    if not match or not str(match).strip():
-        return lambda url, text: True
-    match = str(match).strip()
-    if re.search(r"[\\^$.|?*+()\[\]{}]", match):
-        try:
-            rx = re.compile(match, re.I)
-        except re.error:
-            rx = None  # not a valid expression: taken as words
-        if rx is not None:
-            if backtracks(match):
+# backtracks() misses quantifier chains and alternation (.*a.*b.*c.*\.pdf$ ran past 90 s on 900 characters,
+# (a|aa)+\.pdf$ is exponential): a regex match runs in request's child python (security review 2026-12-01)
+_MATCH_CHILD = """\
+import json, re, sys
+from urllib.parse import unquote
+rx = re.compile(json.loads(sys.stdin.buffer.readline()), re.I)
+hits = []
+for line in sys.stdin.buffer:
+    url, text = json.loads(line)
+    hits.append(bool(rx.search(url) or rx.search(unquote(url)) or rx.search(text)))
+sys.stdout.write(json.dumps(hits))
+"""
+
+
+class MatchStopped(Exception):
+    """a regex `match` that ran past request.FIND_TIMEOUT_S or failed in its
+    child; the message says why."""
+
+
+class Matcher:
+    """`match` as links, crawl and find_files filter by it: a regular
+    expression when it has the marks of one (\\.pdf$, manual|handbuch), else
+    plain words, any of which the url or the link text contains
+    (case-insensitive). ValueError for an expression that backtracks (see
+    backtracks)."""
+
+    def __init__(self, match):
+        self.text = str(match or "").strip()
+        self.regex = None
+        self.words = []
+        if not self.text:
+            return
+        if re.search(r"[\\^$.|?*+()\[\]{}]", self.text):
+            try:
+                re.compile(self.text, re.I)
+                self.regex = self.text
+            except re.error:
+                pass  # not a valid expression: taken as words
+        if self.regex is not None:
+            if backtracks(self.regex):
                 raise ValueError("it repeats a group that repeats inside, like (a+)+ or (\\w+\\s?)*, which can make "
                                  "the regular expression run for minutes on one link; write it without, e.g. "
                                  "\\.pdf$, \\.(pdf|xls)$ or manual|handbuch")
-            return lambda url, text: bool(rx.search(url) or rx.search(unquote(url)) or rx.search(text or ""))
-    words = [w.lower() for w in match.split() if w]
+            return
+        self.words = [w.lower() for w in self.text.split() if w]
 
-    def ok(url, text):
-        hay = f"{unquote(url)} {text or ''}".lower()
-        return any(w in hay for w in words)
-    return ok
+    async def which(self, pairs):
+        """[whether it matches] per (url, text) of `pairs`; MatchStopped for a
+        regex that did not end within request.FIND_TIMEOUT_S."""
+        if not self.text:
+            return [True] * len(pairs)
+        if self.regex is None:
+            return [any(w in f"{unquote(url)} {text or ''}".lower() for w in self.words) for url, text in pairs]
+        if not pairs:
+            return []
+        payload = json.dumps(self.regex).encode() + b"\n" + b"".join(
+            json.dumps([url, text or ""]).encode() + b"\n" for url, text in pairs)
+        try:
+            out = await request_mod.run_child(_MATCH_CHILD, payload)
+        except TimeoutError:
+            raise MatchStopped(f"match {self.text[:200]!r} stopped after {request_mod.FIND_TIMEOUT_S}s: the regular "
+                               f"expression backtracks on these links (a chain like .*a.*b, or a repeated "
+                               f"alternation like (a|aa)+); a narrower one (\\.pdf$, manual|handbuch) matches at "
+                               f"once") from None
+        except (request_mod.ChildUnstarted, request_mod.ChildFailed) as e:
+            raise MatchStopped(f"match {self.text[:200]!r} could not be run: {e}") from None
+        try:
+            hits = json.loads(out)
+        except ValueError:
+            hits = None
+        if not isinstance(hits, list) or len(hits) != len(pairs):
+            raise MatchStopped(f"match {self.text[:200]!r}: its child answered {len(out)} unreadable bytes")
+        return [bool(h) for h in hits]
 
 
 def _joined(base, href):
@@ -105,15 +155,14 @@ def _link_text(a):
     return text[:LINK_TEXT_CHARS]
 
 
-def extract(html, base, match=None, same_site=False):
+def extract(html, base, same_site=False):
     """(links, total, malformed) of a page: absolute http(s) urls of its
     a[href] and area[href] without fragments, each once with the first text
     that is not empty (an image link first, its text link after), filtered
-    by `match` (see matcher; ValueError for an expression that backtracks)
-    and `same_site`; `malformed` counts the hrefs that could not be read, a
-    <base> among them. <base href> counts only when it leads to http(s)."""
+    by `same_site`; `malformed` counts the hrefs that could not be read, a
+    <base> among them. <base href> counts only when it leads to http(s).
+    a `match` filters them afterwards (Matcher.which)."""
     tree = HTMLParser(html)
-    ok = matcher(match)
     malformed = 0
     page = base.split("#", 1)[0]
     base_tag = tree.css_first("base[href]")
@@ -141,8 +190,7 @@ def extract(html, base, match=None, same_site=False):
             continue  # a fragment of this very page
         if not texts.get(url):
             texts[url] = _link_text(a)
-    out = [Link(url=url, text=text) for url, text in texts.items()
-           if (not same_site or _same_site(url, base)) and ok(url, text)]
+    out = [Link(url=url, text=text) for url, text in texts.items() if not same_site or _same_site(url, base)]
     return out, len(texts), malformed
 
 
@@ -167,15 +215,20 @@ def base_of(reply, url):
 async def links(rt, url, match=None, same_site=False, max_links=100, sitemap=False, lang=None):
     max_links = max(1, min(int(max_links or 100), MAX_LINKS))
     try:
-        matcher(match)
+        ok = Matcher(match)
     except ValueError as e:
         return LinksReply(url=url, error=f"match {match!r} not used: {e}")
     if sitemap:
-        return await _sitemap(rt, url, match, max_links)
+        return await _sitemap(rt, url, ok, max_links)
     page = await fetch_mod.fetch(rt, url, lang, max_chars=SOURCE_MAX_CHARS, raw=True)
     if page.error:
         return LinksReply(url=url, error=page.error, notes=[*page.notes, *(f"tried {t}" for t in page.tried)])
-    found, total, malformed = await asyncio.to_thread(extract, page.text, base_of(page, url)[0], match, same_site)
+    found, total, malformed = await asyncio.to_thread(extract, page.text, base_of(page, url)[0], same_site)
+    try:
+        hits = await ok.which([(link.url, link.text) for link in found])
+    except MatchStopped as e:
+        return LinksReply(url=url, via=page.via, error=str(e))
+    found = [link for link, hit in zip(found, hits) if hit]
     notes = [f"{total} distinct links on the page, {len(found)} match"
              + (f", the first {max_links} shown (raise max_links, or narrow with match)" if len(found) > max_links else "")]
     if malformed:
@@ -219,7 +272,7 @@ def _sitemap_entries(xml):
     return (root.group(1).lower() if root else "urlset"), found
 
 
-async def _sitemap(rt, url, match, max_links):
+async def _sitemap(rt, url, ok, max_links):
     """the urls of a site's sitemap: robots.txt's Sitemap lines, else
     /sitemap.xml; a sitemap index is followed one level (SITEMAP_FILES of
     its children, those that match first). the walk reads several files, so
@@ -262,7 +315,6 @@ async def _sitemap(rt, url, match, max_links):
         maps = list(dict.fromkeys([*( [f"{root}{base}/sitemap.xml"] if base else []), root + "/sitemap.xml",
                                    root + "/sitemap_index.xml"]))
         notes.append(f"{why}; tried {', '.join(m.removeprefix(root) for m in maps)}")
-    ok = matcher(match)
     urls, seen_maps = [], set()
     queue = [(m, 0) for m in maps[:SITEMAP_FILES]]
     while queue:
@@ -289,17 +341,21 @@ async def _sitemap(rt, url, match, max_links):
             notes.append(f"{sm}: no <loc> entries (not a sitemap)")
             continue
         locs = [loc for loc, _ in entries]
+        if kind == "sitemapindex" and depth:
+            notes.append(f"{sm}: an index inside an index, not followed (fetch it with links(sitemap=true) on its url)")
+            continue
+        try:
+            hits = await ok.which([(loc, "") for loc in locs])
+        except MatchStopped as e:
+            return LinksReply(url=url, via=", ".join(sorted(seen_maps))[:300], error=str(e), notes=notes)
         if kind == "sitemapindex":
-            if depth:
-                notes.append(f"{sm}: an index inside an index, not followed (fetch it with links(sitemap=true) on its url)")
-                continue
-            matching = [loc for loc in locs if ok(loc, "")]
+            matching = [loc for loc, hit in zip(locs, hits) if hit]
             children = (matching or locs)[:SITEMAP_FILES]
             queue.extend((c, 1) for c in children)
             notes.append(f"{sm} is an index of {len(locs)} sitemaps"
-                         + (f", {len(matching)} match" if match else "") + f"; reading {', '.join(children)}")
+                         + (f", {len(matching)} match" if ok.text else "") + f"; reading {', '.join(children)}")
             continue
-        urls.extend((loc, lastmod) for loc, lastmod in entries if ok(loc, ""))
+        urls.extend(entry for entry, hit in zip(entries, hits) if hit)
     if not urls and not notes:
         notes.append("the sitemap lists no urls")
     found = {}

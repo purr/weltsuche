@@ -15,7 +15,8 @@ def to_hit(entry):
     author = (model.get("author_user_info") or {}).get("user_name", "")
     facts = [" ".join((article.get("brief_content") or "").split())[:200],
              f"{article.get('view_count', 0)} views", f"{article.get('digg_count', 0)} likes", f"by {author}" if author else ""]
-    return {"title": article.get("title") or "", "url": f"https://juejin.cn/post/{article.get('article_id')}",
+    # the id read strictly: an article without it was a hit linking post/None (test 2026-11-28)
+    return {"title": article.get("title") or "", "url": f"https://juejin.cn/post/{article['article_id']}",
             "snippet": " · ".join(f for f in facts if f)}
 
 
@@ -27,4 +28,6 @@ async def search(http, query, lang, region, n):
         if data.get("err_no"):
             # juejin reports a failure at http 200, as err_no and err_msg
             raise QueryError(f"juejin: {data.get('err_msg') or data['err_no']}")
-        return hits_of(NAME, data.get("data") or [], to_hit)
+        # read strictly: an empty answer has its data list too (seen 2026-11-28), so
+        # one without it is drift, not "no results"
+        return hits_of(NAME, data["data"], to_hit)

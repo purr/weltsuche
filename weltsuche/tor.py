@@ -1,21 +1,25 @@
 """tor, the way to onion services (onion.py). config.py's TOR picks the tor:
 
 - {} (the default): weltsuche's own. on first use it downloads the official
-  tor expert bundle (BUNDLE_VERSION, about 24 mb) from dist.torproject.org,
-  checks its sha256 against BUNDLES, unpacks it into tor/ in the data
-  directory and records what it did in tor/bundle.json. nothing to install.
+  tor expert bundle (BUNDLE_VERSION, 19 to 34 mb by platform) from
+  dist.torproject.org, checks its sha256 against BUNDLES, unpacks it into
+  tor/ in the data directory and records what it did in tor/bundle.json.
+  nothing to install.
 - {"command": [".../tor.exe", ...]}: a tor program of the caller's.
 - {"socks": "127.0.0.1:9150"}: a tor already running (tor browser's),
   started by its owner. weltsuche cannot see its bootstrap, and its port may
   take clear-web hosts, which onion.py never asks it for.
 
-a tor weltsuche starts is its child: it ends with weltsuche (proc.child_options)
-and opens no console window. it reads no torrc of anyone's, keeps its state in
-tor/data in the data directory (where it caches the network's directory
-between starts) and listens on a free port of 127.0.0.1 that takes onion
-services only (OnionTrafficOnly: tor itself refuses any other host, so no
-clear-web request can leave through an exit relay). it stops after IDLE_S
-without use and in `close`.
+a tor weltsuche starts is its child and opens no console window. it ends
+with weltsuche twice over: the system ends it (proc.child_options: the job
+object on windows, PR_SET_PDEATHSIG on linux), and tor itself exits within
+OWNER_CHECK_S once weltsuche's process is gone (__OwningControllerProcess).
+on macos, where proc.py has no tie, that check is the only one. it reads no
+torrc of anyone's, keeps its state in tor/data in the data directory (where
+it caches the network's directory between starts) and listens on a free port
+of 127.0.0.1 that takes onion services only (OnionTrafficOnly: tor itself
+refuses any other host, so no clear-web request can leave through an exit
+relay). it stops after IDLE_S without use and in `close`.
 
 curl_cffi speaks socks5h to it: the host name goes to tor as a name and is
 never looked up on this machine, so no .onion name reaches a dns resolver.
@@ -63,7 +67,8 @@ BUNDLES = {
 # where a version lives: dist keeps the current releases only, the archive
 # every one (both answered for 16.0.3 on 2026-11-25)
 BUNDLE_SOURCES = ("https://dist.torproject.org/torbrowser/{v}/", "https://archive.torproject.org/tor-package-archive/torbrowser/{v}/")
-# the windows x86_64 archive of 16.0.3 is about 24 mb; a body past this is no bundle
+# the archives of 16.0.3 are 19.1 mb (macos aarch64) to 33.8 mb (linux
+# x86_64), windows x86_64's 23.8 mb; a body past this is no bundle
 BUNDLE_MAX_BYTES = 64 << 20
 BUNDLE_RECORD_VERSION = 1
 
@@ -84,10 +89,19 @@ STARTING_RETRY_S = 15
 # over 25 s for two of four onion engines at once (2026-10-31 copy); a warm
 # one 1 to 14 s
 CONNECT_S = 45
+# how often tor looks for the process named by __OwningControllerProcess,
+# and exits once it is gone: every 15 s on every platform (tor's
+# src/lib/evloop/procmon.c, poll_interval_tv; man page: "Polling interval is
+# 15 seconds")
+OWNER_CHECK_S = 15
+# the most of one line of tor's output kept to explain a failed start; a
+# loader's line names two paths in the data folder
+PROBLEM_MAX_CHARS = 500
 # tor's log lines (Log notice stdout): "... [notice] Bootstrapped 45%
 # (requesting_descriptors): Asking for relay descriptors" (tor 0.4.9)
 _BOOTSTRAPPED = re.compile(r"Bootstrapped (\d+)%[^:]*: (.*)")
 _PROBLEM = re.compile(r"\[(?:warn|err)\] (.*)")
+_LOG_LINE = re.compile(r"\[(?:debug|info|notice|warn|err)\] ")
 # its first line: "[notice] Tor 0.4.9.16 (git-...) running on Windows 10 ..."
 _VERSION = re.compile(r"\[notice\] Tor (\d+(?:\.\d+)+\S*) .*running on")
 
@@ -394,8 +408,9 @@ class Tor:
         timeout = None if until is None else max(0.0, until - asyncio.get_running_loop().time())
         await asyncio.wait({task}, timeout=timeout)
         if not task.done():
-            raise Refusal(f"tor is downloading: first use fetches the tor expert bundle {BUNDLE_VERSION} (about 24 mb) "
-                          f"from dist.torproject.org; call again in {STARTING_RETRY_S} s, the download goes on meanwhile")
+            raise Refusal(f"tor is downloading: first use fetches the tor expert bundle {BUNDLE_VERSION} (19 to 34 mb by "
+                          f"platform) from dist.torproject.org; call again in {STARTING_RETRY_S} s, the download goes on "
+                          f"meanwhile")
         exe, note = task.result()
         if note:
             self._notice = note
@@ -416,7 +431,12 @@ class Tor:
                 "--ignore-missing-torrc",
                 "--DataDirectory", str(self.data_dir),
                 "--SocksPort", f"127.0.0.1:{port} OnionTrafficOnly",
-                "--ClientOnly", "1", "--AvoidDiskWrites", "1", "--Log", "notice stdout"]
+                "--ClientOnly", "1", "--AvoidDiskWrites", "1", "--Log", "notice stdout",
+                # tor's own tie to this process: it exits within
+                # OWNER_CHECK_S once this process is gone, also when the
+                # system's tie is missing or weltsuche was killed (tor
+                # 0.4.9.17 exited 7 s after its owner, seen 2026-11-28)
+                "__OwningControllerProcess", str(os.getpid())]
         program = Path(command[0])
         geoip = program.parent.parent / "data"
         if (geoip / "geoip").is_file():
@@ -424,16 +444,22 @@ class Tor:
             # system folder and warns
             argv += ["--GeoIPFile", str(geoip / "geoip"), "--GeoIPv6File", str(geoip / "geoip6")]
         options = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
-        if bundled and os.name != "nt":
-            # the bundle's tor finds its libraries beside it only through the
-            # loader's path (tor browser's start script sets the same);
-            # shortcut: not run on linux or macos yet, check there when it is
-            name = "DYLD_LIBRARY_PATH" if sys.platform == "darwin" else "LD_LIBRARY_PATH"
-            options["env"] = {**os.environ, name: str(program.parent)}
+        if bundled and platform_key()[0] == "linux":
+            # linux's tor has no rpath or runpath and needs libevent-2.1.so.7,
+            # libssl.so.3 and libcrypto.so.3 from its own folder; macos's
+            # loads @executable_path/libevent-2.1.7.dylib and needs no loader
+            # path (both read from the 16.0.3 bundles' binaries, 2026-11-28)
+            options["env"] = {**os.environ, "LD_LIBRARY_PATH": str(program.parent)}
         try:
             tie = proc.child_options()
         except OSError as e:
-            raise Refusal(f"refused: tor is not started, it would outlive weltsuche: {e}") from e
+            # macos has no system tie (proc.py), and windows none when
+            # proc.contain failed; refused here, tor never started there
+            # (found reading the code, 2026-11-28). its own check above
+            # still ends it with weltsuche
+            log.warning("tor: not tied to weltsuche by the system (%s); tor's own check ends it within %d s of "
+                        "weltsuche's end", e, OWNER_CHECK_S)
+            tie = {}
         try:
             child = await asyncio.create_subprocess_exec(
                 *argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **options, **tie)
@@ -449,8 +475,8 @@ class Tor:
         log.info("tor: started on port %d: %s", port, shlex.join(argv))
 
     async def _read_output(self, child, ready):
-        """tor's log lines: its version, its bootstrap and its warnings. ends
-        when tor does."""
+        """tor's output: its version, its bootstrap, its warnings and any
+        line that is not tor's own (the loader's). ends when tor does."""
         async for line in child.stdout:
             text = line.decode("utf-8", "replace").rstrip()
             log.debug("tor: %s", text)
@@ -468,7 +494,12 @@ class Tor:
                 continue
             problem = _PROBLEM.search(text)
             if problem:
-                self._problems.append(problem.group(1))
+                self._problems.append(problem.group(1)[:PROBLEM_MAX_CHARS])
+            elif text and not _LOG_LINE.search(text):
+                # no line of tor's own: the loader's when tor cannot start
+                # ("error while loading shared libraries", dyld's "Library not
+                # loaded"), which left a failed start saying "no warning"
+                self._problems.append(text[:PROBLEM_MAX_CHARS])
 
     async def _bootstrapped(self, wait_s):
         """return once tor is bootstrapped; Refusal when it ended, when its

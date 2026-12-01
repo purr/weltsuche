@@ -1,9 +1,10 @@
 """offline tests of the web, news, video, image and book engines. the direct
 google engine's html has the shape of google's basic page as an opera mini
 user agent got it on 2026-11-24 (class names, the /url?q=<token> links, the
-xpd cards), with made-up tokens; the news, video, image and book parsers read
-small answers captured live (tests/pages/<engine>/, trimmed to the fields the
-parser reads, tracking ids zeroed). no network.
+xpd cards), with made-up tokens; the other parsers read small answers captured
+live (tests/pages/<engine>/, trimmed to the fields the parser reads, tracking
+ids zeroed, and nothing left of where the visitor was), or markup written in
+the test where the live answer was a wall, as its comment says. no network.
 run: uv run --frozen pytest -q tests/test_engines_web.py"""
 
 import asyncio
@@ -12,14 +13,14 @@ import re
 from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
-from urllib.parse import unquote
+from urllib.parse import parse_qsl, unquote, urlencode, urlsplit
 
 import pytest
 from curl_cffi.requests.exceptions import DNSError
 
-from tests.helpers import GN_ID, GN_LINK, PAGES, Http, JsonResp, resp, run
+from tests.helpers import GN_ID, GN_LINK, PAGES, Http, JsonResp, QueueHttp, config, resp, run
+from weltsuche import anubis, net
 from weltsuche import engines as engines_mod
-from weltsuche import net
 from weltsuche.engines import (
     baidu,
     bilibili,
@@ -28,12 +29,15 @@ from weltsuche.engines import (
     bing_news,
     brave,
     common,
+    daum,
     duckduckgo,
-    google,
     google_news,
+    marginalia,
     naver,
     naver_blog,
     openlibrary,
+    seznam,
+    so360,
     startpage,
     wikipedia,
     yahoo,
@@ -117,6 +121,29 @@ def test_bing_news_parse():
     assert hits[0]["snippet"] == "Just imagine the ancient, Martian lava flowing. · Space on MSN · 2026-11-23 07:00 UTC"
     # the second item's description repeats its title
     assert hits[1]["snippet"] == "Bright Side on MSN · 2026-11-25 05:00 UTC"
+
+
+def test_bing_news_reads_a_german_feed():
+    # bing news rss for "Blasenkrebs Studie", setlang=de and cc=DE
+    # (2026-11-28): the answer's bytes, four of its eleven items kept, the
+    # tid= and click ids zeroed. utf-8 by its content type: a letter of
+    # latin-1 comes as a character reference (&#246;), a dash as its utf-8
+    # bytes, and its copyright sign as the text "\xc2\xa9"
+    raw = (PAGES / "bing_news" / "search-de.xml").read_bytes()
+    assert b"Ausl&#246;ser" in raw and "Blasenkrebs – wie".encode() in raw
+    hits = bing_news.parse(raw.decode("utf-8"))
+    assert [h["title"] for h in hits] == [
+        "Blasenkrebs durch Virus? Studie deckt bislang unbekannen Auslöser auf",
+        "CG Oncology: Phase-3-Studie bei intermediärem Risiko und hochgradigem Ta-Blasenkrebs erreicht primären Endpunkt",
+        "Muskelinvasiver Blasenkrebs: Keine gute Übereinstimmung zwischen klinischer und pathologischer Vollremission",
+        "Krankenhaus Hamburg: Blasenkrebs – wie Wohnort und Heilungschance zusammenhängen",
+    ]
+    assert hits[0]["url"] == ("https://www.morgenpost.de/ratgeber-wissen/article410655192/"
+                              "ursachen-blasenkrebs-forschung-studie-virus-ausloeser-praevention.html")
+    assert hits[0]["snippet"] == ("Blasenkrebs betrifft in Deutschland mehr Menschen, als viele annehmen Forscher "
+                                  "entdecken: Ein Virus könnte als möglicher ... · Morgenpost · 2025-12-17 06:35 UTC")
+    # a description that opens with the title says nothing more
+    assert hits[2]["snippet"] == "biermann-medizin.de · 2026-11-23 08:07 UTC"
 
 
 def test_bing_news_request():
@@ -336,142 +363,6 @@ def test_a_google_news_link_decodes_to_the_publishers_address():
         asyncio.run(google_news.publisher_url(Http("<html><body>consent</body></html>"), GN_LINK, "de"))
 
 
-def card(token, title, host, snippet):
-    return (f'<div><div data-hveid="CAgQAA"><div class="Gx5Zad xpd pkphOe EtOod"><div class="sHTlR lQigmf">'
-            f'<a href="/url?opi=89978449&amp;q={token}&amp;sa=U&amp;uoh=3&amp;ved=2ahTEST&amp;usg=AOvTEST" data-ved="2ahTEST">'
-            f'<div class="rdSCGb"><div class="pQyidf"><h3 class="zBAuLc l97dzf"><div class="ilUpNd UFvD1 aSRlid">{title}</div></h3></div>'
-            f'<div class="AKfAgb"><div class="ilUpNd BamJPe aSRlid XR4uSe">{host}</div></div></div></a></div>'
-            f'<div class="lQigmf"><div><div class="ilUpNd H66NU aSRlid"><span class="UK5aid MDvRSc">Jul 30, 2026</span>'
-            f'<span class="UK5aid MDvRSc"> · </span>{snippet}</div></div></div></div></div></div>')
-
-
-PAGE = ("<html><head><title>q - Google Search</title></head><body>"
-        '<div class="JKlLNc lQigmf"><a href="/url?opi=89978449&amp;q=https://support.google.com/websearch%3Fp%3Dai_overviews&amp;sa=U">'
-        "<span>Learn more</span></a></div>"
-        + card("CAESXAHEtoken1", "The State of Async Rust: Runtimes", "corrode.dev", "The only difference is the await keyword.")
-        + card("https://tokio.rs/tokio/tutorial", "Async in depth | Tokio", "tokio.rs", "Tokio is a runtime for writing reliable apps.")
-        + card("CAESlgEBtoken3", "Why are async runtimes so big? : r/rust", "www.reddit.com", "An async runtime doesn't have to be big.")
-        + "</body></html>")
-
-
-def test_parse_cards():
-    hits = google.parse(PAGE)
-    assert [h["title"] for h in hits] == ["The State of Async Rust: Runtimes", "Async in depth | Tokio",
-                                          "Why are async runtimes so big? : r/rust"]
-    # an opaque token stays an absolute google redirect (resolved later); a
-    # plain target is unwrapped at once; the ai-overview "learn more" link
-    # (no h3) is not a hit
-    assert hits[0]["url"].startswith("https://www.google.com/url?opi=89978449&q=CAESXAHEtoken1")
-    assert hits[1]["url"] == "https://tokio.rs/tokio/tutorial"
-    assert hits[0]["host"] == "corrode.dev"
-    assert "The only difference is the await keyword." in hits[0]["snippet"]
-    assert "Jul 30, 2026" in hits[0]["snippet"] and "corrode.dev" not in hits[0]["snippet"]
-
-
-def test_parse_no_results_and_refusals():
-    assert google.parse("<html><body><p>Your search - zzqx - did not match any documents.</p>" + "x" * 40000 + "</body></html>") == []
-    with pytest.raises(ParseError, match="update your browser"):
-        google.parse('<html><body><div class="RBdMVb">Update your browser</div><span>Your browser isn\'t supported anymore.</span></body></html>')
-    with pytest.raises(ParseError, match="no /url"):
-        google.parse("<html><body>" + "<div>nothing</div>" * 5000 + "</body></html>")
-
-
-def google_resp(status, text="", url=google.URL, location=None):
-    headers = {"location": location} if location else {}
-    return SimpleNamespace(status_code=status, text=text, url=url, headers=SimpleNamespace(get=lambda k, d=None: headers.get(k.lower(), d)))
-
-
-class FakeHttp:
-    def __init__(self, search_resp, redirects=None):
-        self.search_resp = search_resp
-        self.redirects = redirects or {}
-        self.gets, self.resolved = [], []
-
-    async def get(self, name, url, **kw):
-        self.gets.append((url, kw))
-        return self.search_resp
-
-    async def request(self, name, method, url, **kw):
-        self.resolved.append(url)
-        assert kw["allow_redirects"] is False and kw["spaced"] is False
-        loc = self.redirects.get(url.split("q=")[1].split("&")[0])
-        return google_resp(302, location=loc) if loc else google_resp(200, "a redirect notice without location")
-
-
-def test_search_resolves_tokens_and_sends_filters(monkeypatch):
-    async def no_sleep(_):
-        return None
-    monkeypatch.setattr(google.asyncio, "sleep", no_sleep)
-    http = FakeHttp(google_resp(200, PAGE, url=google.URL + "?q=x"),
-                    {"CAESXAHEtoken1": "https://corrode.dev/blog/async/",
-                     # google's own redirect notice: the target is its q
-                     "CAESlgEBtoken3": "https://www.google.com/url?q=https://www.reddit.com/r/rust/comments/abc/&sa=U"})
-    hits = asyncio.run(google.search(http, "rust async runtimes", "en", "us", 10, {"time": "week"}))
-    assert [h["url"] for h in hits] == ["https://corrode.dev/blog/async/", "https://tokio.rs/tokio/tutorial",
-                                        "https://www.reddit.com/r/rust/comments/abc/"]
-    assert all("host" not in h for h in hits)
-    url, kw = http.gets[0]
-    assert kw["params"]["tbs"] == "qdr:w" and kw["params"]["gl"] == "us" and kw["params"]["hl"] == "en"
-    assert kw["params"]["q"] == "rust async runtimes"  # dorks travel inside q untouched
-    assert "Opera Mini" in kw["extra_headers"]["User-Agent"] and kw["cookies"]["CONSENT"].startswith("PENDING")
-    assert kw["rotate"] is False and kw["check"] is False
-    assert len(http.resolved) == 2  # the plain target needed no request
-
-
-def test_notice_target():
-    notice = ('<html><head><title>Redirect Notice</title></head><body><a href="https://www.google.com/">Google</a>'
-              '<div>The previous page is sending you to <a href="https://smol.rs/docs/">https://smol.rs/docs/</a>.</div>'
-              '<a href="https://support.google.com/x">help</a></body></html>')
-    assert google.notice_target(notice) == "https://smol.rs/docs/"
-    refresh = '<html><head><meta http-equiv="Refresh" content="0;URL=\'https://docs.rs/smol\'"></head></html>'
-    assert google.notice_target(refresh) == "https://docs.rs/smol"
-    assert google.notice_target('<a href="/url?q=https://tokio.rs/&sa=U">x</a>') == "https://tokio.rs/"
-    assert google.notice_target("<html><body><a href='https://accounts.google.com/x'>sign in</a></body></html>") is None
-
-
-def test_search_reads_target_off_a_200_page(monkeypatch):
-    async def no_sleep(_):
-        return None
-    monkeypatch.setattr(google.asyncio, "sleep", no_sleep)
-
-    class Notice(FakeHttp):
-        async def request(self, name, method, url, **kw):
-            self.resolved.append(url)
-            return google_resp(200, '<html><body>sending you to <a href="https://corrode.dev/blog/async/">it</a></body></html>')
-
-    hits = asyncio.run(google.search(Notice(google_resp(200, PAGE, url=google.URL + "?q=x")), "rust async", "en", "", 10))
-    assert hits[0]["url"] == "https://corrode.dev/blog/async/"
-
-
-def test_search_keeps_redirect_when_resolution_fails(monkeypatch):
-    async def no_sleep(_):
-        return None
-    monkeypatch.setattr(google.asyncio, "sleep", no_sleep)
-    hits = asyncio.run(google.search(FakeHttp(google_resp(200, PAGE, url=google.URL + "?q=x")), "rust async", "en", "", 10))
-    assert hits[0]["url"].startswith("https://www.google.com/url?")
-
-
-def test_403_is_a_throttle_not_a_block():
-    with pytest.raises(net.RateLimited) as e:
-        asyncio.run(google.search(FakeHttp(google_resp(403, "<html>403. That's an error.</html>")), "x y z", "en", "", 10))
-    assert e.value.retry_after == google.RATE_REST_S and not isinstance(e.value, net.Unavailable)
-
-
-def test_sorry_redirect_is_a_block():
-    with pytest.raises(net.Blocked):
-        asyncio.run(google.search(FakeHttp(google_resp(200, "<html>unusual traffic</html>",
-                                                url="https://www.google.com/sorry/index?continue=x")), "x y z", "en", "", 10))
-
-
-def test_registered_as_dork_engine_in_deep():
-    from weltsuche import engines, search, settings
-    assert engines.MODULES["google"] is google
-    assert "google" in search.DORK_ENGINES
-    example = settings._keys(settings.EXAMPLE)
-    assert "google" in example["ENGINE_SETS"]["deep"]["*"]
-    assert "google" not in example["ENGINES_BY_LANG"]["*"]
-
-
 FIXTURES = Path(__file__).parent / "fixtures" / "engines"
 
 
@@ -507,6 +398,67 @@ def test_ddg_empty_page_is_no_results_and_a_page_without_the_block_is_drift():
     assert duckduckgo.parse(_ddg_page(hit + _DDG_END)) == [{"title": "E", "url": "https://e.org/", "snippet": "snip"}]
 
 
+def test_ddg_reads_its_results_page():
+    # the html endpoint's answer to "erdafitinib phase 3 trial" (2026-11-28):
+    # four of its ten results kept, the rut= click hashes and the vqd token zeroed
+    hits = duckduckgo.parse(page("duckduckgo/search.html"))
+    assert [h["url"] for h in hits] == [
+        "https://www.nejm.org/doi/full/10.1056/NEJMoa2308849",
+        "https://ascopubs.org/doi/10.1200/JCO.2023.41.17_suppl.LBA4619",
+        "https://pubmed.ncbi.nlm.nih.gov/42815410/",
+        "https://clinicaltrials.gov/study/NCT03390504",
+    ]
+    assert hits[0]["title"] == "Erdafitinib or Chemotherapy in Advanced or Metastatic Urothelial ..."
+    # the query's words come in <b> elements: "<b>phase</b> <b>3</b>" keeps its spaces
+    assert hits[0]["snippet"].startswith("We conducted a global phase 3 trial of erdafitinib as compared with")
+
+
+@pytest.mark.parametrize("query, sent", [
+    ("!w erdafitinib", "'!w' erdafitinib"),
+    ("erdafitinib !w", "erdafitinib '!w'"),
+    ("\\usepackage latex error", "'\\usepackage' latex error"),
+    ("latex \\frac fraction", "latex \\frac fraction"),
+    ("yahoo! finance", "yahoo! finance"),
+    ('"!important" css', '"!important" css'),
+])
+def test_ddg_quotes_what_it_would_take_for_a_jump(query, sent):
+    # unquoted, "!w erdafitinib" went on to en.wikipedia.org and a backslash
+    # on the first word to the first result (overleaf.com), whose pages the
+    # parser took for drift; quoted, both were results pages (seen live 2026-11-28)
+    http = Http(resp(200, page("duckduckgo/search.html"), duckduckgo.URL))
+    run(duckduckgo.search(http, query, "en", "us", 5))
+    assert http.sent[0][1]["params"]["q"] == sent
+    assert urlencode({"q": sent}) in duckduckgo.browser_url(query, "en", "us")
+
+
+def test_ddg_a_search_sent_on_to_another_site_is_the_query_not_drift():
+    article = "<html><body>" + "<p>an encyclopedia article</p>" * 400 + "</body></html>"
+    http = Http(resp(200, article, "https://en.wikipedia.org/wiki/Erdafitinib"))
+    with pytest.raises(QueryError, match="on to en.wikipedia.org"):
+        run(duckduckgo.search(http, "erdafitinib", "en", "us", 5))
+
+
+# duckduckgo's bot check on the html endpoint as other clients met it (2026-08
+# to 2026-11): the modal's words, and forms that post to anomaly.js, in a page
+# of about 14,000 characters (the tokens here made up). past 12,000 characters
+# net.classify reads no weak marker, so only the parser can tell it from drift
+DDG_ANOMALY = ('<!DOCTYPE html><html lang="en"><head><title>DuckDuckGo</title></head><body>'
+               '<div id="anomaly-modal" class="anomaly-modal__modal"><div class="anomaly-modal__title">Unfortunately, '
+               'bots use DuckDuckGo too.</div><div class="anomaly-modal__description">Please complete the following '
+               'challenge to confirm this search was made by a human.</div><div class="anomaly-modal__puzzle">Select '
+               'all squares containing a duck</div></div>'
+               '<form id="challenge-form" action="//duckduckgo.com/anomaly.js?sv=html&amp;cc=sre&amp;st=0&amp;gk=0'
+               '&amp;q=x&amp;r=use" method="POST"></form>'
+               f'<!--{"x" * 13500}--></body></html>')
+
+
+def test_ddg_anomaly_page_at_http_200_rests_the_engine():
+    # read as a results page it was markup drift, and nothing rested; at http
+    # 202 net.classify rests the engine already
+    with pytest.raises(net.RateLimited, match="anomaly page"):
+        run(duckduckgo.search(Http(resp(200, DDG_ANOMALY, duckduckgo.URL)), "x", "en", "us", 5))
+
+
 # -- yahoo -------------------------------------------------------------------------------
 
 def test_yahoo_refusals():
@@ -528,11 +480,326 @@ def test_yahoo_list_without_pager_is_no_results():
         yahoo.parse(empty.replace("</ol>", '</ol><div class="compPagination">2</div>'))
 
 
+def test_yahoo_reads_its_results():
+    # search.yahoo.com's answer to "erdafitinib phase 3 trial" (2026-11-28):
+    # three of its seven results, the click tokens of the r.search.yahoo.com
+    # links zeroed. the title is the h3's span.d-b, not the site's name and
+    # breadcrumb above it; the address is the link's RU= target
+    hits = yahoo.parse(page("yahoo/search.html"))
+    assert [(h["title"], h["url"]) for h in hits] == [
+        ("Erdafitinib or Chemotherapy in Advanced or Metastatic ...", "https://www.nejm.org/doi/full/10.1056/NEJMoa2308849"),
+        ("Phase 3 THOR study: Results of erdafitinib (erda) versus ...",
+         "https://ascopubs.org/doi/10.1200/JCO.2023.41.17_suppl.LBA4619"),
+        ("Full enrollment results from cohort 1 of the phase III ...", "https://pubmed.ncbi.nlm.nih.gov/42815410/"),
+    ]
+    assert hits[0]["snippet"].startswith("Oct 20, 2023 · We conducted a global phase 3 trial of erdafitinib")
+
+
+@pytest.mark.parametrize("name, url", [
+    ("empty.html", "https://search.yahoo.com/search"),
+    ("empty-de.html", "https://de.search.yahoo.com/search"),
+])
+def test_yahoo_pages_without_results_are_no_results(name, url):
+    # what yahoo answered a quoted query nothing matches (2026-11-28): the
+    # organic list holds answer boxes only, and the page has no pager and no
+    # "no results" words. cut to that list, padded back past the size at which
+    # a page without hits reads as drift (the real ones: 190 kb and more)
+    empty = page(f"yahoo/{name}").replace("</body>", f"<!--{'x' * 60000}--></body>")
+    assert yahoo.parse(empty) == []
+    assert run(yahoo.search(Http(resp(200, empty, url)), "x", "en", "us", 5)) == []
+
+
 def test_yahoo_safe_search_only_when_asked():
     http = Http(resp(200, "<html></html>", "https://search.yahoo.com/search"))
     run(yahoo.search(http, "x", "en", "us", 5, {"safe": "off"}))
     run(yahoo.search(http, "x", "en", "us", 5))
     assert http.sent[0][1]["params"]["vm"] == "p" and "vm" not in http.sent[1][1]["params"]
+
+
+# -- marginalia --------------------------------------------------------------------------
+
+class _KeptHttp(QueueHttp):
+    """QueueHttp that keeps each request's headers too."""
+
+    def __init__(self, *answers):
+        super().__init__(*answers)
+        self.headers = []
+
+    async def request(self, name, method, url, **kw):
+        self.headers.append(kw.get("extra_headers") or {})
+        return await super().request(name, method, url, **kw)
+
+
+def test_marginalia_asks_its_public_api_with_the_shared_key():
+    # the shape of its api's answer as its api page shows it (read 2026-11-30)
+    answer = {"query": "erdafitinib", "license": "CC-BY-NC-SA 4.0", "results": [
+        {"url": "https://example.org/erdafitinib.html", "title": "Erdafitinib notes",
+         "description": "A page on erdafitinib."}]}
+    http = _KeptHttp(_json(200, answer))
+    hits = run(marginalia.search(http, "erdafitinib", "en", "us", 5))
+    assert hits == [{"title": "Erdafitinib notes", "url": "https://example.org/erdafitinib.html",
+                     "snippet": "A page on erdafitinib."}]
+    assert http.sent == [("https://api2.marginalia-search.com/search", {"query": "erdafitinib", "count": 5})]
+    assert http.headers == [{"API-Key": "public"}]
+    # a key of one's own (MARGINALIA_API_KEY) goes in its place
+    http = _KeptHttp(_json(200, answer))
+    http.config = config(MARGINALIA_API_KEY="own-key-123")
+    run(marginalia.search(http, "erdafitinib", "en", "us", 5))
+    assert http.headers == [{"API-Key": "own-key-123"}]
+
+
+def test_marginalia_over_its_shared_key_limit_is_a_rate_limit():
+    # its older api answered 503 when the shared key was spent (api page, 2026-11-30)
+    with pytest.raises(net.RateLimited, match="api key is over its limit") as e:
+        run(marginalia.search(QueueHttp(_json(503, {"error": "busy"})), "x", "en", "us", 5))
+    assert not isinstance(e.value, net.Unavailable)
+    with pytest.raises(net.Unavailable):
+        run(marginalia.search(QueueHttp(_json(502, {})), "x", "en", "us", 5))
+
+
+def test_marginalia_answer_without_its_results_list_is_drift():
+    with pytest.raises(ParseError, match="another shape"):
+        run(marginalia.search(QueueHttp(_json(200, {"query": "x", "result": []})), "x", "en", "us", 5))
+    assert run(marginalia.search(QueueHttp(_json(200, {"query": "x", "results": []})), "x", "en", "us", 5)) == []
+
+
+def _json(status, obj):
+    text = json.dumps(obj)
+    return SimpleNamespace(status_code=status, text=text, url="https://api2.marginalia-search.com/search",
+                           content=text.encode(), headers=SimpleNamespace(get=lambda k, d=None: d),
+                           json=lambda: json.loads(text))
+
+
+# -- seznam ------------------------------------------------------------------------------
+
+def test_seznam_reads_its_results_without_their_notes():
+    # seznam's answer to "erdafitinib studie fáze 3" (2026-11-28), four of its
+    # ten results, the ids of the search and of its links zeroed. a result's
+    # description block holds its sitelinks, a shop's rating and the
+    # "Neobsahuje fáze / Musí obsahovat fáze" note of a query word the page
+    # lacks, and the snippets ended in them. the one page that holds every
+    # word (ema's epar) comes first; seznam ranked it second, after a page
+    # that lacks "fáze", and the page that lacks "erdafitinib" is off the topic
+    hits = seznam.parse(page("seznam/search.html"))
+    assert [h["url"] for h in hits] == [
+        "https://www.ema.europa.eu/cs/documents/product-information/balversa-epar-product-information_cs.pdf",
+        "https://drugslib.com/drugs/erdafitinib-5052/cs/",
+        "https://www.parentproject.cz/blog/prehled-z-vyzkumu-brezenduben-2019",
+        "https://www.lekarnaave.cz/pp-detail/5260790/balversa-3mg-tbl-flm-84-dk-no",
+    ]
+    assert hits[1]["title"] == "Použití erdafitinibu, vedlejší účinky a varování - cs"
+    assert hits[1]["snippet"] == "V klinických studiích někteří lidé reagovali na erdafitinib, ale jsou zapotřebí další studie."
+    assert hits[2]["snippet"] == ("Zdroj: https://musculardystrophynews.com/2019/04/05/"
+                                  "sareptas-casimersen-shows-promising-results-phase-3-trial/")
+    assert hits[3]["snippet"].startswith("Přípravek Balversa je určen k léčbě nádorových onemocnění, který obsahuje")
+    assert not any("Neobsahuje" in h["snippet"] or "spokojených" in h["snippet"] for h in hits)
+
+
+def test_seznam_puts_the_results_that_lack_more_query_words_after_the_others():
+    # the drugslib page marked as lacking two words, the others one or none
+    saved = page("seznam/search.html")
+    note = 'data-e-a="missing-word" href="/?sId=00000000000000000000&amp;sourceid=web&amp;q=erdafitinib+studie+%22f%C3%A1ze%22+3'
+    assert saved.count(note) == 1
+    twice = saved.replace(note, note + '&amp;thru=missingWord">fáze</a><a tabindex="0" ' + note, 1)
+    assert [h["url"].split("/")[2] for h in seznam.parse(twice)] == [
+        "www.ema.europa.eu", "www.parentproject.cz", "www.lekarnaave.cz", "drugslib.com"]
+
+
+# -- so360 -------------------------------------------------------------------------------
+
+def test_so360_reads_its_results():
+    # 360's answer to "厄达替尼 III期临床试验" (2026-11-28): three of its five web
+    # results and its image box, styles dropped, the so.com/link tokens and
+    # click hashes zeroed. a hit's address is its data-mdurl, not the so.com
+    # redirect; the image box is 360's own and no result; the snippet loses
+    # the domain and "反馈" (feedback) at its end
+    hits = so360.parse(page("so360/search.html"))
+    assert [(h["title"], h["url"]) for h in hits] == [
+        ("强生泛FGFR抑制剂厄达替尼国内获批上市;全球第2款PROTAC药物进入III期阶段_腾讯新闻", "https://news.qq.com/rain/a/20250114A045KA00"),
+        ("厄达替尼(博珂)的功效与作用,临床疗效分析【海得康海外医疗】", "https://www.headkonhc.com/edatini/71513.html"),
+        ("厄达替尼治疗尿路上皮癌效果如何?2025年最新临床数据_海得康海外新特药",
+         "https://www.headkonmed.com/headkonmed/vip_doc/30057907.html"),
+    ]
+    assert hits[0]["snippet"].endswith("的首个III期临床试验.1月13...")
+    assert hits[2]["snippet"].startswith("2025年8月21日 - 2025年公布的III期THOR试验是厄达替尼疗效的关键证据")
+
+
+# -- daum --------------------------------------------------------------------------------
+
+def test_daum_reads_its_web_collection():
+    # daum's answer to "얼다피티닙 3상 임상" (2026-11-28): its web collection
+    # (dc TWA) held six naver blog posts and an advert; three cards kept,
+    # thumbnails, share menus and click logs left out. a card's header links
+    # the blog's front page, which is no result
+    hits = daum.parse(page("daum/search.html"))
+    assert [(h["title"], h["url"]) for h in hits] == [
+        ("방광암 Bladder Cancer: 방광암 의료진·병원·약국·연구자 플랫폼 III", "https://blog.naver.com/juliaeyeinstitute/224450345781"),
+        ("[방광암] 전이성 요로상피암 파드셉 키트루다 1차 병용요법 및 부작용 관리", "https://blog.naver.com/apuda_korea/224338211824"),
+        ("얀센, 경구용 요로상피암 표적치료제 '발베사' 보험급여 적용 (3/1~)", "https://blog.naver.com/medifonews/224202352214"),
+    ]
+    assert hits[1]["snippet"].startswith("발버사(Balversa - 얼다피티닙)를 사용하는 근거가 됩니다.")
+
+
+# -- bing --------------------------------------------------------------------------------
+
+def test_bing_no_results_page():
+    # what bing answered "erdafitinib phase 3 trial" from this client on
+    # 2026-11-28 (duckduckgo, on bing's index, had ten results): its results
+    # list in the page's nesting, the rest of the page (the visitor's ip
+    # country and session ids in its scripts) left out
+    empty = page("bing/no-results.html")
+    assert bing.parse(empty) == []
+    assert run(bing.search(Http(resp(200, empty, bing.URL)), "erdafitinib phase 3 trial", "en", "us", 10)) == []
+    with pytest.raises(ParseError, match="no li.b_algo"):
+        bing.parse(empty.replace('class="b_no"', 'class="b_x"') + "<!--" + "x" * 20000 + "-->")
+
+
+def test_bing_reads_its_results_list():
+    # markup written after bing's results list (li.b_algo, the title in h2 a,
+    # the snippet in div.b_caption p): no real results page could be captured
+    # on 2026-11-28, bing gave this client its no-results page
+    wrapped = "https://www.bing.com/ck/a?!&amp;&amp;p=0&amp;u=a1aHR0cHM6Ly93d3cubmVqbS5vcmcvZG9pL2Z1bGwvMTAuMTA1Ni9ORUpNb2EyMzA4ODQ5&amp;ntb=1"
+    results = ('<ol id="b_results"><li class="b_algo"><div class="b_tpcn"><a class="tilk" href="https://www.nejm.org/">'
+               'NEJM</a></div><h2><a href="' + wrapped + '">Erdafitinib or Chemotherapy in Advanced or Metastatic '
+               'Urothelial Carcinoma</a></h2><div class="b_caption"><p class="b_lineclamp2">We conducted a global '
+               '<strong>phase 3 trial</strong> of erdafitinib.</p></div></li>'
+               '<li class="b_ad"><h2><a href="https://www.bing.com/aclk?ld=0">an advert</a></h2></li>'
+               '<li class="b_algo"><h2><a href="https://clinicaltrials.gov/study/NCT03390504">A Study of Erdafitinib'
+               '</a></h2><div class="b_caption"><p>A Phase 3 Study.</p></div></li></ol>')
+    assert bing.parse(results) == [
+        {"title": "Erdafitinib or Chemotherapy in Advanced or Metastatic Urothelial Carcinoma",
+         "url": "https://www.nejm.org/doi/full/10.1056/NEJMoa2308849",
+         "snippet": "We conducted a global phase 3 trial of erdafitinib."},
+        {"title": "A Study of Erdafitinib", "url": "https://clinicaltrials.gov/study/NCT03390504",
+         "snippet": "A Phase 3 Study."},
+    ]
+
+
+# -- startpage ---------------------------------------------------------------------------
+
+def test_startpage_toll_that_comes_back_after_paying_is_a_block(monkeypatch):
+    # what startpage answered one GET of its results page on 2026-11-28:
+    # anubis v1.26.4's toll (fast, difficulty 4) at http 200. its data scripts
+    # kept, the client's address in the challenge's metadata replaced, the
+    # challenge's id and random data zeroed. no payload, and not "no results"
+    toll = page("startpage/anubis.html")
+    assert anubis.detect(toll)
+    with pytest.raises(ParseError, match="no UIStartpage.AppSerpWeb payload"):
+        startpage.parse(toll)
+    paid = []
+
+    async def pay(http, name, url, html, lang):
+        paid.append(url)
+        return True
+
+    monkeypatch.setattr(anubis, "pay", pay)
+    monkeypatch.setattr(startpage, "_sc", {"code": "", "at": 0.0, "fields": {}})
+    http = QueueHttp(resp(200, toll, startpage.HOME), resp(200, toll, startpage.HOME))
+    with pytest.raises(net.Blocked, match="anubis challenge again right after paying it"):
+        run(startpage.search(http, "erdafitinib phase 3 trial", "en", "us", 5))
+    assert paid == [startpage.HOME] and len(http.sent) == 2
+
+
+@pytest.mark.parametrize("wall", [
+    # the captcha's query names the visitor's country and internet provider
+    # (bc=, bi=), which went into every reply and the eval logs (2026-11-28)
+    "https://www.startpage.com/sp/captcha?bc=DE&bi=Example+Provider+GmbH&be=1&bds_t=1764350000",
+    "https://www.startpage.com/sp/error-pages/blocked?bc=DE&bi=Example+Provider+GmbH",
+])
+def test_startpage_names_its_walls_without_their_query(monkeypatch, wall):
+    monkeypatch.setattr(startpage, "_sc", {"code": "", "at": 0.0, "fields": {}})
+    with pytest.raises(net.Blocked) as caught:
+        run(startpage.search(QueueHttp(resp(200, "<html></html>", wall)), "mona lisa", "en", "us", 5))
+    note = str(caught.value)
+    assert note.endswith(wall.split("?")[0]) and "?" not in note and "Provider" not in note
+    assert engines_mod.block_rest(f"blocked: {note}")
+
+
+class _ScriptHttp(Http):
+    """answers each request with the next of `answers`, recording (url, kw)."""
+
+    def __init__(self, *answers):
+        super().__init__(None)
+        self.answers = list(answers)
+
+    async def request(self, name, method, url, **kw):
+        self.sent.append((url, kw))
+        return self.answers.pop(0)
+
+
+_SP_HOME = ('<html><form id="search" action="/sp/search"><input type="hidden" name="sc" value="NEW">'
+            '<input type="hidden" name="t" value="device"></form></html>')
+_SP_BLOCKED = "https://www.startpage.com/sp/error-pages/blocked"
+
+
+def test_startpage_sends_a_search_its_stale_form_got_blocked_once_more_with_a_fresh_one(monkeypatch):
+    # a form code kept from an earlier search cost an hour's rest (2026-11-30)
+    monkeypatch.setattr(startpage, "_sc", {"code": "OLD", "at": 1e12, "fields": {}})
+    monkeypatch.setattr(startpage.time, "time", lambda: 1e12)
+    http = _ScriptHttp(resp(200, "<html></html>", _SP_BLOCKED), resp(200, _SP_HOME, startpage.HOME),
+                       resp(200, "<html>no results</html>", startpage.URL))
+    assert run(startpage.search(http, "mona lisa", "en", "us", 5)) == []
+    assert [(url, kw.get("data", {}).get("sc")) for url, kw in http.sent] == [
+        (startpage.URL, "OLD"), (startpage.HOME, None), (startpage.URL, "NEW")]
+    # the search is a POST that changes nothing: walled, it goes out under the other profiles
+    assert all(kw["idempotent"] for _, kw in http.sent)
+
+
+def test_startpage_rests_when_a_fresh_form_is_blocked_too(monkeypatch):
+    monkeypatch.setattr(startpage, "_sc", {"code": "", "at": 0.0, "fields": {}})
+    http = _ScriptHttp(resp(200, _SP_HOME, startpage.HOME), resp(200, "<html></html>", _SP_BLOCKED))
+    with pytest.raises(net.Blocked, match="startpage refused the search"):
+        run(startpage.search(http, "mona lisa", "en", "us", 5))
+    assert len(http.sent) == 2
+
+
+def test_brave_search_sends_no_redirect_requests():
+    # the redirects resolved per search brought brave's captcha 429 on the ip (2026-11-30)
+    snippets = "".join(f'<div class="snippet" data-type="web"><a href="/go/v1/t{i}"><div class="title">tokio {i}'
+                       f'</div></a></div>' for i in range(3))
+    plain = '<div class="snippet" data-type="web"><a href="https://plain.example/"><div class="title">p</div></a></div>'
+    http = _ScriptHttp(resp(200, f"<html><body>{snippets}{plain}</body></html>", brave.URL))
+    hits = run(brave.search(http, "tokio", "en", "us", 5))
+    assert [h["url"] for h in hits] == ["https://search.brave.com/go/v1/t0", "https://search.brave.com/go/v1/t1",
+                                        "https://search.brave.com/go/v1/t2", "https://plain.example/"]
+    assert len(http.sent) == 1
+
+
+def test_braves_captcha_429_is_a_block():
+    # its 429 page: "flagged as being suspicious and Brave Search decided to schedule a captcha" (2026-11-30)
+    page = "<html><body><p>... Brave Search decided to schedule a captcha ...</p></body></html>"
+    with pytest.raises(net.Blocked, match="captcha scheduled"):
+        run(brave.search(QueueHttp(resp(429, page, brave.URL)), "x", "en", "us", 5))
+    # a plain 429 stays a rate limit
+    with pytest.raises(net.RateLimited):
+        run(brave.search(QueueHttp(resp(429, "<html>too many</html>", brave.URL)), "x", "en", "us", 5))
+
+
+# -- yandex ------------------------------------------------------------------------------
+
+def test_yandex_reads_its_cards():
+    # markup written after the parser's reading of the touch page (div.serp-item
+    # cards, a.OrganicTitle-Link, .OrganicTextContentSpan): its one live search
+    # of 2026-11-28 drew the captcha. a page yandex's translator shows is the
+    # page itself; alice's answer is no result
+    cards = ('<html><body><div class="serp-item"><a class="OrganicTitle-Link" href="https://tr-page.yandex.ru/translate?'
+             'lang=en-ru&amp;url=https%3A%2F%2Fwww.example.org%2Ferdafitinib"><h2>Эрдафитиниб: исследование III фазы</h2></a>'
+             '<div class="OrganicTextContentSpan">Рандомизированное исследование.</div></div>'
+             '<div class="serp-item"><a class="OrganicTitle-Link" href="https://yandex.ru/alice?q=x"><h2>Алиса</h2></a></div>'
+             '</body></html>')
+    assert yandex.parse(cards) == [{"title": "Эрдафитиниб: исследование III фазы", "url": "https://www.example.org/erdafitinib",
+                                    "snippet": "Рандомизированное исследование."}]
+    assert yandex.parse(f"<html><body><p>По вашему запросу ничего не нашлось</p>{'<p>x</p>' * 3000}</body></html>") == []
+    with pytest.raises(ParseError, match="no .serp-item"):
+        yandex.parse(f"<html><body>{'<p>x</p>' * 3000}</body></html>")
+
+
+def test_yandex_captcha_redirect_is_a_block():
+    # where the touch page sent "эрдафитиниб исследование III фазы" on
+    # 2026-11-28 (its tokens made up here)
+    captcha = resp(200, "<html><body><form>...</form></body></html>", "https://yandex.ru/showcaptchafast?d=0&retpath=0")
+    with pytest.raises(net.Blocked, match="challenge redirect"):
+        run(yandex.search(Http(captcha), "эрдафитиниб исследование III фазы", "ru", "ru", 5))
 
 
 # -- naver -------------------------------------------------------------------------------
@@ -549,9 +816,44 @@ def test_naver_reads_the_integrated_page():
 
 
 def test_naver_blog_reads_the_blog_tab():
+    # the blog tab's answer to "얼다피티닙 3상 임상" (2026-11-28), three of its
+    # thirty posts kept (keep menus and buttons dropped): two naver blogs and
+    # a tistory post, whose links are marked .cblg where naver's are .nblg;
+    # read by .nblg alone, two of the thirty, tistory's, were lost. the blogs'
+    # own name links and the image links ("새 창 열림" alone) are no title or snippet
+    hits = naver_blog.parse(page("naver_blog/search.html"))
+    assert [(h["title"], h["url"]) for h in hits] == [
+        ("요로상피암에서 생존율에 미치는 얼다피티닙 (Erdafitinib, 발베사 Balversa)의 효과",
+         "https://blog.naver.com/sjloveu2/223276370020"),
+        ("얀센, 경구용 요로상피암 표적치료제 '발베사' 보험급여 적용 (3/1~)", "https://blog.naver.com/medifonews/224202352214"),
+        ("희귀의약품 지정에 관한 규정 2021-001호 2021.1.4", "https://kimyakuk.tistory.com/15624572"),
+    ]
+    assert hits[0]["snippet"].startswith("얼다피티닙 (Erdafitinib, 발베사 Balversa)과 화학요법을 비교한 글로벌 3상 임상시험")
+    assert hits[2]["snippet"].startswith("카르시노이드 종양과 관련하여 일어나는 조홍 및 설사와 같은 임상증상의 치료")
+    assert not any("새 창 열림" in h["title"] + h["snippet"] for h in hits)
+
+
+def test_naver_blog_reads_every_post_of_a_whole_blog_tab():
+    # a whole blog tab, captured 2026-11-25 (gitignored): thirty posts, each with its title and snippet
     hits = naver_blog.parse(_capture("naver-blog.html"))
-    assert len(hits) == 30 and all(h["url"].startswith("https://blog.naver.com/") for h in hits)
-    assert hits[0]["title"] == "모나리자 화가 이름, 다빈치? 나라와 소개까지 정리"
+    assert len({h["url"] for h in hits}) == 30 and all(h["title"] and h["snippet"] for h in hits)
+
+
+def test_naver_blog_keeps_the_page_order_across_both_marks():
+    # lexbor's css("a, b") returns every match of a before any of b (measured
+    # 2026-11-28): a selector list put tistory's posts behind naver's own
+    post = ('<a data-heatmap-target="articleSourceJSX_title" href="https://{host}/">the blog\'s name</a>'
+            '<a data-heatmap-target="{mark}" href="https://{host}/{n}">post {n}</a>'
+            '<a data-heatmap-target="{mark}" href="https://{host}/{n}">snippet {n}</a>')
+    page = ('<div data-meta-ssuid="review">' + post.format(host="a.tistory.com", mark=".cblg", n=1)
+            + post.format(host="blog.naver.com/b", mark=".nblg", n=2) + "</div>")
+    assert naver_blog.parse(page) == [{"title": "post 1", "url": "https://a.tistory.com/1", "snippet": "snippet 1"},
+                                      {"title": "post 2", "url": "https://blog.naver.com/b/2", "snippet": "snippet 2"}]
+    # the web tab reads its own mark alone
+    assert naver.parse(page) == []
+    full = page.replace("</div>", "<p>a line of the page</p>" * 1000 + "</div>")
+    with pytest.raises(ParseError, match=r"^no a\[data-heatmap-target\] of \.link in a web/review section on a full page$"):
+        naver.parse(full)
 
 
 def test_naver_skips_boxes_outside_the_result_lists_and_styled_meta_lines():
@@ -582,13 +884,6 @@ def test_brave_hitless_page_reads_only_visible_text():
     with pytest.raises(ParseError):
         brave.parse(f"<html><body>{_NESTED}{'<p>y</p>' * 5000}</body></html>")
     assert brave.parse(f"<html><body>{_NESTED}<p>No results found</p></body></html>") == []
-
-
-def test_google_hitless_page_reads_only_visible_text():
-    with pytest.raises(ParseError):
-        google.parse("<html><body><noscript><p>did not match any documents</p><noscript>x</noscript></noscript>"
-                     f"{'<p>y</p>' * 5000}</body></html>")
-    assert google.parse(f"<html><body>{_NESTED}<p>Your search did not match any documents.</p></body></html>") == []
 
 
 def test_brave_safe_search_cookie():
@@ -629,6 +924,71 @@ def test_the_default_level_moderate_sends_what_was_sent_before():
     http = Http(resp(200, "<html></html>", "https://search.yahoo.com/search"))
     run(yahoo.search(http, "x", "en", "us", 5, moderate))
     assert http.sent[0][1]["params"] == {"p": "x", "ei": "UTF-8", "nojs": "1"}
+
+
+# -- what the real browser opens ---------------------------------------------------------
+
+# the parameters only search() sends: how many results, and no script for this client
+SEARCH_ONLY = {"baidu": ("rn", "tn"), "bing": ("count", "first"), "yahoo": ("nojs",)}
+BROWSER_CASES = [("rust async", "en", "us", None), ("mona lisa", "de", "de", {"time": "week"}),
+                 ("x y", "en", "", {"time": "day", "safe": "off"}),
+                 ("北京 天气", "zh", "cn", {"time": "year", "safe": "strict"})]
+
+
+@pytest.fixture
+def frozen_clock(monkeypatch):
+    monkeypatch.setattr(baidu.time, "time", lambda: 1_790_000_000.5)
+    monkeypatch.setattr(yandex, "since_date", lambda value: date(2026, 11, 17))
+
+
+def _sent(mod, query, lang, region, params):
+    http = Http(resp(200, "<html></html>", getattr(mod, "URL", "https://search.yahoo.com/search")))
+    run(mod.search(http, query, lang, region, 10, *(() if mod is so360 else (params,))))
+    return list(http.sent[-1][1]["params"].items())
+
+
+@pytest.mark.parametrize("mod", [baidu, bing, brave, duckduckgo, so360, yahoo, yandex], ids=lambda m: m.NAME)
+def test_browser_url_opens_the_query_search_sends(frozen_clock, mod):
+    for query, lang, region, params in BROWSER_CASES:
+        sent = [(k, str(v)) for k, v in _sent(mod, query, lang, region, params) if k not in SEARCH_ONLY.get(mod.NAME, ())]
+        assert parse_qsl(urlsplit(mod.browser_url(query, lang, region, params)).query) == sent, (mod.NAME, query)
+
+
+def test_browser_urls_of_a_dated_search(frozen_clock):
+    args = ("mona lisa", "de", "de", {"time": "week"})
+    # where the parameters only search() sends sit among the others
+    assert _sent(baidu, *args) == [("wd", "mona lisa"), ("ie", "utf-8"), ("rn", 10), ("tn", "baidu"),
+                                   ("gpc", "stf=1789395200,1790000000|stftype=1")]
+    assert _sent(bing, *args) == [("q", "mona lisa"), ("setlang", "de"), ("count", 10), ("first", 1), ("FORM", "QBLH"),
+                                  ("cc", "DE"), ("mkt", "de-DE"), ("filters", 'ex1:"ez2"')]
+    assert _sent(yahoo, *args) == [("p", "mona lisa"), ("ei", "UTF-8"), ("nojs", "1"), ("btf", "w")]
+    assert baidu.browser_url(*args) == ("https://www.baidu.com/s?wd=mona+lisa&ie=utf-8"
+                                        "&gpc=stf%3D1789395200%2C1790000000%7Cstftype%3D1")
+    assert bing.browser_url(*args) == ("https://www.bing.com/search?q=mona+lisa&setlang=de&FORM=QBLH&cc=DE&mkt=de-DE"
+                                       "&filters=ex1%3A%22ez2%22")
+    assert brave.browser_url(*args) == "https://search.brave.com/search?q=mona+lisa&source=web&tf=pw"
+    assert duckduckgo.browser_url(*args) == "https://html.duckduckgo.com/html/?q=mona+lisa&kl=de-de&df=w"
+    assert so360.browser_url(*args) == "https://www.so.com/s?q=mona+lisa"
+    assert yahoo.browser_url(*args) == "https://de.search.yahoo.com/search?p=mona+lisa&ei=UTF-8&btf=w"
+    assert yandex.browser_url(*args) == "https://yandex.com/search/?text=mona+lisa+date%3A%3E20261116&lang=de"
+    assert startpage.browser_url(*args) == ("https://www.startpage.com/sp/search?query=mona+lisa&cat=web"
+                                            "&language=deutsch&lui=deutsch&with_date=w")
+
+
+def test_startpage_posts_the_browser_urls_fields_with_its_form(monkeypatch):
+    # the form's own fields first, then the query's; the sc code where the url names the web category
+    monkeypatch.setattr(startpage, "_sc", {"code": "SC", "at": 1e12, "fields": {"t": "device", "extra": "1"}})
+    monkeypatch.setattr(startpage.time, "time", lambda: 1e12)
+    http = Http(resp(200, "<html></html>", startpage.URL))
+    with pytest.raises(ParseError):
+        run(startpage.search(http, "mona lisa", "de", "de", 10, {"time": "week", "safe": "strict"}))
+    assert list(http.sent[0][1]["data"].items()) == [
+        ("t", "device"), ("segment", "startpage.udog"), ("cat", "web"), ("abd", "0"), ("abe", "0"), ("abp", "0"),
+        ("hsrc", "control-hero"), ("extra", "1"), ("query", "mona lisa"), ("sc", "SC"), ("language", "deutsch"),
+        ("lui", "deutsch"), ("with_date", "w"), ("qadf", "heavy")]
+    assert startpage.browser_url("mona lisa", "de", "de", {"time": "week", "safe": "strict"}) == (
+        "https://www.startpage.com/sp/search?query=mona+lisa&cat=web&language=deutsch&lui=deutsch&with_date=w"
+        "&qadf=heavy")
 
 
 # -- wikipedia ---------------------------------------------------------------------------

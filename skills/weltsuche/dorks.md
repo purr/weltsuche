@@ -39,11 +39,11 @@ asked there.
 | operator | startpage | google | ddg | brave | bing | yahoo | yandex | baidu | so360 | naver | daum | seznam | marginalia | wiki |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | `site:` | ok 1.00 | ok 1.00 | ok 1.00 | ok 1.00 | ? | ok 1.00 | ? | ? (captcha 2026-10-03) | ok 1.00 | ok 1.00 | ok 1.00 | ok 1.00 | ok 1.00 | breaks |
-| `-site:` | ok 1.00 | · | ok 1.00 | · | ? | ok 1.00 | ? | · | ok 1.00 | ok 0.00* | ign 0.50* | ok 0.00* | ok | · |
-| `filetype:pdf` | ok 0.90 | ? | ok 1.00 | ok 0.83 | ? | ok 1.00 (de 1.00*) | ? | ? | ign 0.00 | ign 0.00 | ign 0.00* | ok 0.89 (cs 0.80*) | ign 0.00 | · |
-| `ext:pdf` | part 0.60 | · | breaks | ok 1.00 | ? | breaks | · | · | · | · | · | · | · | · |
-| `intitle:` | ok 1.00 (0.20) | ? | breaks 0.00 (0.40) | ? | ? | breaks 0.00 (0.71; de 0.00 (0.14)*) | ? | ok 1.00 (0.43) | ok 1.00 (0.43) | breaks | · | · | · | ok |
-| `inurl:` | ? | ? | ign 0.30 (0.30) | ? | ? | breaks | ? | ? | breaks | · | · | · | · | · |
+| `-site:` | ok 1.00 | ok 1.00 | ok 1.00 | · | ? | ok 1.00 | ? | · | ok 1.00 | ok 0.00* | ign 0.50* | ok 0.00* | ok | · |
+| `filetype:pdf` | ok 0.90 | ok 1.00 | ok 1.00 | ok 0.83 | ? | ok 1.00 (de 1.00*) | ? | ? | ign 0.00 | ign 0.00 | ign 0.00* | ok 0.89 (cs 0.80*) | ign 0.00 | · |
+| `ext:pdf` | part 0.60 | ok 1.00 | breaks | ok 1.00 | ? | breaks | · | · | · | · | · | · | · | · |
+| `intitle:` | ok 1.00 (0.20) | ok 1.00 (0.60) | breaks 0.00 (0.40) | ? | ? | breaks 0.00 (0.71; de 0.00 (0.14)*) | ? | ok 1.00 (0.43) | ok 1.00 (0.43) | breaks | · | · | · | ok |
+| `inurl:` | ? | ign 0.30 (0.40) | ign 0.30 (0.30) | ? | ? | breaks | ? | ? | breaks | · | · | · | · | · |
 | `intext:` | ? | · | ans | · | ? | ans | · | · | · | · | · | · | · | · |
 | `inbody:` | · | · | breaks | ? | ? | breaks | · | · | · | · | · | · | · | · |
 | `"phrase"` | ? | ? | ok, strict | ? | · | part, relaxes | ? | ? | ? | ans | ans | ans | ok 0.56 | · |
@@ -82,8 +82,8 @@ brackets and `dorks` notes the finding.
 | so360 | qcaptcha after 6 queries 20 s apart |
 | yandex | its captcha on the first request (yandex.ru) |
 | baidu | its captcha at the third query, 60 s apart |
-| google | http 403 after one or two searches 150 s apart; it lifts in about five minutes |
-| brave | http 429 after two or three searches 45 to 90 s apart (each search also opens six redirects) |
+| google | (2026-11-30, through its search element) nine operator queries 5 s apart, no refusal |
+| brave | http 429 after two or three searches 45 to 90 s apart (each search also opened six redirects; its captcha falls on the address after 25 to 55 requests, 2026-11-30) |
 | duckduckgo | its anomaly page after 11 queries 60 s apart; again on the first request 35 minutes later (19:34) |
 | bing | decoys: one generic list for different operator queries |
 | marginalia | its wait page for 35 minutes (the pause it asks for did not lift it); then seven queries 60 s apart passed |
@@ -152,4 +152,5 @@ each operator once per engine, with a query whose hits show whether it held:
 quick brown fox": honoured quotes return it, ignored ones the usual order);
 `-word` `python tutorial -w3schools`; `OR` two sites; dates on
 blog.rust-lang.org, whose urls carry the day. shares count the hits whose
-urls resolved (google resolves three per page, brave six).
+urls resolved (on 2026-11-24 google resolved three per page, brave six; google now gives plain
+urls and brave none).

@@ -1,0 +1,189 @@
+{
+ "crates": [
+  {
+   "name": "rustls",
+   "updated_at": "2026-11-12T14:18:37.811990Z",
+   "recent_downloads": 309114552,
+   "default_version": "0.23.46",
+   "max_version": "0.24.0-dev.3",
+   "description": "Rustls is a modern TLS library written in Rust.",
+   "exact_match": false
+  },
+  {
+   "name": "reqwest",
+   "updated_at": "2026-09-08T20:55:26.479356Z",
+   "recent_downloads": 289321186,
+   "default_version": "0.13.5",
+   "max_version": "0.13.5",
+   "description": "higher level HTTP client library",
+   "exact_match": false
+  },
+  {
+   "name": "tower",
+   "updated_at": "2026-01-12T18:43:05.227461Z",
+   "recent_downloads": 265847079,
+   "default_version": "0.5.3",
+   "max_version": "0.5.3",
+   "description": "Tower is a library of modular and reusable components for building robust\nclients and servers.\n",
+   "exact_match": false
+  },
+  {
+   "name": "hyper-rustls",
+   "updated_at": "2026-09-20T18:30:18.653717Z",
+   "recent_downloads": 247165661,
+   "default_version": "0.27.10",
+   "max_version": "0.27.10",
+   "description": "Rustls+hyper integration for pure rust HTTPS",
+   "exact_match": false
+  },
+  {
+   "name": "h2",
+   "updated_at": "2026-11-24T21:40:58.329957Z",
+   "recent_downloads": 245532369,
+   "default_version": "0.4.21",
+   "max_version": "0.4.21",
+   "description": "An HTTP/2 client and server",
+   "exact_match": false
+  },
+  {
+   "name": "tower-http",
+   "updated_at": "2026-08-31T14:49:25.697237Z",
+   "recent_downloads": 244560844,
+   "default_version": "0.7.1",
+   "max_version": "0.7.1",
+   "description": "Tower middleware and utilities for HTTP clients and servers",
+   "exact_match": false
+  },
+  {
+   "name": "quinn",
+   "updated_at": "2026-09-14T10:08:47.662258Z",
+   "recent_downloads": 170480437,
+   "default_version": "0.11.12",
+   "max_version": "0.11.12",
+   "description": "Versatile QUIC transport protocol implementation",
+   "exact_match": false
+  },
+  {
+   "name": "ureq",
+   "updated_at": "2026-11-12T11:20:05.748623Z",
+   "recent_downloads": 96389249,
+   "default_version": "3.5.2",
+   "max_version": "3.5.2",
+   "description": "Simple, safe HTTP client",
+   "exact_match": false
+  },
+  {
+   "name": "pyo3",
+   "updated_at": "2026-10-14T21:19:37.242402Z",
+   "recent_downloads": 78242234,
+   "default_version": "0.30.1",
+   "max_version": "0.30.1",
+   "description": "Bindings to Python interpreter",
+   "exact_match": false
+  },
+  {
+   "name": "aws-smithy-http",
+   "updated_at": "2026-10-27T13:01:24.940128Z",
+   "recent_downloads": 73137413,
+   "default_version": "0.64.3",
+   "max_version": "0.64.3",
+   "description": "Smithy HTTP logic for smithy-rs.",
+   "exact_match": false
+  },
+  {
+   "name": "opentelemetry-otlp",
+   "updated_at": "2026-10-09T20:45:16.347572Z",
+   "recent_downloads": 61993601,
+   "default_version": "0.33.1",
+   "max_version": "0.33.1",
+   "description": "Exporter for the OpenTelemetry Collector",
+   "exact_match": false
+  },
+  {
+   "name": "opentelemetry-http",
+   "updated_at": "2026-10-09T20:45:09.039488Z",
+   "recent_downloads": 58790050,
+   "default_version": "0.33.1",
+   "max_version": "0.33.1",
+   "description": "Helper implementations for sending HTTP requests. Uses include propagating and extracting context over http, exporting telemetry, requesting sampling strategies.",
+   "exact_match": false
+  },
+  {
+   "name": "aws-smithy-http-client",
+   "updated_at": "2026-11-16T23:53:27.947384Z",
+   "recent_downloads": 52646597,
+   "default_version": "1.5.3",
+   "max_version": "1.5.3",
+   "description": "HTTP client abstractions for generated smithy clients",
+   "exact_match": false
+  },
+  {
+   "name": "wiremock",
+   "updated_at": "2025-08-24T11:50:14.017097Z",
+   "recent_downloads": 39391713,
+   "default_version": "0.6.5",
+   "max_version": "0.6.5",
+   "description": "HTTP mocking to test Rust applications.",
+   "exact_match": false
+  },
+  {
+   "name": "profiling",
+   "updated_at": "2026-05-04T03:33:15.842050Z",
+   "recent_downloads": 39011028,
+   "default_version": "1.0.18",
+   "max_version": "1.0.18",
+   "description": "This crate provides a very thin abstraction over other profiler crates.",
+   "exact_match": false
+  },
+  {
+   "name": "aws-sdk-s3",
+   "updated_at": "2026-11-25T20:32:18.506388Z",
+   "recent_downloads": 34815525,
+   "default_version": "1.162.0",
+   "max_version": "1.162.0",
+   "description": "AWS SDK for Amazon Simple Storage Service",
+   "exact_match": false
+  },
+  {
+   "name": "object_store",
+   "updated_at": "2026-09-15T15:15:46.622836Z",
+   "recent_downloads": 34420299,
+   "default_version": "0.14.2",
+   "max_version": "0.14.2",
+   "description": "A generic object store interface for uniformly interacting with AWS S3, Google Cloud Storage, Azure Blob Storage and local files.",
+   "exact_match": false
+  },
+  {
+   "name": "aws-smithy-checksums",
+   "updated_at": "2026-11-07T04:01:31.185818Z",
+   "recent_downloads": 34375982,
+   "default_version": "0.65.1",
+   "max_version": "0.65.1",
+   "description": "Checksum calculation and verification callbacks",
+   "exact_match": false
+  },
+  {
+   "name": "rmcp",
+   "updated_at": "2026-11-26T14:58:07.876154Z",
+   "recent_downloads": 33158406,
+   "default_version": "3.12.0",
+   "max_version": "3.12.0",
+   "description": "Rust SDK for Model Context Protocol",
+   "exact_match": false
+  },
+  {
+   "name": "hyperlocal",
+   "updated_at": "2024-07-22T14:45:39.742466Z",
+   "recent_downloads": 26846646,
+   "default_version": "0.9.1",
+   "max_version": "0.9.1",
+   "description": "Hyper bindings for Unix domain sockets",
+   "exact_match": false
+  }
+ ],
+ "meta": {
+  "total": 16565,
+  "next_page": null,
+  "prev_page": null
+ }
+}

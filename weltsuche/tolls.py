@@ -49,6 +49,7 @@ import bisect
 import html as html_mod
 import json
 import logging
+import math
 import random
 import re
 import time
@@ -353,7 +354,7 @@ def auto_form(url, html):
 # "accept all" sends set_eom=false, set_sc and set_aps. /c/o (877 kb, one
 # session got it on every visit): a javascript app without a form, whose
 # <noscript> refresh sends a browser without javascript to /ml instead
-def _consent_host(url):
+def consent_host(url):
     host = (urlsplit(url).hostname or "").lower()
     return host.startswith("consent.google.") and host == "consent." + browser.site_of(url)
 
@@ -364,7 +365,7 @@ def google_consent_form(url, html):
     google), or None for any other page. it is the answer that needs no
     account and agrees to the least; google answers it with a redirect back
     to the page asked for and a SOCS cookie for its site (seen 2026-11-27)."""
-    if not _consent_host(url):
+    if not consent_host(url):
         return None
     for form in HTMLParser(html).css("form"):
         if (form.attributes.get("method") or "").strip().lower() != "post":
@@ -385,7 +386,7 @@ def google_consent_fallback(url, html):
     target of a refresh inside its <noscript>, on the same consent host, or
     None. this client is such a browser, so the javascript form of the page
     is answered there (refresh_target leaves <noscript> out on purpose)."""
-    if not _consent_host(url):
+    if not consent_host(url):
         return None
     for block in _NOSCRIPT.findall(html):
         # refresh_target, which skips a refresh inside a comment or a script of the block
@@ -505,7 +506,7 @@ def _norm(v):
     if isinstance(v, bool):
         return int(v)
     if isinstance(v, float):
-        if v != v or v in (float("inf"), float("-inf")):
+        if not math.isfinite(v):
             raise _Unsupported("a number that is not finite")
         if v.is_integer():
             v = int(v)
@@ -982,10 +983,6 @@ async def _pay_amazon(http, session, url, html, lang, bucket):
         raise net.Blocked(f"amazon showed its 'continue shopping' page again after the button ({landed})")
     if resp.status_code >= 400:
         raise net.Blocked(f"amazon answered the 'continue shopping' button with http {resp.status_code} ({landed})")
-    # the page asked for again, with the cookies the button set, wherever it
-    # landed: following the landing read amazon.de's front page in place of
-    # a product (2026-11-24)
-    return None
 
 
 # -- javascript cookies --------------------------------------------------------
@@ -1216,7 +1213,11 @@ async def pay(http, session, url, html, lang, kind, bucket=None):
         await _pay_akamai(http, session, url, html, lang, bucket)
         return None
     if kind == AMAZON:
-        return await _pay_amazon(http, session, url, html, lang, bucket)
+        await _pay_amazon(http, session, url, html, lang, bucket)
+        # the page asked for again, with the cookies the button set, wherever it
+        # landed: following the landing read amazon.de's front page in place of
+        # a product (2026-11-24)
+        return None
     if kind == JS_COOKIE:
         return await _pay_cookie(http, session, url, html, lang)
     if kind == META_REFRESH:

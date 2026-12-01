@@ -555,16 +555,16 @@ async def _call(rt, work, failed, label):
     try:
         async with bound:
             return await work
-    except TimeoutError:
+    except TimeoutError as e:
         if not bound.expired():
             log.exception("maps: %s", label)
-            return failed("internal TimeoutError (a weltsuche bug; the traceback is in weltsuche.log)")
+            return failed(net.bug(e))
         log.warning("maps: %s stopped at the hard limit of %.0fs", label, limit + GRACE_S)
         return failed(f"not finished within {limit + GRACE_S:.0f}s: a source kept answering past the call's own "
                       f"deadline ({limit:.0f}s); worth one retry, or fewer points or places at a time")
     except Exception as e:  # the reply names the failure; the traceback goes to the log
         log.exception("maps: %s", label)
-        return failed(f"internal {type(e).__name__}: {e} (a weltsuche bug; the traceback is in weltsuche.log)")
+        return failed(net.bug(e))
     finally:
         _DEADLINE.reset(token)
         close = getattr(work, "close", None)
@@ -646,13 +646,13 @@ def _minutes(s):
 def _dist_text(m):
     if not isinstance(m, (int, float)):
         return ""
-    return f"{int(round(m))} m" if m < 1000 else f"{m / 1000:.1f} km"
+    return f"{round(m)} m" if m < 1000 else f"{m / 1000:.1f} km"
 
 
 def _dur_text(s):
     if not isinstance(s, (int, float)):
         return ""
-    minutes = int(round(s / 60))
+    minutes = round(s / 60)
     if minutes < 60:
         return f"{max(minutes, 1)} min"
     return f"{minutes // 60} h {minutes % 60:02d} min"
@@ -2163,7 +2163,7 @@ def _with_distance(places, spot):
     out = []
     for p in places:
         if p.lat is not None and p.lon is not None:
-            p = p.model_copy(update={"distance_m": int(round(haversine_m(spot.lat, spot.lon, p.lat, p.lon)))})
+            p = p.model_copy(update={"distance_m": round(haversine_m(spot.lat, spot.lon, p.lat, p.lon))})
         out.append(p)
     return out
 

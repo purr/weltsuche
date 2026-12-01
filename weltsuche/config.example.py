@@ -9,8 +9,9 @@ keeps the default below, so an update that adds or changes a default needs
 no edit, and a key this file does not know is reported by
 `python -m weltsuche check`.
 
-there are no secrets and no environment variables; the defaults run as they
-are.
+there are no environment variables, and no key is needed: the defaults run
+as they are. three api keys are optional (MARGINALIA_API_KEY,
+SEMANTICSCHOLAR_API_KEY, OPENALEX_API_KEY, near the end).
 """
 
 # ===========================================================================
@@ -22,17 +23,18 @@ are.
 # language. available engines:
 #   startpage   google index. pays startpage's anubis proof-of-work toll when
 #               asked (the cookie lives minutes); honours language and region
-#   google      google directly, as an old opera mini phone sees it (the one
-#               client google still serves without javascript). NOT a
-#               default: google throttles it per ip (http 403 for minutes
-#               after a few searches); in the "deep" set
+#   google      google index through its custom search element, the json a
+#               site's embedded google search box loads (fast, plain target
+#               urls; honours site:, filetype:, a date range and a region)
 #   duckduckgo  bing index, html.duckduckgo.com, honours a region code
 #   brave       own index, honours a country
 #   yahoo       bing index ranked yahoo's way, regional sites per country;
 #               answers only a safari fingerprint
 #   marginalia  own index of the small, text-heavy web (blogs, personal
-#               sites, forums, old pages): obscure topics. NOT a default: it
-#               rests often while bots crowd it; in the "deep" set
+#               sites, forums, old pages): obscure topics, through its public
+#               api (the shared key "public", often rate limited). in no set:
+#               its site answered every search with a "wait a moment" page
+#               (1% useful answers, 2026-11-27 to 11-30); ask it by name
 #   baidu       china
 #   so360       360 search (so.com), china's second index
 #   yandex      russia; captchas sometimes, the breaker handles it
@@ -60,6 +62,8 @@ are.
 #   grepapp      exact code search over a million github repositories
 #   codeberg     codeberg.org repositories
 #   gitlab       gitlab.com projects
+#   gitflic      gitflic.ru projects (a russian code host), through the api its
+#                search page loads
 #   npm          npm packages (javascript, typescript)
 #   crates       rust crates on crates.io
 #   hackernews   hacker news stories, through algolia
@@ -78,8 +82,22 @@ are.
 #   crossref     every doi a publisher registered: articles, chapters,
 #                reports; text match only
 #   semanticscholar  ai2's paper index; the keyless api shares one rate pool
-#                and often answers 429, so it is in no set: ask by name
-#   europepmc    europe pmc: pubmed, pmc full texts, preprints, guidelines
+#                and its relevance search often answers 429, when its bulk
+#                search answers with the most cited papers holding every
+#                word; in no set: ask by name, or add it to "science" with a
+#                key of your own in SEMANTICSCHOLAR_API_KEY (below)
+#   europepmc    europe pmc: pubmed, pmc full texts, preprints, guidelines,
+#                with abstracts
+#   dblp         computer science papers and proceedings; every word must
+#                appear
+#   inspire      high-energy physics (inspire-hep); its own query syntax works
+#   zbmath       mathematics (zbmath open): reviews, msc classes
+#   datacite     datasets and software with a doi (zenodo among them); in no
+#                set, ask by name
+#   hal          the french open archive, with its pdfs
+#   jstage       japanese journals (j-stage), searched in their full texts
+#   cyberleninka russian open-access papers
+#   scielo       latin american journals, spanish and portuguese
 # medical engines (the medical set; none a default):
 #   clinicaltrials  clinicaltrials.gov studies: phase, status, results posted
 #   openfda      us drug labels (the spl dailymed shows): boxed warning,
@@ -87,9 +105,29 @@ are.
 #   ema          eu medicines with their epar: status, substance, pathways
 #                (ema's daily json report, downloaded twice a day)
 #   uniprot      proteins: function, organism, genes
-#   ncbi_gene    gene records: symbol, location, aliases, summary
-#   chembl       molecules and targets, with the best measured ic50/ki
+#   ncbi_gene    gene records the query names by symbol, name or disease:
+#                symbol, location, aliases, summary
+#   chembl       molecules and targets, with the best measured ic50/ki; the
+#                first human target with its best measured drugs
 #   pubchem      compounds by name: formula, weight, inchikey, smiles
+#   iuphar       guide to pharmacology: ligands by name, synonym and brand
+#                name, targets by name and gene symbol, strongest affinities
+#                (nM and pIC50 ...), approved drugs by the disease their
+#                clinical use names; read from its open csv files (20 mb, on
+#                the first search of a process, again after 7 days), no key
+#   opentargets  targets, diseases, drugs; first target's diseases, first
+#                disease's targets, first drug's mechanisms; no key
+#   dgidb        drug-gene interactions from 24 sources, approved first
+#   clinpgx      pharmacogenomics: guidelines, label pgx levels, clinical
+#                annotations; no key, 2 requests a second
+#   faers        fda adverse event reports via openfda; shares openfda's
+#                1,000 keyless requests a day
+#   rxnorm       us drug names (rxnav): the concept a name, brand, misspelling
+#                or other source's synonym stands for, with its ingredients,
+#                brands, combinations and dose forms; no key
+#   rxclass      us drug classes (rxnav): a drug's atc, pharmacologic class,
+#                mechanism and the diseases it may treat (med-rt), or the
+#                drugs of a class or disease it names; no key
 # legal engines (the legal set; none a default):
 #   courtlistener  us court opinions, federal and state
 #   eurlex       eu law and the eu courts' case law, in the 24 eu languages
@@ -105,6 +143,19 @@ are.
 #   bilibili     chinese videos on bilibili
 #   bing_images  images: the page, the image's address and its size
 #   openlibrary  books: authors, first year, editions, archive.org scans
+#   gdelt        news of every country in 65 languages, searched with english
+#                words; its operators pass (sourcelang:german,
+#                sourcecountry:austria, domain:); in no set, since it answers
+#                most searches with http 429: ask by name
+#   tagesschau   the ard's stories and videos of the last 30 days
+#   openverse    openly licensed images: licence, creator
+#   wikicommons  wikimedia commons images: licence, author, description
+#   openlibrary_inside  passages inside scanned books: a quote finds the books
+#                that hold it
+#   internetarchive  archive.org's texts by catalogue record; mediatype:
+#                searches others
+#   dnb          the german national library's catalogue (de, at, ch), with
+#                online copies
 # shop and stay engines (none a default; they take `params`: prices, sort,
 # condition, sold, place, dates, guests; the search tool lists them):
 #   amazon       the store of the region (de: amazon.de, gb: amazon.co.uk)
@@ -116,12 +167,12 @@ are.
 #   airbnb       stays; the query is the place
 # plus the site engines of SITE_ENGINES.
 ENGINES_BY_LANG = {
-    "*": ["startpage", "duckduckgo", "brave", "yahoo", "wikipedia"],
-    "zh": ["baidu", "so360", "startpage", "duckduckgo", "wikipedia"],
-    "ru": ["yandex", "startpage", "duckduckgo", "yahoo", "wikipedia"],
-    "ko": ["naver", "naver_blog", "daum", "startpage", "wikipedia"],
-    "cs": ["seznam", "startpage", "duckduckgo", "yahoo", "wikipedia"],
-    "sk": ["seznam", "startpage", "duckduckgo", "yahoo", "wikipedia"],
+    "*": ["google", "startpage", "duckduckgo", "brave", "yahoo", "wikipedia"],
+    "zh": ["baidu", "so360", "google", "startpage", "duckduckgo", "wikipedia"],
+    "ru": ["yandex", "google", "startpage", "duckduckgo", "yahoo", "wikipedia"],
+    "ko": ["naver", "naver_blog", "daum", "google", "startpage", "wikipedia"],
+    "cs": ["seznam", "google", "startpage", "duckduckgo", "yahoo", "wikipedia"],
+    "sk": ["seznam", "google", "startpage", "duckduckgo", "yahoo", "wikipedia"],
 }
 
 # default region (iso 3166-1 alpha-2, lowercase) per language, for engines that
@@ -148,7 +199,8 @@ DEFAULT_LANG = "en"
 # indexes match keywords, not sentences: 2 to 4 words work best.
 ENGINE_SETS = {
     # repositories and projects
-    "code": {"*": ["github", "codeberg", "gitlab"], "zh": ["github", "gitee"]},
+    "code": {"*": ["github", "codeberg", "gitlab"], "zh": ["github", "gitee"],
+             "ru": ["github", "gitflic", "codeberg", "gitlab"]},
     # exact code: identifiers, calls, error messages
     "codesearch": {"*": ["github_code", "grepapp"]},
     # what developers write and discuss, in their own language
@@ -163,22 +215,41 @@ ENGINE_SETS = {
     },
     # libraries in the package registries
     "packages": {"*": ["npm", "crates"]},
-    # papers: medicine and biology, physics, mathematics, computer science,
-    # and every other field through openalex and crossref
-    "science": {"*": ["pubmed", "arxiv", "openalex", "crossref"]},
-    # medicine: papers, trials, drug labels (us, eu), genes, proteins and
-    # compounds. keywords: a drug, a gene, a condition ("erdafitinib FGFR3")
+    # papers: medicine and biology (pubmed, europe pmc with its preprints),
+    # physics (arxiv, inspire), mathematics (zbmath), computer science
+    # (dblp), and every other field through openalex and crossref; the
+    # journals of a language's own region where one has an open index.
+    # dblp, inspire and zbmath found nothing for a drug query (2026-11-28),
+    # so they add no noise to a medical search
+    "science": {"*": ["pubmed", "arxiv", "openalex", "crossref", "europepmc", "dblp", "inspire", "zbmath"],
+                "ja": ["jstage", "openalex", "crossref", "pubmed"],
+                "ru": ["cyberleninka", "openalex", "crossref", "pubmed"],
+                "fr": ["hal", "openalex", "crossref", "pubmed", "arxiv"],
+                "es": ["scielo", "openalex", "crossref", "pubmed"],
+                "pt": ["scielo", "openalex", "crossref", "pubmed"]},
+    # medicine: papers, trials, drug labels (us, eu), genes, proteins,
+    # compounds, ligand-target pharmacology, drug-disease associations and
+    # pharmacogenomics. keywords: a drug, a gene, a condition ("erdafitinib FGFR3")
     "medical": {"*": ["pubmed", "europepmc", "clinicaltrials", "openfda", "ema", "uniprot", "ncbi_gene", "chembl",
-                      "pubchem"]},
+                      "pubchem", "iuphar", "opentargets", "clinpgx", "rxclass"]},
+    # pharmacology: compound structure, activity, interactions, clinical
+    # status, pharmacogenomics and adverse event reports. narrower than
+    # "medical", faster for a single compound or drug target. keywords: a
+    # compound name, a target, a smiles fragment ("aspirin", "FGFR3",
+    # "acetylcholine muscarinic")
+    "pharmacology": {"*": ["chembl", "pubchem", "iuphar", "opentargets", "dgidb", "clinpgx", "openfda", "faers",
+                           "ema", "rxnorm", "rxclass"]},
     # case law and legislation: us opinions, eu law and its courts, uk and
     # irish judgments, german federal courts
     "legal": {"*": ["courtlistener", "eurlex", "bailii", "rechtsinformationen"],
               "de": ["rechtsinformationen", "eurlex"]},
     # every web engine that serves the language, for questions where the
     # defaults found too little: obscure, poorly indexed or niche topics.
-    # slower, and the ones that rest often (marginalia, bing) are in it
+    # slower, and bing, which rests often, is in it. marginalia left it on
+    # 2026-11-30: 1% useful answers from this client over 2026-11-27 to 11-30
+    # (see its line above); name it to ask it
     "deep": {
-        "*": ["startpage", "google", "duckduckgo", "brave", "yahoo", "bing", "marginalia", "wikipedia"],
+        "*": ["startpage", "google", "duckduckgo", "brave", "yahoo", "bing", "wikipedia"],
         "zh": ["baidu", "so360", "startpage", "google", "duckduckgo", "yahoo", "bing", "wikipedia"],
         "ru": ["yandex", "startpage", "google", "duckduckgo", "brave", "yahoo", "bing", "wikipedia"],
         "ko": ["naver", "naver_blog", "daum", "startpage", "google", "duckduckgo", "yahoo", "wikipedia"],
@@ -191,13 +262,18 @@ ENGINE_SETS = {
     # search engines. their results pass ahmia's abuse list and a filter for
     # child sexual abuse material; nothing else is filtered
     "onion": {"*": ["ahmia", "darksearch", "notevil"]},
-    # news of the language and country; `time` works on both, year on google
-    # news only
-    "news": {"*": ["google_news", "bing_news"]},
+    # news of the language and country; `time` works on all, year everywhere
+    # but bing news. tagesschau is the ard's news. gdelt is asked by name only:
+    # 11 of 12 requests, then 4 of 4 searches for articles, got http 429
+    # (2026-11-28)
+    "news": {"*": ["google_news", "bing_news"], "de": ["google_news", "bing_news", "tagesschau"]},
     # videos; bilibili for chinese
     "video": {"*": ["youtube"], "zh": ["youtube", "bilibili"]},
-    "images": {"*": ["bing_images"]},
-    "books": {"*": ["openlibrary"]},
+    "images": {"*": ["bing_images", "openverse", "wikicommons"]},
+    # catalogues and the passages inside scanned books; dnb (the german
+    # national library) for german
+    "books": {"*": ["openlibrary", "openlibrary_inside", "internetarchive"],
+              "de": ["openlibrary", "openlibrary_inside", "internetarchive", "dnb"]},
     # products and second-hand offers; the region picks the store
     "shopping": {"*": ["amazon", "ebay"], "de": ["amazon", "ebay", "kleinanzeigen", "geizhals", "idealo"],
                  "fr": ["amazon", "ebay", "idealo"], "it": ["amazon", "ebay", "idealo"], "es": ["amazon", "ebay", "idealo"]},
@@ -216,10 +292,45 @@ ENGINE_SETS = {
 SITE_ENGINES = {
     "gitee": ("startpage", ["gitee.com"]),      # china's largest code host
     "gitcode": ("startpage", ["gitcode.com"]),  # csdn's code host, many mirrors
-    # reddit's own search is behind a javascript bot check, and every redlib
-    # instance now sits behind anubis or gandalf (2026-11-24); duckduckgo's
-    # index of reddit carries the search, fetch reads the threads
-    "reddit": ("duckduckgo", ["reddit.com"]),
+    # clinical guidelines and drug information (uk)
+    # nice: national institute for health and care excellence guidelines,
+    # technology appraisals, quality standards, and the bnf (british national
+    # formulary) for prescribing information and drug monographs
+    "nice": ("startpage", ["nice.org.uk", "bnf.nice.org.uk"]),
+    # nhs: conditions, symptoms, medicines, treatments and nhs choices pages
+    "nhs": ("startpage", ["nhs.uk"]),
+    # cochrane: systematic reviews and meta-analyses (the highest tier of
+    # clinical evidence); also the central register of controlled trials
+    "cochrane": ("startpage", ["cochranelibrary.com"]),
+    # who: world health organisation guidelines, fact sheets, reports,
+    # the iris repository and essential medicines
+    "who": ("startpage", ["who.int", "iris.who.int"]),
+    # examine: evidence-based supplement and compound summaries, with effect
+    # size ratings, study quality grades and human trial counts
+    "examine": ("startpage", ["examine.com"]),
+    # medlineplus: us national library of medicine plain-language drug and
+    # condition pages, referenced to medlineplus medical encyclopedia
+    "medlineplus": ("startpage", ["medlineplus.gov"]),
+    # drug reference sites: drugbank (mechanism, pharmacokinetics,
+    # interactions, transporters), drugs.com (monographs, interactions,
+    # side effects), rxlist (prescribing info), prescriber's digital reference
+    "drugs": ("startpage", ["drugbank.com", "drugs.com", "rxlist.com", "pdr.net"]),
+    # emcdda: european monitoring centre for drugs and drug addiction;
+    # drug profiles, best practice, prevalence data
+    "emcdda": ("startpage", ["emcdda.europa.eu"]),
+    # mhra: uk medicines and healthcare products regulatory agency;
+    # product information, public assessment reports, yellow card
+    # (products.mhra.gov.uk, yellowcard.mhra.gov.uk). its guidance on gov.uk
+    # sits under a path, which a site engine cannot name: "gov.uk/mhra" made
+    # `check` fail and matched no host (2026-11-28)
+    "mhra": ("startpage", ["mhra.gov.uk"]),
+    # dailymed: us national library of medicine structured product labels
+    # (the full fda-approved prescribing information for every us drug)
+    "dailymed": ("startpage", ["dailymed.nlm.nih.gov"]),
+    # drug-related harms, effects and psychoactive compounds (factual, not
+    # for encouraging use): erowid experience vault and vaults, tripsit
+    # factsheets and combo chart, psychonaut wiki substance pages
+    "compounds": ("startpage", ["erowid.org", "tripsit.me", "psychonautwiki.org"]),
 }
 
 # minimum seconds between two site: queries on one carrier (a site engine's,
@@ -230,7 +341,7 @@ SITE_ENGINES = {
 SITE_GAP_S = 15.0
 
 # safe search on the engines that have it (brave, bing, bing_images, yahoo,
-# startpage, yandex) and on the searxng step of SEARCH_ESCALATION: "off",
+# startpage, yandex, openverse) and on the searxng step of SEARCH_ESCALATION: "off",
 # "moderate" or "strict". "off" asks them for unfiltered results and has
 # redlib show nsfw posts, "strict" asks for the strict filter. "moderate" is
 # each engine's own default; searxng instances are asked for their moderate
@@ -253,10 +364,27 @@ PER_ENGINE_RESULTS = 10
 # others carry the query: a search never hangs on its slowest engine.
 SEARCH_ENGINE_DEADLINE_S = 60
 
+# a search answers once every engine it asked is done or still waits for its
+# turn behind other searches; it waits this many seconds more for those, then
+# answers without them. such an engine's status says it was still queued; its
+# run goes on into the cache. brave's 15 s gap made it the last engine of 173
+# search_many calls (2026-11-27 to 11-30), and 88% of engine time was spent
+# waiting for turns
+SEARCH_QUEUE_GRACE_S = 6
+
 # the same for an onion engine (the "onion" set), which answers through tor:
 # its requests cross two circuits, and on first use tor itself downloads
-# (about 24 mb) and bootstraps (about 20 s)
+# (19 to 34 mb by platform) and bootstraps (about 20 s)
 ONION_SEARCH_DEADLINE_S = 120
+
+# every tool call answers within this many seconds. claude code moves a call
+# past 120 s to the background, and 20 of the 25-32 calls moved there were
+# never read (log, 2026-11-30). each tool's own limits (FETCH_DEADLINE_S,
+# FETCH_MANY_DEADLINE_S, CRAWL_DEADLINE_S, FILES_DEADLINE_S, MAPS_DEADLINE_S,
+# SUGGEST_ALPHABET_DEADLINE_S, REPO_DEADLINE_S, ONION_SEARCH_DEADLINE_S) are
+# cut to it less 5 s for the reply, and a call still running 5 s past it
+# answers with an error
+CALL_DEADLINE_S = 110
 
 # what a web search of the search, search_many and research tools does when
 # every web engine it asked failed (rested, refused, timed out), in this order
@@ -265,15 +393,19 @@ ONION_SEARCH_DEADLINE_S = 120
 # summary. the searches other tools plan (dork_search, find_files) and a
 # search of an onion engine go on to none of them. each step once; remove a
 # step to leave it out, [] for none:
-#   "deep"     the engines of the "deep" set that were not asked yet
 #   "browser"  the results page of one web engine in the real browser (the
 #              first of the language's defaults, then of its deep set, whose
 #              own run did not try the browser already and whose page neither
 #              rests nor is rendered for another search at the time)
+#   "deep"     the engines of the "deep" set that were not asked yet; passed
+#              over when every one of them rests
+# the browser goes first: it gave usable results in 82 to 88% of its runs,
+# the deep step in 5% at a median 22 s, which left the browser no time in
+# 408 searches (2026-11-27 to 11-30)
 #   "searxng"  public searxng instances from searx.space's list (cached a
 #              day); an instance that refuses or rate-limits rests like a
 #              public frontend, one the search ran out of time for does not
-SEARCH_ESCALATION = ["deep", "browser", "searxng"]
+SEARCH_ESCALATION = ["browser", "deep", "searxng"]
 # the same steps when the engines of the global index a search asked (the
 # deep set's engines for every language, "*", wikipedia aside) all failed
 # while other web engines answered, or found nothing while other web
@@ -293,20 +425,39 @@ SEARXNG_MAX_INSTANCES = 3
 
 # minimum seconds between two requests to the same engine, and between two
 # page fetches from the same host, shared across every running weltsuche
-# process through data/state.json. fetches from different hosts do not wait
-# for each other.
+# process through state.db in the data directory. fetches from different
+# hosts do not wait for each other.
 ENGINE_GAP_S = 5.0
 # engines that need a wider gap between two of their searches, seconds, on
 # top of ENGINE_GAP_S and the jitter (only wider: a smaller value changes
 # nothing). brave answered http 429 after four to eight searches in a row at
 # ENGINE_GAP_S (2026-10-12), 5 times in 70 answers (2026-10-30), and after
 # two or three searches 45 to 90 s apart, each opening six redirects
-# (2026-11-24): 15 s is a floor, not a fix. google news answered two of
-# four feed requests 7 s apart with its 429 "sorry" page (2026-11-26).
-ENGINE_GAPS = {"brave": 15.0, "google_news": 15.0}
+# (2026-11-24). the cause (2026-11-30): brave flags the address for a captcha
+# after 25 to 55 requests to search.brave.com within minutes to an hour, and
+# every redirect it resolved was one; the engine no longer resolves them, so a
+# search is one request. 15 s keeps a burst of searches under that count. google news answered two of
+# four feed requests 7 s apart with its 429 "sorry" page (2026-11-26). gdelt
+# answered 11 of 12 requests 20 s to 3 minutes apart with http 429, and 4 of
+# 4 searches for articles 60 s apart (2026-11-28).
+ENGINE_GAPS = {"brave": 15.0, "google_news": 15.0, "gdelt": 30.0}
 # api engines with a published limit space themselves by it instead, without
 # jitter: github 2 s signed in (30 searches a minute), 6 s anonymous and for
 # code search (10 a minute). see weltsuche/engines/github.py.
+
+# pacing: an engine's searches go out at least its ENGINE_GAPS entry apart
+# (else its own api gap, else ENGINE_GAP_S), and every rate limit (a 429,
+# duckduckgo's anomaly page) or block (a captcha, a challenge) doubles that
+# gap, up to PACING_MAX_GAP_S seconds, shared by every weltsuche process
+# through state.db. PACING_EASE_AFTER searches in a row without one halve it
+# again. the rest after a rate limit is still the server's Retry-After, else
+# BREAKER_RATE_LIMIT_S; pacing sets how far apart the searches go after it.
+# `python -m weltsuche status` lists the engines paced wider than their
+# floor. github is not paced: its api sends the quota left with every
+# answer, and an engine or host whose quota headers say it is spent rests
+# until their reset, before the 429 comes
+PACING_MAX_GAP_S = 300
+PACING_EASE_AFTER = 10
 
 # random extra wait before every request, seconds (min, max). a person does not
 # fire requests at exact intervals.
@@ -317,6 +468,16 @@ JITTER_S = (0.4, 1.6)
 # (IMPERSONATE_FALLBACKS); the other engines carry the query meanwhile.
 BREAKER_RATE_LIMIT_S = 600
 BREAKER_BLOCK_S = 3600
+# a rate limit or block that comes again in a row (within the length of the
+# last rest after it ended, with no answer between) doubles the rest, up to
+# this many seconds. fixed rests had brave draw a 429 every ten minutes for
+# hours (2026-11-28/29), each request keeping its limit alive. counted per
+# weltsuche process; the longest rest any process opened holds for all
+BREAKER_MAX_REST_S = 14400
+# an engine that answered this many times in a row with decoys (results that
+# none mention the query) rests BREAKER_RATE_LIMIT_S as for a block: bing
+# served 702 decoys on 2026-11-29 and was never rested
+DECOY_STRIKES = 3
 # how long an engine stays off after a network error (timeout, dns, reset):
 # long enough that a dead engine does not add TIMEOUT_S to every search,
 # short enough that a passing fault is soon forgotten
@@ -366,6 +527,27 @@ WARM_UP_EVERY_S = 1800
 # that it did (anubis's challenge for clients without javascript wants 0.8 s
 # per point of difficulty); a page that names longer is followed after this.
 TOLL_WAIT_MAX_S = 10
+
+# whether http_request(storage_state=path) may import a playwright login file
+# of your own into a session (request.py); off unless set here. such a session
+# sends to its login's sites alone, pays no toll, warms up nowhere and masks
+# the login's values in its replies, but a page the model reads can still
+# talk the model into logged-in requests on those sites (2026-11-29). a value
+# its answers hand out under a secret's name (access_token, id_token, jwt,
+# code, ticket, a csrf field or meta tag, ...) shows as {withheld:NAME}, in
+# that reply and the session's later ones (2026-12-01)
+LOGIN_IMPORT = False
+
+# the login files storage_state may name besides those in the data folder's
+# logins/ folder (made on the first storage_state call; a relative path is
+# taken there), each a full path. any other path is refused before anything
+# is opened, the same way whether a file lies there or not (2026-12-01)
+LOGIN_FILES = []
+
+# the methods a session that holds a login (LOGIN_IMPORT) may send; any other
+# is refused before it goes out. a page the model reads could talk it into a
+# logged-in POST or DELETE on the login's own sites (2026-11-30)
+LOGIN_METHODS = ["GET", "HEAD", "OPTIONS"]
 
 
 # ===========================================================================
@@ -455,12 +637,50 @@ FILES_DEADLINE_S = 115
 # every source down took about six minutes before (2026-11-25).
 MAPS_DEADLINE_S = 100
 
+# hard upper bound for one suggest call with alphabet=true, seconds, counted
+# from its start; the probe in flight is cut there too (checked only between
+# probes, a call ran 165 s, 2026-11-24). each engine of a suggest call gets
+# SUGGEST_ENGINE_DEADLINE_S, every endpoint and browser profile included.
+SUGGEST_ALPHABET_DEADLINE_S = 100
+SUGGEST_ENGINE_DEADLINE_S = 45
+
+# hard upper bound for one repo call, seconds; claude code gives a tool call
+# about two minutes. within it, one download takes at most
+# REPO_DOWNLOAD_DEADLINE_S (a fetch too slow for it on a host that can leave
+# files out is listed by a tree-only fetch, which keeps 30 s for itself), a
+# grep REPO_GREP_DEADLINE_S (its child process is stopped 2 s after it), and
+# reading a pdf's text REPO_PDF_DEADLINE_S; each takes what is left of the
+# call when that is less.
+REPO_DEADLINE_S = 110
+REPO_DOWNLOAD_DEADLINE_S = 75
+REPO_GREP_DEADLINE_S = 60
+REPO_PDF_DEADLINE_S = 40
+
 # the most file dorks find_files sends one engine in one call. bursts of
 # filetype: and site: queries draw captchas: brave answered a call's second
 # dork with http 429 and bing served its decoy page to both of a call's
 # dorks (2026-11-24). an engine not named here gets 1.
-FILES_ENGINE_BUDGET = {"startpage": 2, "google": 1, "duckduckgo": 2, "brave": 1, "bing": 1, "yahoo": 2, "yandex": 2,
+FILES_ENGINE_BUDGET = {"startpage": 2, "google": 2, "duckduckgo": 2, "brave": 1, "bing": 1, "yahoo": 2, "yandex": 2,
                        "baidu": 2, "so360": 1}
+
+# marginalia's api key. "public" is the key its api page shares with everyone,
+# which answered http 429 to every probe of 2026-11-30. a key of your own is
+# free for non-commercial use: ask contact@marginalia-search.com (about.
+# marginalia-search.com/article/api), put it here and add "marginalia" to a set
+MARGINALIA_API_KEY = "public"
+
+# semantic scholar's api key, sent as x-api-key. "" asks keyless, in the pool
+# every keyless client shares, which answered http 429 on 2026-11-28 and
+# 2026-11-30. a key of your own is free through the form on semanticscholar.org/
+# product/api and gives 1 request a second (api tutorial, read 2026-11-30); put
+# it here and add "semanticscholar" to a set
+SEMANTICSCHOLAR_API_KEY = ""
+
+# openalex's api key, sent as "Authorization: Bearer". "" asks keyless: one
+# $0.10 daily budget shared by everyone on this ip address, about 100 searches.
+# a free key from openalex.org/settings/api has $1 a day of its own (help.
+# openalex.org/api/authentication, read 2026-11-30)
+OPENALEX_API_KEY = ""
 
 
 # ===========================================================================
@@ -469,7 +689,7 @@ FILES_ENGINE_BUDGET = {"startpage": 2, "google": 1, "duckduckgo": 2, "brave": 1,
 
 # the tor that onion addresses and the onion engines go through. {}:
 # weltsuche's own, the official tor expert bundle, which it downloads on first
-# use from dist.torproject.org (about 24 mb, its sha256 checked against the
+# use from dist.torproject.org (19 to 34 mb by platform, its sha256 checked against the
 # release's signed list), unpacks into tor/ in the data directory and starts
 # as its own child, listening on 127.0.0.1 for onion services only. nothing
 # to install. or a tor of your own:

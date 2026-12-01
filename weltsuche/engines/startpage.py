@@ -9,8 +9,9 @@ comes round often; a fresh session sometimes gets no challenge at all.
 after the toll, startpage wants what its own form sends: a fresh `sc` code
 scraped from the homepage form, a POST with the form fields, and a
 `preferences` cookie with language and region. a request that gets the
-captcha page (`/sp/captcha`) means startpage still thinks this is a bot; the
-breaker parks the engine for an hour.
+captcha page (`/sp/captcha`) means startpage still thinks this is a bot: the
+search goes out under the other browser profiles (net.request, idempotent),
+and only a captcha under every one parks the engine for an hour.
 """
 
 import json
@@ -70,6 +71,10 @@ _sc = {"code": "", "at": 0.0, "fields": {}}
 BLOCKED_PAGE = "/error-pages/blocked"
 
 #: the form fields of 2026-11 when the homepage form cannot be read
+class FormRefused(net.Blocked):
+    """startpage sent the search to its blocked page (BLOCKED_PAGE)."""
+
+
 FORM_DEFAULTS = {"t": "device", "segment": "startpage.udog", "cat": "web", "abd": "0", "abe": "0", "abp": "0",
                  "hsrc": "control-hero"}
 
@@ -78,18 +83,23 @@ async def _page(http, method, url, lang, **kw):
     """a startpage page, paying the anubis toll once if it is asked for.
     judged by status and url here; refusal phrases by `settle`, once the
     page is known to hold no results."""
-    resp = await http.request(NAME, method, url, lang=lang, check=False, **kw)
+    # the search is a POST that asks for a page and changes nothing: walled,
+    # it goes out under the other profiles as a GET does (2026-11-30)
+    resp = await http.request(NAME, method, url, lang=lang, check=False, idempotent=True, **kw)
     if anubis.detect(resp.text):
         await anubis.pay(http, NAME, str(resp.url), resp.text, lang)
-        resp = await http.request(NAME, method, url, lang=lang, check=False, spaced=False, **kw)
+        resp = await http.request(NAME, method, url, lang=lang, check=False, spaced=False, idempotent=True, **kw)
         if anubis.detect(resp.text):
             raise net.Blocked("anubis challenge again right after paying it")
+    # named without their query, as net.brief_url names a wall: the captcha's
+    # names the visitor's country and internet provider (bc=, bi=), and it
+    # went into every reply and the eval logs (2026-11-28)
     if str(resp.url).startswith(CAPTCHA):
-        raise net.Blocked(f"startpage captcha at {resp.url}")
+        raise net.Blocked(f"startpage captcha at {net.brief_url(resp.url)}")
     if BLOCKED_PAGE in str(resp.url):
         # the form was stale or the client distrusted; a new form next time
         _sc["code"] = ""
-        raise net.Blocked(f"startpage refused the search: sent to {resp.url}")
+        raise FormRefused(f"startpage refused the search: sent to {net.brief_url(resp.url)}")
     net.classify(resp, markers=False)
     return resp
 
@@ -172,22 +182,44 @@ PARAMS = {"time": ("day", "week", "month", "year")}
 SAFE = {"off": "none", "strict": "heavy"}
 
 
-async def search(http, query, lang, region, n, params=None):
+def query_params(query, lang, params, sc=None):
+    """the fields of a search: with the form's `sc` code, those search()
+    posts on top of the form's own; without, the query string of a GET of
+    the results page, which names the web category itself."""
+    ui_lang = LANG.get(lang, "english")
+    q = {"query": query, **({"sc": sc} if sc is not None else {"cat": "web"}), "language": ui_lang, "lui": ui_lang}
+    if (params or {}).get("time"):
+        q["with_date"] = params["time"][0]  # d, w, m, y: startpage's "any time" menu
+    if safe_value(SAFE, params):
+        q["qadf"] = safe_value(SAFE, params)
+    return q
+
+
+async def _post(http, query, lang, region, params):
     ui_lang = LANG.get(lang, "english")
     sc = await _sc_code(http, lang)
     # the form as the homepage serves it, with the query and the language put
     # in; operators (site:, filetype:, intitle:, "quotes", -word, OR) travel
     # inside `query` untouched and google reads them
-    data = {**FORM_DEFAULTS, **_sc["fields"], "query": query, "sc": sc, "language": ui_lang, "lui": ui_lang}
-    if (params or {}).get("time"):
-        data["with_date"] = params["time"][0]  # d, w, m, y: startpage's "any time" menu
-    if safe_value(SAFE, params):
-        data["qadf"] = safe_value(SAFE, params)
-    resp = await _page(
+    data = {**FORM_DEFAULTS, **_sc["fields"], **query_params(query, lang, params, sc)}
+    return await _page(
         http, "POST", URL, lang, data=data, referer=HOME,
         extra_headers={"Origin": HOME.rstrip("/")},
         cookies={"preferences": _preferences(ui_lang, REGION.get((lang, region), "all"))},
     )
+
+
+async def search(http, query, lang, region, n, params=None):
+    cached = bool(_sc["code"]) and time.time() - _sc["at"] < SC_TTL_S
+    try:
+        resp = await _post(http, query, lang, region, params)
+    except FormRefused:
+        if not cached:
+            raise
+        # a form code kept from an earlier search may have gone stale: one
+        # more try with the homepage's current form before the hour's rest
+        # a block takes (2026-11-30)
+        resp = await _post(http, query, lang, region, params)
     return settle(resp, parse, query)[:n]
 
 
@@ -196,10 +228,4 @@ def browser_url(query, lang, region, params=None):
     blocked (engines.run): the browser pays the anubis toll with its own
     script, and the page carries the same AppSerpWeb payload `parse` reads.
     the region rides in the preferences cookie, which a url cannot set."""
-    ui_lang = LANG.get(lang, "english")
-    q = {"query": query, "cat": "web", "language": ui_lang, "lui": ui_lang}
-    if (params or {}).get("time"):
-        q["with_date"] = params["time"][0]
-    if safe_value(SAFE, params):
-        q["qadf"] = safe_value(SAFE, params)
-    return f"{URL}?{urlencode(q)}"
+    return f"{URL}?{urlencode(query_params(query, lang, params))}"

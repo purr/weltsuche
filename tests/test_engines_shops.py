@@ -8,13 +8,13 @@ import base64
 import json
 from pathlib import Path
 from types import SimpleNamespace
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 import pytest
 from curl_cffi.requests.exceptions import RequestException
 from selectolax.parser import HTMLParser
 
-from tests.helpers import HANDOFF, PAGES, PUBLIC_IP, JsonResp, PageResp, config, resp, run
+from tests.helpers import HANDOFF, PAGES, PUBLIC_IP, Http, JsonResp, PageResp, config, resp, run
 from weltsuche import browser, net
 from weltsuche import engines as engines_mod
 from weltsuche.engines import airbnb, amazon, common, ebay, geizhals, idealo, kleinanzeigen
@@ -66,12 +66,13 @@ def test_idealo_reads_products_and_skips_shop_offers_and_tiles():
 
 
 def test_idealo_reads_a_product_of_another_country():
-    # idealo.fr links a product to /prix/<id>/, idealo.de to /OffersOfProduct/
+    # idealo.fr links a product to /prix/<id>/, idealo.de to /OffersOfProduct/. the summary is cut at 200
+    # characters, here right after a space, which clean_hits takes off
     assert idealo.parse(page("idealo", "search-fr.html")) == [
         {"title": "Samsung 990 Pro 2 To", "url": "https://www.idealo.fr/prix/202132324/samsung-990-pro-2-to.html",
          "snippet": "à partir de 381,52 € · 20 offres · (0,19 €/Go) · Note ∅ 17/20 · 1 350 ratings · Disque dur interne "
-                    "SSD, Vitesse de transfert (lecture) 7 450 Mo/s, Vitesse de transfert (écriture) 6 900 Mo/s , 1 200 "
-                    "TBW, Vitesse de lecture 4K IOPS 1 400 000, Vitesse d'écriture 4K IOPS 1 550 000, 2"}]
+                    "SSD, Vitesse de transfert (lecture) 7 450 Mo/s, Vitesse de transfert (écriture) 6 900 Mo/s, 1 200 "
+                    "TBW, Vitesse de lecture 4K IOPS 1 400 000, Vitesse d'écriture 4K IOPS 1 550 000, 2 "}]
 
 
 def test_idealo_parameters():
@@ -362,6 +363,63 @@ def test_airbnb_breakdown_of_another_shape_costs_the_nights_not_the_hit(explanat
         {"title": "Zimmer in Ljubljana", "url": "https://www.airbnb.com/rooms/33334444", "snippet": "90 € Nacht"}]
 
 
+FULL_SNIPPET = "665 € Gesamtpreis · 7\xa0Nächte\xa0x 100,00\xa0€ · rated 4,9 (12) · 1 Schlafzimmer, 2 Betten · Gäste-Favorit"
+
+
+@pytest.mark.parametrize("field, value, title, snippet", [
+    # a string where the price's object belongs: the price line and the nights go
+    ("structuredDisplayPrice", "665 €", "Wohnung in Ljubljana · Helle Wohnung am Fluss",
+     "rated 4,9 (12) · 1 Schlafzimmer, 2 Betten · Gäste-Favorit"),
+    ("structuredDisplayPrice", {**TOTAL_ONLY["structuredDisplayPrice"], "primaryLine": "665 € Gesamtpreis"},
+     "Wohnung in Ljubljana · Helle Wohnung am Fluss",
+     "7\xa0Nächte\xa0x 100,00\xa0€ · rated 4,9 (12) · 1 Schlafzimmer, 2 Betten · Gäste-Favorit"),
+    # a label of another shape: the amount and its qualifier stand in
+    ("structuredDisplayPrice", {**TOTAL_ONLY["structuredDisplayPrice"], "primaryLine": {
+        "accessibilityLabel": {"text": "x"}, "price": "665 €", "qualifier": "Gesamtpreis"}},
+     "Wohnung in Ljubljana · Helle Wohnung am Fluss", FULL_SNIPPET),
+    ("demandStayListing", _listing(11112222, description="Helle Wohnung am Fluss"), "Wohnung in Ljubljana",
+     FULL_SNIPPET),
+    ("title", {"text": "Wohnung in Ljubljana"}, "Helle Wohnung am Fluss", FULL_SNIPPET),
+    ("structuredContent", {"mapPrimaryLine": "1 Schlafzimmer"}, "Wohnung in Ljubljana · Helle Wohnung am Fluss",
+     "665 € Gesamtpreis · 7\xa0Nächte\xa0x 100,00\xa0€ · rated 4,9 (12) · Gäste-Favorit"),
+    ("structuredContent", {"mapPrimaryLine": ["1 Schlafzimmer", {"body": 2}, {"body": "2 Betten"}]},
+     "Wohnung in Ljubljana · Helle Wohnung am Fluss",
+     "665 € Gesamtpreis · 7\xa0Nächte\xa0x 100,00\xa0€ · rated 4,9 (12) · 2 Betten · Gäste-Favorit"),
+    ("badges", "Gäste-Favorit", "Wohnung in Ljubljana · Helle Wohnung am Fluss",
+     "665 € Gesamtpreis · 7\xa0Nächte\xa0x 100,00\xa0€ · rated 4,9 (12) · 1 Schlafzimmer, 2 Betten"),
+    ("badges", [{"text": ["Gäste-Favorit"]}], "Wohnung in Ljubljana · Helle Wohnung am Fluss",
+     "665 € Gesamtpreis · 7\xa0Nächte\xa0x 100,00\xa0€ · rated 4,9 (12) · 1 Schlafzimmer, 2 Betten"),
+    ("avgRatingLocalized", {"value": 4.9}, "Wohnung in Ljubljana · Helle Wohnung am Fluss",
+     "665 € Gesamtpreis · 7\xa0Nächte\xa0x 100,00\xa0€ · 1 Schlafzimmer, 2 Betten · Gäste-Favorit"),
+])
+def test_airbnb_a_field_of_another_shape_costs_that_field_not_the_hit(field, value, title, snippet):
+    # each raised AttributeError or TypeError, and the search failed as a weltsuche bug
+    assert airbnb.parse(_stays({**TOTAL_ONLY, field: value})) == [
+        {"title": title, "url": "https://www.airbnb.com/rooms/11112222", "snippet": snippet}]
+
+
+def test_airbnb_leaves_out_a_result_of_another_shape_and_keeps_the_others():
+    odd_id = base64.b64encode(b"DemandStayListing:1/../../wishlists").decode()
+    results = ["Zimmer in Ljubljana", {**PLAIN, "demandStayListing": "DemandStayListing:1"},
+               {**PLAIN, "demandStayListing": {"id": 33334444}}, {**PLAIN, "demandStayListing": {"id": odd_id}},
+               {**PLAIN, "demandStayListing": {"id": "Zimmer ä"}}, PLAIN]
+    assert [h["url"] for h in airbnb.parse(_stays(*results))] == ["https://www.airbnb.com/rooms/33334444"]
+    page = _stays(PLAIN).replace('"searchResults": [', '"searchResults": {"0": ').replace("]}}}}", "}}}}}")
+    with pytest.raises(common.ParseError, match="searchResults is a json dict, not a list"):
+        airbnb.parse(page)
+    # a query's answer of another shape holds no results: an empty search, no internal error
+    odd = json.dumps({"niobeClientData": [["StaysSearch:{}", "x"], "x"]})
+    assert airbnb.parse(f'<script id="data-deferred-state-0" type="application/json">{odd}</script>') == []
+
+
+def test_airbnb_room_data_of_another_shape_is_drift():
+    data = {"niobeClientData": [["StayPDP:{}", {"data": {"presentation": {"stayProductDetailPage": {
+        "sections": "metadata"}}}}]]}
+    page = f'<script id="data-deferred-state-0" type="application/json">{json.dumps(data)}</script>'
+    with pytest.raises(common.ParseError, match="another shape"):
+        airbnb.room_text(page)
+
+
 SEARCH = "https://www.airbnb.com/s/Ljubljana/homes"
 DATES = {"checkin": "2026-12-25", "checkout": "2027-01-01", "adults": 2}
 
@@ -400,36 +458,43 @@ def _airbnb_search(monkeypatch, tmp_path, answers, lang="de"):
     # falls back to english (review 2026-11-27)
     ("fr.airbnb.ca", ("https://fr.airbnb.ca/s/Ljubljana/homes", "de")),
     ("zh-t.airbnb.com", ("https://zh-t.airbnb.com/s/Ljubljana/homes", "de")),
-    # never a host outside airbnb: www.airbnb.com again, in english
-    ("www.airbnb.fr.tracker.example", (SEARCH, "en")),
-    ("tracker.example", (SEARCH, "en")),
 ])
 def test_airbnb_searches_the_airbnb_host_its_hand_over_names(host, then, monkeypatch, tmp_path):
     urls, sent = _airbnb_search(monkeypatch, tmp_path, [HANDOFF.replace("de.airbnb.com", host), _stays(PLAIN)])
     assert urls == [f"https://www.airbnb.com/rooms/33334444?{STAY}"]
+    # the same request on that host, the form not posted
     assert sent == [("GET", SEARCH, "de", DATES), ("GET", *then, DATES)]
 
 
-def test_airbnb_logs_the_host_of_a_hand_over_it_does_not_follow(monkeypatch, tmp_path, caplog):
-    with caplog.at_level("WARNING", logger="weltsuche.engines.airbnb"):
-        _airbnb_search(monkeypatch, tmp_path, [HANDOFF.replace("de.airbnb.com", "fr.airbnb.ca"), _stays(PLAIN)])
-        _airbnb_search(monkeypatch, tmp_path, [HANDOFF.replace("de.airbnb.com", "tracker.example"), _stays(PLAIN)])
-    assert [r.getMessage() for r in caplog.records if r.name == "weltsuche.engines.airbnb"] == [
-        "airbnb: the hand-over goes to tracker.example, no airbnb host: www.airbnb.com in english instead"]
+@pytest.mark.parametrize("host", ["www.airbnb.fr.tracker.example", "tracker.example"])
+def test_airbnb_refuses_a_hand_over_off_airbnb_naming_the_host(host, monkeypatch, tmp_path):
+    # never a host outside airbnb: no form goes there and no request either
+    with pytest.raises(net.Blocked, match=f"posts to https://{host}, another site; not sent"):
+        _airbnb_search(monkeypatch, tmp_path, [HANDOFF.replace("de.airbnb.com", host), _stays(PLAIN)])
+
+
+def test_airbnb_follows_a_hand_over_behind_another_toll(monkeypatch, tmp_path):
+    # behind a refresh, net refused the hand-over as a block, and the engine
+    # rested an hour (an offline run, 2026-11-27)
+    refresh = ('<html><head><meta http-equiv="refresh" content="0; url=https://www.airbnb.com/s/Ljubljana/homes?go=1">'
+               '</head><body></body></html>')
+    urls, sent = _airbnb_search(monkeypatch, tmp_path, [refresh, HANDOFF.replace("de.airbnb.com", "www.airbnb.fr"),
+                                                        _stays(PLAIN)])
+    assert urls == [f"https://www.airbnb.com/rooms/33334444?{STAY}"]
+    assert sent == [("GET", SEARCH, "de", DATES), ("GET", "https://www.airbnb.com/s/Ljubljana/homes?go=1", "de", None),
+                    ("GET", "https://www.airbnb.fr/s/Ljubljana/homes", "de", DATES)]
 
 
 def test_airbnb_asks_once_without_a_hand_over_and_has_other_tolls_paid(monkeypatch, tmp_path):
     urls, sent = _airbnb_search(monkeypatch, tmp_path, [_stays(PLAIN)], lang="en")
     assert urls == [f"https://www.airbnb.com/rooms/33334444?{STAY}"] and sent == [("GET", SEARCH, "en", DATES)]
-    # a toll of another kind (here a refresh to the real page) is sent again
-    # with tolls on, and net pays it: one send more than a browser makes, the
-    # cost of the shortcut in airbnb.load
+    # a toll of another kind (here a refresh to the real page) is paid on the
+    # way, as a browser goes on
     refresh = ('<html><head><meta http-equiv="refresh" content="0; url=https://www.airbnb.com/s/Ljubljana/homes?go=1">'
                '</head><body></body></html>')
-    urls, sent = _airbnb_search(monkeypatch, tmp_path, [refresh, refresh, _stays(PLAIN)])
+    urls, sent = _airbnb_search(monkeypatch, tmp_path, [refresh, _stays(PLAIN)])
     assert urls == [f"https://www.airbnb.com/rooms/33334444?{STAY}"]
-    assert sent == [("GET", SEARCH, "de", DATES), ("GET", SEARCH, "de", DATES),
-                    ("GET", "https://www.airbnb.com/s/Ljubljana/homes?go=1", "de", None)]
+    assert sent == [("GET", SEARCH, "de", DATES), ("GET", "https://www.airbnb.com/s/Ljubljana/homes?go=1", "de", None)]
 
 
 # -- amazon and ebay in the browser ------------------------------------------------------
@@ -440,6 +505,25 @@ def test_amazon_and_ebay_render_their_results_page_in_the_browser():
         url = mod.browser_url("thinkpad t14", "de", "de", {"price_max": 900.0})
         assert url.startswith(start) and "thinkpad+t14" in url and "900" in url, name
         assert engines_mod.browser_parser(mod, url) is not None, name
+
+
+PRICED = {"sort": "price_asc", "price_min": 300.0, "price_max": 899.5}
+PRICED_URLS = {
+    "ebay": "https://www.ebay.at/sch/i.html?_nkw=thinkpad+t14&_sop=15&_udlo=300&_udhi=899.5",
+    "geizhals": "https://geizhals.at/?fs=thinkpad+t14&sort=p&bpmin=300&bpmax=899.5",
+    "idealo": "https://www.idealo.at/preisvergleich/MainSearchProductCategory.html?q=thinkpad+t14&sortKey=minPrice"
+              "&p=300.0-899.5",
+}
+
+
+@pytest.mark.parametrize("mod", [ebay, geizhals, idealo], ids=lambda m: m.NAME)
+def test_browser_url_opens_the_query_search_sends(mod):
+    for region, params in (("de", {}), ("at", PRICED)):
+        http = Http(resp(200, "<html></html>", mod.HOME))
+        run(mod.search(http, "thinkpad t14", "de", region, 10, params))
+        sent = [(k, str(v)) for k, v in http.sent[-1][1]["params"].items()]
+        assert parse_qsl(urlsplit(mod.browser_url("thinkpad t14", "de", region, params)).query) == sent, mod.NAME
+    assert mod.browser_url("thinkpad t14", "de", "at", PRICED) == PRICED_URLS[mod.NAME]
 
 
 # -- api answers of the wrong shape ------------------------------------------------------

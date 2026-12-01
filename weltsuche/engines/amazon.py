@@ -78,6 +78,10 @@ def breaker_for(region):
 FALLBACK_KEEP = ("/dp/", "/gp/product/")
 
 
+# what the site: fallback's hits lack, for its note (engines._run)
+FALLBACK_LACKS = "live prices, stock and the shop's own filters"
+
+
 def fallback_domain(region):
     return STORES.get(region, "amazon.com")
 
@@ -230,5 +234,9 @@ async def product(http, url, lang):
     base = url.split("/", 3)
     base = f"{base[0]}//{base[2]}/"
     resp = await _get(http, base, url, lang)
+    if resp.status_code == 404 and net.AMAZON_NOT_FOUND in resp.text[:20000].lower():
+        # its own not-found page: a guessed or dead asin, no wall (2026-11-29)
+        raise net.Rejected(f"http 404 from {net.brief_url(str(resp.url))}: amazon's own not-found page, no product "
+                           f"at this address; take the asin from a search of the store (engines: amazon)", 404)
     net.classify(resp)
     return product_text(resp.text)

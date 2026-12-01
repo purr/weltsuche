@@ -23,6 +23,8 @@ PARAMS = {"time": ("day", "week", "month", "year")}
 
 _NS = {"a": "http://www.w3.org/2005/Atom", "arxiv": "http://arxiv.org/schemas/atom"}
 _OWN_SYNTAX = re.compile(r"\b(?:ti|au|abs|co|jr|cat|rn|id|all):|\b(?:AND|OR|ANDNOT)\b")
+# an entry's id, its abstract page: the arxiv id without its version, new style (2305.16102) or old (hep-th/9901001)
+_ID = re.compile(r"arxiv\.org/abs/(.+?)(?:v\d+)?$")
 _TERM = re.compile(r'"[^"]+"|\S+')
 # words arxiv's index does not keep: asked for as all:is or all:you, each
 # had to appear, and "attention is all you need" found nothing (trial
@@ -62,8 +64,12 @@ def parse(xml):
         facts = [summary[:200], entry.findtext("a:published", "", _NS)[:10],
                  ", ".join(authors[:3]) + (" et al." if len(authors) > 3 else ""),
                  category.get("term", "") if category is not None else ""]
+        ident = _ID.search(url)
+        # the doi arxiv registers for every preprint: without it an arxiv hit joined the same paper's hits of other
+        # engines by its title alone (2026-11-30)
         hits.append({"title": " ".join(entry.findtext("a:title", "", _NS).split()),
-                     "url": url.replace("http://", "https://", 1), "snippet": " · ".join(f for f in facts if f)})
+                     "url": url.replace("http://", "https://", 1), "snippet": " · ".join(f for f in facts if f),
+                     "doi": f"10.48550/arXiv.{ident.group(1)}" if ident else ""})
     return hits
 
 

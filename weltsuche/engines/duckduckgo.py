@@ -1,10 +1,12 @@
 """duckduckgo, html endpoint. bing index. honours a region code (kl)."""
 
-from urllib.parse import parse_qs, urlencode, urlparse
+import re
+from urllib.parse import parse_qs, urlencode, urlparse, urlsplit
 
 from selectolax.parser import HTMLParser
 
-from .common import ParseError, settle, text
+from .. import net
+from .common import HitsResult, ParseError, QueryError, find_correction, settle, text
 
 NAME = "duckduckgo"
 HOME = "https://duckduckgo.com/"
@@ -24,6 +26,20 @@ def region_code(lang, region):
     if not region:
         return "wt-wt"
     return _SPECIAL.get((lang, region), f"{region}-{lang}")
+
+
+# what duckduckgo takes for a jump to another site instead of words: a !bang
+# anywhere in the query, and a backslash on its first word (the first
+# result). it redirects there, and the parser read that page as drift: "!w
+# erdafitinib" landed on en.wikipedia.org, "\usepackage latex error" on
+# overleaf.com. in single quotes, as searxng sends a bang, both came back as
+# results pages (seen live 2026-11-28)
+_JUMP = re.compile(r"(?<!\S)!\S*|^\\\S*")
+
+
+def literal(query):
+    """the query with each word duckduckgo would take for a jump quoted."""
+    return _JUMP.sub(lambda m: f"'{m.group()}'", query.strip())
 
 
 def unwrap(href):
@@ -55,6 +71,11 @@ def parse(html):
             "url": unwrap(a.attributes.get("href") or ""),
             "snippet": text(snippet),
         })
+    if not hits and tree.css_first('form#challenge-form, [class*="anomaly-modal"]') is not None:
+        # its bot check, which clients such as pi-web-access look for in the
+        # page as well as in the 202 net.classify rests (2026-11): read as a
+        # page it was drift, and nothing rested
+        raise net.RateLimited("duckduckgo answered with its anomaly page (a bot check) instead of results")
     # ddg's "no results" is a span.no-results in a div.result--no-result now
     # (2026-10-30), no longer the div.no-results looked for before: every
     # page without results (about 9.4 kb) raised "markup may have changed",
@@ -70,18 +91,29 @@ def parse(html):
 PARAMS = {"time": ("day", "week", "month", "year")}
 
 
-async def search(http, query, lang, region, n, params=None):
-    q = {"q": query, "kl": region_code(lang, region)}
-    if (params or {}).get("time"):
+def query_params(query, lang, region, params):
+    """the query string of a search, sent by search() and opened by browser_url()."""
+    q = {"q": literal(query), "kl": region_code(lang, region)}
+    if params and params.get("time"):
         q["df"] = params["time"][0]  # d, w, m, y
-    resp = await http.get(NAME, URL, lang=lang, referer=HOME, params=q, check=False)
-    return settle(resp, parse, query)[:n]
+    return q
+
+
+async def search(http, query, lang, region, n, params=None):
+    resp = await http.get(NAME, URL, lang=lang, referer=HOME, params=query_params(query, lang, region, params),
+                          check=False)
+    landed = urlsplit(str(resp.url)).hostname or ""
+    if landed != "duckduckgo.com" and not landed.endswith(".duckduckgo.com"):
+        # a jump _JUMP does not know: another site's page is neither results
+        # nor drift of duckduckgo's markup
+        raise QueryError(f"duckduckgo sent the search on to {landed} instead of answering it: it read the query "
+                         "as a jump to another site, as it does a !bang")
+    result = HitsResult(settle(resp, parse, query)[:n])
+    result.corrected = find_correction(resp.text)
+    return result
 
 
 def browser_url(query, lang, region, params=None):
     """the html endpoint's results page, for the real browser when this
     client is blocked (engines.run)."""
-    q = {"q": query, "kl": region_code(lang, region)}
-    if (params or {}).get("time"):
-        q["df"] = params["time"][0]
-    return f"{URL}?{urlencode(q)}"
+    return f"{URL}?{urlencode(query_params(query, lang, region, params))}"

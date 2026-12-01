@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed  xmlns="http://www.w3.org/2005/Atom"
+  xmlns:prism="http://prismstandard.org/namespaces/basic/2.0/"
+  xmlns:opensearch="http://a9.com/-/spec/opensearch/1.1/"
+  xml:lang="ja" > 
+  <result>
+    <status>0</status>
+    <message/>
+  </result>
+  <title>Articles</title>
+  <link href="https://api.jstage.jst.go.jp/searchapi/do?service=3&amp;text=perovskite+solar+cell+stability&amp;count=5"/>
+  <id>https://api.jstage.jst.go.jp/searchapi/do?service=3&amp;text=perovskite+solar+cell+stability&amp;count=5</id>
+  <servicecd>3</servicecd>
+  <updated>2026-11-28T22:56+09:00</updated>
+  <opensearch:totalResults>188</opensearch:totalResults>
+  <opensearch:startIndex>1</opensearch:startIndex>
+  <opensearch:itemsPerPage>5</opensearch:itemsPerPage>
+  <entry>
+    <article_title>
+      <en><![CDATA[Design and Analysis of CsPbI<sub>3</sub>-Based Tandem Perovskite Solar Cells with Carbon as Metal Electrode]]></en>
+      <ja/>
+    </article_title>
+    <article_link>
+      <en>https://www.jstage.jst.go.jp/article/matertrans/65/9/65_MT-N2024002/_article</en>
+      <ja>https://www.jstage.jst.go.jp/article/matertrans/65/9/65_MT-N2024002/_article/-char/ja/</ja>
+    </article_link>
+    <author>
+      <en>
+        <name><![CDATA[Ankit Mishra]]></name>
+        <name><![CDATA[K P Yadav]]></name>
+        <name><![CDATA[Md. Mustafa Kamal]]></name>
+      </en>
+      <ja/>
+    </author>
+    <cdjournal>matertrans</cdjournal>
+    <material_title>
+      <en><![CDATA[MATERIALS TRANSACTIONS]]></en>
+      <ja><![CDATA[MATERIALS TRANSACTIONS]]></ja>
+    </material_title>
+    <prism:issn>1345-9678</prism:issn>
+    <prism:eIssn>1347-5320</prism:eIssn>
+    <prism:volume>65</prism:volume>
+    <prism:number>9</prism:number>
+    <prism:startingPage>1152</prism:startingPage>
+    <prism:endingPage>1161</prism:endingPage>
+    <pubyear>2024</pubyear>
+    <prism:doi>10.2320/matertrans.MT-N2024002</prism:doi>
+    <systemcode>1</systemcode>
+    <systemname>J-STAGE</systemname>
+    <title><![CDATA[Design and Analysis of CsPbI<sub>3</sub>-Based Tandem Perovskite Solar Cells with Carbon as Metal Electrode]]></title>
+    <link href="https://www.jstage.jst.go.jp/article/matertrans/65/9/65_MT-N2024002/_article/-char/ja/"/>
+    <id>https://www.jstage.jst.go.jp/article/matertrans/65/9/65_MT-N2024002/_article/-char/ja/</id>
+    <updated>2024-08-25T09:00+09:00</updated>
+  </entry>
+</feed>

@@ -6,6 +6,7 @@ the end, skipped when absent."""
 
 import asyncio
 import json
+import re
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -15,7 +16,9 @@ import pytest
 from curl_cffi.requests.exceptions import RequestException
 
 from tests.helpers import HANDOFF, PUBLIC_IP, PageResp, config, run
-from weltsuche import frontends, net, sites
+from weltsuche import fetch as fetch_mod
+from weltsuche import frontends, net, papers, sites
+from weltsuche.models import Page
 from weltsuche.sites import bilibili as sites_bilibili
 from weltsuche.sites import bluesky as sites_bluesky
 from weltsuche.sites import codehosts as sites_codehosts
@@ -27,6 +30,8 @@ from weltsuche.sites import instagram as sites_instagram
 from weltsuche.sites import linkedin as sites_linkedin
 from weltsuche.sites import mastodon as sites_mastodon
 from weltsuche.sites import pinterest as sites_pinterest
+from weltsuche.sites import pub2web as sites_pub2web
+from weltsuche.sites import pubmed as sites_pubmed
 from weltsuche.sites import quora as sites_quora
 from weltsuche.sites import reddit as sites_reddit
 from weltsuche.sites import shops as sites_shops
@@ -47,6 +52,8 @@ ROUTES = [
     ("https://www.reddit.com/r/LocalLLaMA/comments/1y4kikk/how_the_memory/", "reddit",
      ["reddit itself", "redlib", "arctic shift archive", "pullpush archive"]),
     ("https://old.reddit.com/r/LocalLLaMA/top/?t=week", "reddit", ["reddit itself", "redlib"]),
+    ("https://www.reddit.com/search/?q=python+asyncio", "reddit", ["reddit itself", "redlib search"]),
+    ("https://www.reddit.com/search/?q=python&type=sr", "reddit", ["reddit itself", "redlib"]),
     ("https://www.reddit.com/user/spez/", "reddit", ["reddit itself", "redlib"]),
     ("https://x.com/jack/status/20", "x",
      ["fxtwitter api", "fxtwitter api v1", "twitter syndication api", "vxtwitter api", "nitter"]),
@@ -91,6 +98,7 @@ ROUTES = [
     ("https://de.quora.com/Was-ist-Python", "quora", ["quora page data", "quetre"]),
     ("https://www.imdb.com/title/tt0111161/", "imdb", ["imdb graphql api", "libremdb"]),
     ("https://m.imdb.com/name/nm0000151/", "imdb", ["imdb graphql api", "libremdb"]),
+    ("https://www.kinopoisk.ru/film/326/", "kinopoisk", ["kinopoisk itself"]),
     ("https://ca.pinterest.com/pin/4591419948582433856/", "pinterest pin", ["pinterest widget api", "pinterest itself"]),
     ("https://www.pinterest.com/pin/same-day-sourdough-bread-recipe--44262008833733266/", "pinterest pin",
      ["pinterest widget api", "pinterest itself"]),
@@ -110,6 +118,15 @@ ROUTES = [
     ("https://mastodon.social/@Gargron@mastodon.social", "mastodon", ["mastodon api", "the page itself"]),
     ("https://medium.com/@karpathy/software-2-0-a64152b37c35", "medium", ["medium itself", "libMedium"]),
     ("https://stackoverflow.com/questions/231767/what-does", "stack exchange", ["stack exchange api"]),
+    ("https://pubmed.ncbi.nlm.nih.gov/37870920/", "pubmed", ["ncbi e-utilities"]),
+    ("https://pmc.ncbi.nlm.nih.gov/articles/PMC9909824/", "pmc", ["ncbi e-utilities (pmc jats)"]),
+    ("https://www.ncbi.nlm.nih.gov/pmc/articles/PMC9909824/", "pmc", ["ncbi e-utilities (pmc jats)"]),
+    ("https://pmc.ncbi.nlm.nih.gov/articles/PMC11224843/pdf/nihms-2003920.pdf", "pmc", ["ncbi e-utilities (pmc jats)"]),
+    ("https://www.eurosurveillance.org/content/10.2807/1560-7917.ES.2020.25.3.2000045", "pub2web", ["pub2web full text"]),
+    ("https://www.microbiologyresearch.org/content/journal/ijsem/10.1099/ijsem.0.006096", "pub2web",
+     ["pub2web full text"]),
+    ("https://www.annualreviews.org/content/journals/10.1146/annurev-virology-091919-104009", "pub2web",
+     ["pub2web full text"]),
 ]
 
 
@@ -123,6 +140,12 @@ def test_routes(url, name, labels):
 def test_no_route_for_plain_pages():
     assert sites.match("https://example.org/@someone/not-a-number") is None
     assert sites.match("https://example.org/plain/page") is None
+    # a pub2web journal's table page, and brepols' doi links, are read as any publisher's page
+    assert sites.match("https://www.eurosurveillance.org/content/table/10.2807/1560-7917.ES.2020.25.3.2000045.t1") is None
+    assert sites.match("https://www.brepolsonline.net/doi/10.1484/J.VMS.5.142570") is None
+    # ncbi's other pages
+    assert sites.match("https://www.ncbi.nlm.nih.gov/books/NBK548700/") is None
+    assert sites.match("https://pmc.ncbi.nlm.nih.gov/search/?term=erdafitinib") is None
     # /@ paths of the sites that own them do not fall to the mastodon route
     assert sites.match("https://www.youtube.com/@veritasium").name == "youtube"
     assert sites.match("https://www.tiktok.com/@scout2015").name == "tiktok"
@@ -274,6 +297,19 @@ def test_reddit_listing():
     assert items[0]["url"] == "https://www.reddit.com/r/x/comments/p1/one/" and items[0]["score"] == "3"
     assert items[1]["title"] == "comment on 'Some thread': What a commenter said." and items[1]["date"] == "2026-11-21"
     assert sites_reddit.reddit_more_posts(REDDIT_LISTING) == "/svc/shreddit/community-more-posts/hot/?after=x&name=x"
+
+
+def test_reddit_listing_wall_at_200_sets_partial_and_names_the_phrase():
+    # reddit's wall page comes with http 200: the listing walk ended on it
+    # without a note and kept partial=False (2026-11-28)
+    http = _Http([
+        (lambda m, u, kw: m == "GET" and "r/learnpython" in u, lambda m, u, kw: _Resp(u, REDDIT_LISTING)),
+        (lambda m, u, kw: m == "GET" and "community-more-posts" in u, lambda m, u, kw: _Resp(u, REDDIT_WALL)),
+    ])
+    page = asyncio.run(sites_reddit.reddit_site(
+        _rt(http), "https://www.reddit.com/r/learnpython/", "en"))
+    assert page.partial
+    assert any("the next posts could not be loaded (http 200, 'prove your humanity')" in n for n in page.notes)
     title = sites_reddit._reddit_listing_title(urlsplit("https://www.reddit.com/r/LocalLLaMA/top/?t=week"), "")
     assert title == "r/LocalLLaMA · top (week)"
     assert sites_reddit._reddit_listing_title(urlsplit("https://www.reddit.com/search/?q=curl"), "") == "reddit search: curl"
@@ -930,6 +966,47 @@ def test_park_opens_the_breaker_for_the_reasons_time_only():
     assert frontends.FRONTEND_REST_NETWORK_S < frontends.FRONTEND_REST_BUSY_S < frontends.FRONTEND_REST_S
 
 
+# redlib's error page, as its instances served it with http 404 (redlib.reallyaweso.me and safereddit.com,
+# 2026-11-28), trimmed to its title and its error box
+REDLIB_ERROR = ('<!DOCTYPE html><html lang="en" class="fixed_navbar"><head><title>Error: {said}</title>'
+                '<meta name="description" content="View on Redlib, an alternative private front-end to Reddit."></head>'
+                '<body><main><div id="error"><h1>{said}</h1><p class="error_detail">error decoding response body for '
+                'uri (https://gql-fed.reddit.com/): EOF while parsing a value at line 1 column 0</p></div></main>'
+                '</body></html>')
+
+
+@pytest.mark.parametrize("said, seconds", [
+    ("Reddit blocked this request (403 Forbidden)", frontends.FRONTEND_REST_S),
+    ("DynamicSearch returned 429 Too Many Requests", frontends.FRONTEND_REST_BUSY_S),
+])
+def test_a_redlib_failure_served_as_a_404_rests_its_instance(said, seconds, monkeypatch):
+    # park_reason took redlib's own failures for deleted posts, and the redlib routes kept asking those instances
+    monkeypatch.setattr(net, "network_state", lambda: ("ok", ""))
+    url = "https://redlib.example/r/rust/comments/1abc/tokio_runtime/"
+    page = fetch_mod._document(url, url, 404, "text/html; charset=utf-8", REDLIB_ERROR.format(said=said).encode(), "",
+                               False)
+    assert page.error == f"http 404 ({said})"
+    assert frontends.park_reason(page) == page.error and frontends.rest_s(page.error)[0] == seconds
+    opened = []
+
+    class Breakers:
+        async def open(self, name, seconds, reason):
+            opened.append((name, seconds))
+
+    asyncio.run(fetch_mod._park(SimpleNamespace(breakers=Breakers()), "https://redlib.example", page, page.error))
+    assert opened == [("frontend:redlib.example", seconds)]
+
+
+def test_a_404_for_a_post_that_is_gone_rests_no_instance():
+    url = "https://redlib.example/r/rust/comments/1abc/tokio_runtime/"
+    for body in (b"<html><head><title>Error: Post not found</title></head><body>gone</body></html>", b"not found"):
+        page = fetch_mod._document(url, url, 404, "text/html", body, "", False)
+        assert page.error == "http 404" and frontends.park_reason(page) is None
+    # the search route's own failure line rests an instance as long as its words say
+    assert frontends.rest_s("http 404: DynamicSearch returned 429 Too Many Requests") == (
+        frontends.FRONTEND_REST_BUSY_S, "busy")
+
+
 def test_expected_tokens_skip_route_words():
     assert frontends.expected_tokens("https://x.com/search?q=a") == set()
     assert frontends.expected_tokens("https://www.reddit.com/r/rust/comments/1abc/tokio_runtime/") == {"rust", "tokio", "runtime"}
@@ -1256,3 +1333,353 @@ def test_an_airbnb_room_is_read_on_the_host_airbnb_hands_its_language_over_to(mo
                     ("GET", "https://www.airbnb.fr/rooms/11112222?adults=2", "de")]
     assert (page.title, page.via, page.text) == ("Helle Wohnung am Fluss", "https://www.airbnb.fr/rooms/11112222?adults=2",
                                                  "Helle Wohnung am Fluss\nWohnung · Entire home/apt · up to 2 guests")
+
+
+# -- pubmed -------------------------------------------------------------------------------
+
+PUBMED = Path(__file__).resolve().parent / "pages" / "pubmed"
+EFETCH = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi"
+PUBMED_SAID = ("read through ncbi's e-utilities: the pubmed record (citation, title, authors, abstract, keywords, "
+               "mesh terms, publication types, ids)")
+
+
+def _efetch(db, body, status=200):
+    return (lambda m, u, kw: u == EFETCH and (kw.get("params") or {}).get("db") == db,
+            lambda m, u, kw: _Resp(u, body, status, "text/xml; charset=UTF-8"))
+
+
+def _pubmed(name):
+    return (PUBMED / name).read_text(encoding="utf-8")
+
+
+def test_a_pubmed_record_reads_its_abstract_and_not_its_collaborators():
+    # efetch's text form gave thor's record as 1,835 characters of names, its abstract cut off (2026-11-28)
+    http = _Http([_efetch("pubmed", _pubmed("thor.xml"))])
+    page = run(sites_pubmed.pubmed_record(_rt(http), "https://pubmed.ncbi.nlm.nih.gov/37870920/", "en"))
+    paragraphs = page.text.split("\n\n")
+    assert paragraphs[:3] == [
+        "N Engl J Med. 2023 Nov 23;389(21):1961-1971. doi: 10.1056/NEJMoa2308849. Epub 2023 Oct 21.",
+        "Erdafitinib or Chemotherapy in Advanced or Metastatic Urothelial Carcinoma.",
+        "Loriot Y, Matsubara N, Park SH, Huddart RA, Burgess EF, Houede N, et al.; THOR Cohort 1 Investigators"]
+    assert [p.split(":")[0] for p in paragraphs[3:7]] == ["BACKGROUND", "METHODS", "RESULTS", "CONCLUSIONS"]
+    assert paragraphs[3].startswith("BACKGROUND: Erdafitinib is a pan-fibroblast growth factor receptor (FGFR) "
+                                    "inhibitor approved")
+    # the collaborators (121 investigators) and the affiliations are left out
+    assert all(name not in page.text for name in ("Cutuli", "Korbenfeld", "Gustave Roussy"))
+    assert paragraphs[7].split("\n") == [
+        "MeSH terms: Adult; Humans; Antibodies, Monoclonal, Humanized*; Antineoplastic Combined Chemotherapy "
+        "Protocols; Carcinoma, Transitional Cell*; Docetaxel; Urinary Bladder Neoplasms*; Immune Checkpoint "
+        "Inhibitors; Receptors, Fibroblast Growth Factor*; Antineoplastic Agents*; Pyrazoles; Quinoxalines; Vinblastine",
+        "Substances: Antibodies, Monoclonal, Humanized; Docetaxel; Immune Checkpoint Inhibitors; Receptors, Fibroblast "
+        "Growth Factor; Antineoplastic Agents; erdafitinib; Pyrazoles; Quinoxalines; vinflunine; Vinblastine",
+        "Publication types: Clinical Trial, Phase III; Comparative Study; Journal Article; Randomized Controlled Trial",
+        "Registered: ClinicalTrials.gov NCT03390504",
+        "PMID: 37870920 | DOI: 10.1056/NEJMoa2308849"]
+    assert (page.title, page.author, page.date, page.sitename, page.partial) == (
+        "Erdafitinib or Chemotherapy in Advanced or Metastatic Urothelial Carcinoma",
+        "Loriot Y, Matsubara N, Park SH et al.", "2023-11-23", "pubmed", False)
+    assert page.notes == [f"{PUBMED_SAID}, not the full paper"]
+    # no pmcid, so no full text asked for
+    assert [kw["params"] for _, _, kw in http.calls] == [{"db": "pubmed", "id": "37870920", "retmode": "xml"}]
+
+
+def test_a_pubmed_record_with_an_open_pmc_article_has_its_full_text_after_the_abstract(monkeypatch):
+    monkeypatch.setattr(papers, "JATS_BODY_MIN_CHARS", 50)
+    jats = (Path(__file__).resolve().parent / "pages" / "papers" / "jats.xml").read_text(encoding="utf-8")
+    http = _Http([_efetch("pubmed", _pubmed("erdafitinib_meta_analysis.xml")), _efetch("pmc", jats)])
+    page = run(sites_pubmed.pubmed_record(_rt(http), "https://pubmed.ncbi.nlm.nih.gov/36776367/", "en"))
+    record, full = page.text.split("\n\nFull text (PMC9909824, open in pmc)\n\n")
+    # the abstract first, so a read without focus opens with it
+    assert record.split("\n\n")[3].startswith("OBJECTIVE: This review aimed to comprehensively analyze the safety")
+    assert record.endswith("Keywords: FGFR; central serous chorioretinopathy; erdafitinib; hyperphosphatemia; "
+                           "urothelial carcinoma\nPublication types: Systematic Review; Journal Article\n"
+                           "PMID: 36776367 | PMCID: PMC9909824 | DOI: 10.3389/fonc.2022.907377")
+    # the article's body only: its title and abstract are the record's
+    assert full == ("Introduction\n\nCoronaviruses are a group of enveloped viruses (Cui et al., 2019).\n\n"
+                    "Daily reported cases.\n\nMethods\n\nWe fitted a model.")
+    assert page.notes == [f"{PUBMED_SAID} first, then from character {len(record) + 2:,} (the line 'Full text "
+                          f"(PMC9909824, open in pmc)') the open full text of PMC9909824 from pmc jats xml (ncbi efetch)"]
+    assert not page.partial
+    # pmc's xml asked right after the record, without the host's gap
+    assert [(kw["params"], kw["spaced"]) for _, _, kw in http.calls] == [
+        ({"db": "pubmed", "id": "36776367", "retmode": "xml"}, True), ({"db": "pmc", "id": "9909824"}, False)]
+
+
+def test_a_pubmed_full_text_that_does_not_come_in_time_leaves_the_record_alone_and_partial(monkeypatch):
+    monkeypatch.setattr(sites_pubmed, "FULLTEXT_WAIT_S", 0.2)
+
+    class Slow(_Http):
+        async def request(self, name, method, url, **kw):
+            if (kw.get("params") or {}).get("db") == "pmc":
+                await asyncio.sleep(30)
+            return await super().request(name, method, url, **kw)
+
+    page = run(sites_pubmed.pubmed_record(_rt(Slow([_efetch("pubmed", _pubmed("erdafitinib_meta_analysis.xml"))])),
+                                          "https://pubmed.ncbi.nlm.nih.gov/36776367/", "en"))
+    assert "Full text (" not in page.text and page.text.endswith("DOI: 10.3389/fonc.2022.907377")
+    assert page.partial
+    assert page.notes == [f"{PUBMED_SAID}, not the full paper",
+                          "the open full text of PMC9909824 did not come within 0.2s (FULLTEXT_WAIT_S, or what the "
+                          "fetch's routes had left): the record alone; paper('PMC9909824') reads it"]
+
+
+def test_a_pubmed_record_under_embargo_in_pmc_asks_for_no_full_text():
+    xml = _pubmed("erdafitinib_meta_analysis.xml").replace(
+        '<PubMedPubDate PubStatus="pmc-release"><Year>2022</Year>', '<PubMedPubDate PubStatus="pmc-release"><Year>2999</Year>')
+    http = _Http([_efetch("pubmed", xml)])
+    page = run(sites_pubmed.pubmed_record(_rt(http), "https://pubmed.ncbi.nlm.nih.gov/36776367/", "en"))
+    assert page.notes[1:] == ["PMC9909824 is under embargo in pmc until 2999-01-01: the record alone"]
+    assert len(http.calls) == 1 and not page.partial
+
+
+CHAPTER = "https://www.ncbi.nlm.nih.gov/books/NBK548700/"
+CHAPTER_HEADING = "Chapter text (NBK548700, ncbi bookshelf)"
+# the page as the wayback machine kept it (2026-05-09), trimmed to the
+# bookshelf's citation, the chapter and two of the portlets beside it
+CHAPTER_ARCHIVED = "https://web.archive.org/web/20260509144051id_/https://www.ncbi.nlm.nih.gov/books/NBK548700/"
+CHAPTER_PAGE = Page(url=CHAPTER, via=CHAPTER_ARCHIVED, status=200, kind="raw",
+                    text=(PUBMED / "bookshelf_NBK548700.html").read_text(encoding="utf-8"),
+                    notes=["read from an archived copy on web.archive.org of 2026-05-09; the live page refused or "
+                           "failed, and the copy may be older than it"])
+
+
+def _bookshelf(monkeypatch, answer):
+    """fetch's read of a chapter's page answered by answer(url, raw), each read kept."""
+    asked = []
+
+    async def read(rt, url, lang, raw):
+        asked.append((url, raw))
+        return await answer(url, raw)
+
+    monkeypatch.setattr(fetch_mod, "_read", read)
+    return asked
+
+
+async def _chapter_page(url, raw):
+    return CHAPTER_PAGE
+
+
+def _livertox():
+    page = run(sites_pubmed.pubmed_record(_rt(_Http([_efetch("pubmed", _pubmed("livertox_hydrocodone.xml"))])),
+                                          "https://pubmed.ncbi.nlm.nih.gov/31644010/", "en"))
+    record = page.text.split(f"\n\n{CHAPTER_HEADING}\n\n")[0]
+    paragraphs = record.split("\n\n")
+    assert paragraphs[:2] == ["In: LiverTox: Clinical and Research Information on Drug-Induced Liver Injury. Bethesda "
+                              "(MD): National Institute of Diabetes and Digestive and Kidney Diseases; 2012. Updated "
+                              "2020 Nov 24.", "Hydrocodone"]
+    assert paragraphs[2].startswith("Hydrocodone is a semisynthetic, moderately potent, orally available opioid")
+    assert paragraphs[3] == ("Sections: OVERVIEW; PRODUCT INFORMATION; CHEMICAL FORMULA AND STRUCTURE\n"
+                             "Publication types: Review\nPMID: 31644010 | Bookshelf ID: NBK548700")
+    assert (page.title, page.date) == ("Hydrocodone", "2020-11-24")
+    return page, record
+
+
+def test_a_livertox_record_has_its_chapters_text_after_the_record(monkeypatch):
+    # its record held the abstract alone, and named the chapter's address in a note (2026-11-28)
+    asked = _bookshelf(monkeypatch, _chapter_page)
+    page, record = _livertox()
+    chapter = page.text.split(f"\n\n{CHAPTER_HEADING}\n\n")[1].split("\n\n")
+    assert chapter[:3] == ["OVERVIEW", "Introduction", "Hydrocodone is a semisynthetic, moderately potent, orally "
+                           "available opioid that, in combination with acetaminophen, is widely used for treatment of "
+                           "acute or chronic pain, and in combination with antihistamines or anticholinergics used to "
+                           "treat cough. Hydrocodone by itself has not been linked to serum enzyme elevations during "
+                           "therapy or to clinically apparent liver injury, but the combination with acetaminophen has "
+                           "been linked to many cases of acute liver failure due to unintentional overdose with "
+                           "acetaminophen."]
+    assert chapter[8:11] == ["Likelihood score: E (unlikely cause of clinically apparent liver injury).",
+                             "References on the safety and potential hepatotoxicity of hydrocodone are given in the "
+                             "Overview section of the Opioids.", "Drug Class: Opioids"]
+    # a table a line a row, and the bookshelf's page around the chapter left out
+    assert chapter[-2:] == ["CHEMICAL FORMULA AND STRUCTURE", "| DRUG | CAS REGISTRY NO. | MOLECULAR FORMULA | "
+                            "STRUCTURE |\n| Hydrocodone | 125-29-1 | C18-H21-N-O3 |  |"]
+    assert all(chrome not in page.text for chrome in ("Similar articles", "Recent Activity", "Show details",
+                                                        "View in own window"))
+    assert page.notes == [f"{PUBMED_SAID} first, then from character {len(record) + 2:,} (the line "
+                          f"'{CHAPTER_HEADING}') the text of the book chapter NBK548700 from its page on ncbi's "
+                          f"bookshelf ({CHAPTER_ARCHIVED})", CHAPTER_PAGE.notes[0]]
+    assert asked == [(CHAPTER, True)] and not page.partial
+
+
+@pytest.mark.parametrize("answer, said, partial", [
+    # what the page answered weltsuche, curl and the jina reader (2026-11-29)
+    (Page(url=CHAPTER, error="blocked: the page is a bot wall ('checking your browser'), not the content"),
+     f"{CHAPTER}: blocked: the page is a bot wall ('checking your browser'), not the content", False),
+    (Page(url=CHAPTER, error="http 503"), f"{CHAPTER}: http 503", True),
+    # a page without the chapter's block of text
+    (Page(url=CHAPTER, via=CHAPTER, status=200, kind="raw",
+          text="<html><body><p>Checking your browser</p></body></html>"),
+     f"{CHAPTER}: no chapter in the page (54 characters of html)", False),
+], ids=["wall", "server error", "no chapter"])
+def test_a_livertox_record_whose_chapter_page_fails_comes_alone_and_says_why(monkeypatch, answer, said, partial):
+    async def failing(url, raw):
+        return answer
+
+    _bookshelf(monkeypatch, failing)
+    page, record = _livertox()
+    assert page.text == record
+    assert page.notes == [f"{PUBMED_SAID}, not the full paper", f"a chapter of a book on ncbi's bookshelf, whose page "
+                          f"did not give its text ({said}): the record alone"]
+    assert page.partial is partial
+
+
+def test_a_livertox_chapter_that_does_not_come_in_time_leaves_the_record_alone_and_partial(monkeypatch):
+    monkeypatch.setattr(sites_pubmed, "CHAPTER_WAIT_S", 0.2)
+
+    async def slow(url, raw):
+        await asyncio.sleep(30)
+
+    _bookshelf(monkeypatch, slow)
+    page, record = _livertox()
+    assert page.text == record and page.partial
+    assert page.notes[1:] == [f"a chapter of a book on ncbi's bookshelf, whose page {CHAPTER} did not come within 0.2s "
+                              f"(CHAPTER_WAIT_S, or what the fetch's routes had left): the record alone; a fetch of "
+                              f"that page reads it by itself"]
+
+
+def test_a_bookshelf_id_that_is_no_chapters_is_not_read(monkeypatch):
+    # the id goes into the page's address
+    asked = _bookshelf(monkeypatch, _chapter_page)
+    xml = _pubmed("livertox_hydrocodone.xml").replace(">NBK548700<", ">NBK548700/../../x<")
+    page = run(sites_pubmed.pubmed_record(_rt(_Http([_efetch("pubmed", xml)])),
+                                          "https://pubmed.ncbi.nlm.nih.gov/31644010/", "en"))
+    assert asked == [] and page.notes == [f"{PUBMED_SAID}, not the full paper"]
+
+
+def test_an_id_pubmed_does_not_know_is_a_404():
+    # efetch's answer to 999999999 (2026-11-28)
+    empty = ('<?xml version="1.0" ?>\n<!DOCTYPE PubmedArticleSet PUBLIC "-//NLM//DTD PubMedArticle, 1st January '
+             '2025//EN" "https://dtd.nlm.nih.gov/ncbi/pubmed/out/pubmed_250101.dtd">\n<PubmedArticleSet></PubmedArticleSet>\n')
+    with pytest.raises(sites_common.ApiError) as e:
+        run(sites_pubmed.pubmed_record(_rt(_Http([_efetch("pubmed", empty)])),
+                                       "https://pubmed.ncbi.nlm.nih.gov/999999999/", "en"))
+    assert (str(e.value), e.value.status) == ("pubmed holds no record 999999999", 404)
+
+
+# -- pub2web ------------------------------------------------------------------------------
+
+PUB2WEB = Path(__file__).resolve().parent / "pages" / "pub2web"
+ES_URL = "https://www.eurosurveillance.org/content/10.2807/1560-7917.ES.2020.25.3.2000045"
+ES_FRAGMENT = ("https://www.eurosurveillance.org/deliver/fulltext/eurosurveillance/25/3/eurosurv-25-3-5.html?itemId=/"
+               "content/10.2807/1560-7917.ES.2020.25.3.2000045&mimeType=html&fmt=ahah")
+
+
+def _pub2web(name):
+    return (PUB2WEB / name).read_text(encoding="utf-8")
+
+
+def _eurosurveillance(t2_status):
+    """eurosurveillance's answers as they came on 2026-11-28, table 2's page answering t2_status."""
+    return [(lambda m, u, kw: u == ES_URL, lambda m, u, kw: _Resp(u, _pub2web("eurosurveillance_article.html"))),
+            (lambda m, u, kw: u == ES_FRAGMENT, lambda m, u, kw: _Resp(u, _pub2web("eurosurveillance_fulltext.txt"))),
+            (lambda m, u, kw: u.startswith("https://www.eurosurveillance.org/docserver/ahah/fulltext/"),
+             lambda m, u, kw: _Resp(u, _pub2web("eurosurveillance_docserver.html"))),
+            (lambda m, u, kw: u.endswith(".t1"), lambda m, u, kw: _Resp(u, _pub2web("eurosurveillance_t1.html"))),
+            (lambda m, u, kw: u.endswith(".t2"), lambda m, u, kw: _Resp(u, "", t2_status))]
+
+
+@pytest.mark.parametrize("t2_status, partial", [(503, True), (404, False)])
+def test_a_pub2web_article_is_read_as_its_script_reads_it_with_its_tables_in_place(t2_status, partial):
+    http = _Http(_eurosurveillance(t2_status))
+    page = run(sites_pub2web.pub2web_article(_rt(http), ES_URL, "en"))
+    assert page.text.startswith("Detection of 2019 novel coronavirus (2019-nCoV) by real-time RT-PCR\nVictor M Corman; "
+                                "Olfert Landt; Marco Kaiser;")
+    # table 1's rows from its table page after its caption: the fragment held the caption alone
+    assert ("\nTable 1 . ***. Primers and probes, real-time RT-PCR for 2019 novel coronavirus\n"
+            "| Assay/use | Oligonucleotide | Sequence a | Concentration b |\n"
+            "| RdRP gene | RdRp_SARSr-F | GTGARATGGTCATGTGTGGCGG | Use 600 nM per reaction |\n") in page.text
+    assert "\n| E gene | E_Sarbeco_F | ACAGGTACGTTAATAGTTAATAGCGT | Use 400 nM per reaction |\n" in page.text
+    # table 2 failed: its caption stands
+    assert "\nTable 2.\nTests of known respiratory viruses and bacteria in clinical samples" in page.text
+    # the fragment's chrome: every section's menu, the thumbnails, the affiliations, the correspondence footnote
+    assert all(chrome not in page.text for chrome in ("Go to section", "Click to view", "Universite d Aix-Marseille",
+                                                      "@"))
+    assert (page.url, page.via, page.kind, page.title, page.partial) == (
+        ES_URL, ES_FRAGMENT, "article", "Detection of 2019 novel coronavirus (2019-nCoV) by real-time RT-PCR", partial)
+    assert page.notes == ["read as the page's script reads it: the article from its pub2web fragment, 1 of 2 tables "
+                          "put in place from their table pages",
+                          f"table t2 could not be read (http {t2_status}); its caption stands in its place"]
+    # the fragment, its docserver and the tables as the page's script asks for them: on its host, right after it
+    asked = [(u.split("?")[0].rsplit("/", 1)[-1], kw.get("spaced"), kw.get("referer")) for _, u, kw in http.calls]
+    assert asked == [("1560-7917.ES.2020.25.3.2000045", True, None), ("eurosurv-25-3-5.html", False, ES_URL),
+                     ("eurosurv-25-3-5.html", False, ES_URL), ("1560-7917.ES.2020.25.3.2000045.t1", False, ES_URL),
+                     ("1560-7917.ES.2020.25.3.2000045.t2", False, ES_URL)]
+
+
+def test_an_annual_reviews_fragment_gets_its_authors_and_its_references_on_one_line():
+    # annual reviews' fragment lists its authors as "; ; ; " and indents each reference to a table in its link, which
+    # came back as "(\nTable 1\n)" (seen live 2026-11-28, annurev-pharmtox-032823-122811)
+    text = sites_pub2web.article_text(_pub2web("annualreviews_docserver.html"), {},
+                                      ["Renske H. Olie", "Kristien Winckers", "Bianca Rocca", "Hugo ten Cate"])
+    assert text.startswith("Oral Anticoagulants Beyond Warfarin\nRenske H. Olie; Kristien Winckers; Bianca Rocca; "
+                           "Hugo ten Cate\nABSTRACT\nDirect oral anticoagulants (DOACs)")
+    assert ("pharmacokinetics (PK) of DOACs (Table 1) led to different ways" in text
+            and "renal function (Tables 1 and 2), without the need" in text)
+    # a list that names its authors keeps them
+    assert sites_pub2web.article_text(_pub2web("eurosurveillance_docserver.html"), {}, ["Someone Else"]).startswith(
+        "Detection of 2019 novel coronavirus (2019-nCoV) by real-time RT-PCR\nVictor M Corman; Olfert Landt;")
+
+
+def test_a_pub2web_table_of_pictures_says_so():
+    # annual reviews' table 2 of annurev-pharmtox-032823-122811 marks each cell with a coloured picture (written in
+    # its page's shape, seen live 2026-11-28)
+    pictures = ('<div class="table-container"><table class="html-fulltext-inline-table"><tbody><tr>'
+                '<td class="entry"><span><img src="/docserver/fulltext/x/t2-01.gif"></span></td>'
+                '<td class="entry"><span><img src="/docserver/fulltext/x/t2-02.gif"></span></td></tr></tbody></table></div>')
+    http = _Http([(lambda m, u, kw: True, lambda m, u, kw: _Resp(u, pictures))])
+    assert run(sites_pub2web._table(_rt(http), ES_URL, "/content/table/10.2807/x.t2", "en")) == (
+        "", "its cells hold pictures, no text", False)
+    http = _Http([(lambda m, u, kw: True, lambda m, u, kw: _Resp(u, "<p>no table here</p>"))])
+    assert run(sites_pub2web._table(_rt(http), ES_URL, "/content/table/10.2807/x.t2", "en")) == (
+        "", "no table on its page", False)
+
+
+def test_a_pub2web_article_without_a_fragment_for_a_guest_gets_its_open_copy(monkeypatch):
+    # a paywalled article's page names no fragment
+    shell = re.sub(r'<div id="itemFullTextId".*?</div>', "", _pub2web("eurosurveillance_article.html"), flags=re.S)
+    asked, given = [], []
+
+    async def open_copy(rt, url, lang, page, within=None):
+        asked.append((url, papers.paywalled(page.text), within))
+        given.append(page)
+        return page.model_copy(update={"via": "https://repo.example/copy.pdf", "text": "the open copy"})
+
+    monkeypatch.setattr(papers, "open_copy", open_copy)
+    http = _Http([(lambda m, u, kw: u == ES_URL, lambda m, u, kw: _Resp(u, shell))])
+    page = run(sites_pub2web.pub2web_article(_rt(http), ES_URL, "en"))
+    assert (page.text, page.via) == ("the open copy", "https://repo.example/copy.pdf")
+    # without the line its script puts the article in place of, which it has none of for a guest: no shell, so the
+    # open copy runs no browser on it and says nothing of one (benthamdirect's 10.2174/1381612825666190716110919,
+    # seen live 2026-11-28)
+    assert asked == [(ES_URL, "thin: 1306 characters, an abstract page or a stub", 60)]
+    assert not papers.SCRIPT_LOADED.search(given[0].text)
+    assert given[0].notes == ["the article page names no full text for a guest (no pub2web fragment): a paywalled "
+                              "article's abstract page"]
+
+
+def test_a_pmc_article_is_read_from_its_jats_xml(monkeypatch):
+    # its page is a javascript cookie wall that a plain client read through the jina reader only (2026-11-28)
+    monkeypatch.setattr(papers, "JATS_BODY_MIN_CHARS", 50)
+    jats = (Path(__file__).resolve().parent / "pages" / "papers" / "jats.xml").read_text(encoding="utf-8")
+    http = _Http([_efetch("pmc", jats)])
+    page = run(sites_pubmed.pmc_record(_rt(http), "https://pmc.ncbi.nlm.nih.gov/articles/PMC7029158/", "en"))
+    assert page.text == papers.jats_text(jats)
+    assert page.text.startswith("An updated estimation of the risk of transmission of the novel coronavirus (2019-nCov)"
+                                "\n\nAbstract\n\n")
+    assert (page.title, page.via, page.sitename) == (
+        "An updated estimation of the risk of transmission of the novel coronavirus (2019-nCov)",
+        "https://pmc.ncbi.nlm.nih.gov/articles/PMC7029158/", "pmc")
+    assert page.notes == ["read through ncbi's e-utilities: PMC7029158 from pmc jats xml (ncbi efetch), its title, "
+                          "abstract and body, each table a line a row; references left out"]
+    # efetch alone: europe pmc's slow copy is the paper tool's, which reads this page after it
+    assert [kw["params"] for _, _, kw in http.calls] == [{"db": "pmc", "id": "7029158"}]
+
+
+def test_a_pmc_article_whose_xml_holds_no_body_fails_for_the_rescues():
+    front = ("<article><front><article-meta><title-group><article-title>A study</article-title></title-group>"
+             "<abstract><p>We studied it.</p></abstract></article-meta></front><body><p>The publisher of this article "
+             "does not allow downloading of the full text in XML form.</p></body></article>")
+    with pytest.raises(sites_common.ApiError) as e:
+        run(sites_pubmed.pmc_record(_rt(_Http([_efetch("pmc", front)])),
+                                    "https://www.ncbi.nlm.nih.gov/pmc/articles/PMC1234567/", "en"))
+    assert str(e.value) == ("pmc's xml holds no full text of PMC1234567 (pmc jats xml (ncbi efetch): PMC1234567: thin, "
+                            "86 characters past its title and abstract)")

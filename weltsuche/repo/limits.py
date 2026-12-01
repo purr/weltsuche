@@ -74,22 +74,19 @@ MAX_LISTING_CHARS = 64_000_000
 GIT_GAP_S = 1.0
 API_GAP_S = 1.0
 GREPAPP_GAP_S = 3.0
-# the whole call answers within REPO_DEADLINE_S: nothing may run past about
-# two minutes (the call looks hung, and the session's other calls wait). a
-# download takes what is left (_left); a full fetch that runs out of time on
-# a host that can leave files out is listed by a tree-only fetch instead,
-# which keeps LISTING_RESERVE_S for itself (2026-11-24; it was 300 s, with
-# 240 s for one download)
-REPO_DEADLINE_S = 110
-DOWNLOAD_DEADLINE_S = 75
+# the whole call answers within REPO_DEADLINE_S (a setting, as are
+# REPO_DOWNLOAD_DEADLINE_S, REPO_GREP_DEADLINE_S and REPO_PDF_DEADLINE_S):
+# nothing may run past about two minutes (the call looks hung, and the
+# session's other calls wait). a download takes what is left (deadline); a
+# full fetch that runs out of time on a host that can leave files out is
+# listed by a tree-only fetch instead, which keeps LISTING_RESERVE_S for
+# itself (2026-11-24; it was 300 s, with 240 s for one download)
 LISTING_RESERVE_S = 30
-GREP_DEADLINE_S = 60
 # grep runs in a child process, stopped this long after its own deadline
 # when a regex holds it inside one file
 GREP_KILL_GRACE_S = 2
 # how long a cancelled download waits for its reader thread to stop
 WORKER_STOP_WAIT_S = 5
-PDF_DEADLINE_S = 40
 REFS_TTL_S = 600
 FACTS_TTL_S = 86400
 # github's rate limit window is an hour: a reset further ahead is a clock
@@ -127,10 +124,18 @@ README_CHARS = 3000
 # one read's slice at most: a reply stays inline under a declared 64,000
 READ_MAX_CHARS = 60_000
 
-# when the current repo() call must have answered (time.monotonic()). every
-# download, grep and pdf inside it takes what is left (_left); worker
-# threads see it too, asyncio.to_thread copies the context
+# when the current repo() call must have answered (time.monotonic()), and
+# its settings (rt.config, which names its deadlines). every download, grep
+# and pdf inside it takes what is left (_left); worker threads see both,
+# asyncio.to_thread copies the context. the parts called on their own (the
+# tests) set CONFIG themselves; read without it, LookupError
 _ENDS = contextvars.ContextVar("weltsuche_repo_ends", default=None)
+CONFIG = contextvars.ContextVar("weltsuche_repo_config")
+
+
+def setting(key):
+    """the setting `key` of the current call (REPO_GREP_DEADLINE_S, say)."""
+    return float(getattr(CONFIG.get(), key))
 
 
 def _left(reserve=0.0):
@@ -139,5 +144,11 @@ def _left(reserve=0.0):
     called on their own, as the tests do)."""
     ends = _ENDS.get()
     if ends is None:
-        return float(REPO_DEADLINE_S)
+        return setting("REPO_DEADLINE_S")
     return max(1.0, ends - time.monotonic() - reserve)
+
+
+def deadline(key, reserve=0.0):
+    """the deadline setting `key`, at most what is left of the call less
+    `reserve`."""
+    return min(setting(key), _left(reserve))

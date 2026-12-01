@@ -561,7 +561,7 @@ def _start_url(url):
 
 
 # fetch's reply kinds that are a document with no html to walk
-DOCUMENT_KINDS = ("pdf", "text", "document", "list", "json", "data")
+DOCUMENT_KINDS = ("pdf", "text", "document", "list", "json", "data", "image")
 
 
 # -- the walk -------------------------------------------------------------------------
@@ -675,8 +675,7 @@ async def crawl(rt, url, match=None, depth=1, max_pages=20, same_site=True, max_
         return _fit(reply) if fit else reply
     except Exception as e:  # the tool reply names the failure; the log keeps the traceback
         log.exception("crawl: %s", url)
-        return CrawlReply(start=str(url or ""), error=f"internal {type(e).__name__}: {e} (a weltsuche bug; the "
-                                                      f"traceback is in weltsuche.log in the data folder)")
+        return CrawlReply(start=str(url or ""), error=net.bug(e))
 
 
 async def _crawl(rt, url, match, depth, max_pages, same_site_only, max_links, lang, prefer, rescue, fresh, deadline_s):
@@ -699,7 +698,7 @@ async def _crawl(rt, url, match, depth, max_pages, same_site_only, max_links, la
         reply.error = f"refused: {start} is an address on this machine or the local network; crawl walks the public web only"
         return reply
     try:
-        ok = links_mod.matcher(match)
+        ok = links_mod.Matcher(match)
     except ValueError as e:
         reply.error = f"match {match!r} not used: {e}"
         return reply
@@ -745,8 +744,21 @@ async def _crawl(rt, url, match, depth, max_pages, same_site_only, max_links, la
         hay = f"{unquote(item[0])} {item[3]}".lower()
         return sum(1 for w in pref if w in hay)
 
-    def listed(link_url, text, found_on, entry=None):
-        """put a link in the reply unless a filter says no; whether it is there."""
+    async def matched(pairs):
+        """the (url, text) of `pairs` that match `match`. a regex that runs
+        out of time (MatchStopped) ends the walk: none match from then on."""
+        nonlocal stopped
+        if reply.error:
+            return set()
+        try:
+            return {pair for pair, hit in zip(pairs, await ok.which(pairs)) if hit}
+        except links_mod.MatchStopped as e:
+            stopped = reply.error = str(e)
+            return set()
+
+    def listed(link_url, text, found_on, entry=None, *, hits):
+        """put a link in the reply unless a filter says no; whether it is
+        there. `hits`: the (url, text) pairs that match."""
         k = _key(link_url)
         if secret(link_url):
             skips["secret"].add(k)
@@ -757,7 +769,7 @@ async def _crawl(rt, url, match, depth, max_pages, same_site_only, max_links, la
         if same_site_only and not same_site(host_of(link_url), host_of(start)):
             skips["offsite"].add(k)
             return False
-        if not ok(link_url, text):
+        if (link_url, text) not in hits:
             skips["unmatched"].add(k)
             return False
         if k not in found:
@@ -788,7 +800,7 @@ async def _crawl(rt, url, match, depth, max_pages, same_site_only, max_links, la
         seen.add(k)
         upcoming.append((link_url, level + 1, found_on, text))
 
-    while len(reply.pages_crawled) < max_pages:
+    while len(reply.pages_crawled) < max_pages and not reply.error:
         if not current:
             if not upcoming:
                 break
@@ -813,14 +825,15 @@ async def _crawl(rt, url, match, depth, max_pages, same_site_only, max_links, la
             if task.exception() is not None:
                 e = task.exception()
                 log.error("crawl: reading %s failed", page_url, exc_info=e)
-                reply.pages_crawled.append(CrawledPage(url=page_url, error=f"internal {type(e).__name__}: {e} (a weltsuche bug; the traceback is in weltsuche.log in the data folder)"))
+                reply.pages_crawled.append(CrawledPage(url=page_url, error=net.bug(e)))
                 continue
             visit = task.result()
             page = visit.page
             reply.pages_crawled.append(page)
             if page.document:
                 # the link led to a document after all: it is a find, not a page
-                listed(page_url, text or page.title, found_on or page_url)
+                pair = (page_url, text or page.title)
+                listed(*pair, found_on or page_url, hits=await matched([pair]))
                 continue
             if visit.html is None:
                 continue
@@ -862,10 +875,11 @@ async def _crawl(rt, url, match, depth, max_pages, same_site_only, max_links, la
             if kind == "s3":
                 # a bucket's xml has no anchors: its entries are the links
                 page.links_found = len(entries)
+                hits = await matched([(u, entry.name) for u, entry in entries.items()])
                 for u, entry in entries.items():
                     if entry.is_dir and _s3_below(u, base) and not secret(u):
                         walk(u, level, page_url, entry.name, folder=True)
-                    listed(u, entry.name, page_url, entry)
+                    listed(u, entry.name, page_url, entry, hits=hits)
                 if "<istruncated>true</istruncated>" in html.lower():
                     notes.append(f"{page_url}: the bucket lists more keys than this page holds (IsTruncated); "
                                  f"its next page is not walked")
@@ -874,6 +888,7 @@ async def _crawl(rt, url, match, depth, max_pages, same_site_only, max_links, la
             page_dir = _dir_of(base, listing=True) if kind else ""
             if level == 0 and kind:
                 root_dir = page_dir
+            hits = await matched([(link.url, link.text) for link in found_links])
             for link in found_links:
                 u = link.url
                 entry = entries.get(u)
@@ -893,7 +908,7 @@ async def _crawl(rt, url, match, depth, max_pages, same_site_only, max_links, la
                 elif (not root_dir or _below(u, root_dir)) and ext_of(u) in PAGE_EXTS and not fileish(u) \
                         and not secret(u) and not private_host(u):
                     walk(u, level, page_url, link.text)
-                if listed(u, link.text, page_url, entry) and walked_off:
+                if listed(u, link.text, page_url, entry, hits=hits) and walked_off:
                     skips["offsite_walk"].add(_key(u))
 
     # -- what the reply says about itself

@@ -6,9 +6,13 @@ replies are sent without fields that still hold their default (an empty
 author, no notes), which keeps them short; required fields are always sent.
 """
 
-from typing import Any, Literal
+import re
+import string
+from typing import Annotated, Any, Literal
+from urllib.parse import unquote
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic.json_schema import SkipJsonSchema
 
 # the line every reply that carries the web's words opens with (server._answer).
 # a search reply without read carried no warning at all (review 2026-10-30)
@@ -26,6 +30,22 @@ MAX_PAGES = 10
 QUERY_MAX_CHARS = 400
 FOCUS_MAX_CHARS = 200
 
+# the bounds of the arguments whose module keeps none: every string argument
+# is bounded, as inspect's and http_request's are, so no tool takes a page's
+# worth of text into its requests, patterns and log lines (a 20,000-character
+# query went to four map services and came back as http 414 and 400s,
+# maps.MAX_TEXT_CHARS). a word: a language tag or name, a country, currency
+# or date, a mode, preset, method or action, an engine, file type or kind; a
+# line: iata codes, words to prefer, a link filter, a git ref, a domain; and
+# the most words a list of them takes
+WORD_MAX_CHARS = 40
+LINE_MAX_CHARS = 300
+WORDS_MAX = 40
+Word = Annotated[str, Field(max_length=WORD_MAX_CHARS)]
+Line = Annotated[str, Field(max_length=LINE_MAX_CHARS)]
+# the longest url a tool takes, and the longest http_request sends
+URL_MAX_CHARS = 16000
+
 # the most characters of a page's title, author, date, site name and
 # description kept, each on one line
 META_MAX_CHARS = 300
@@ -37,6 +57,29 @@ SNIPPET_MAX_CHARS = 600
 def _one_line(value, most):
     value = " ".join(value.split())
     return value if len(value) <= most else value[:most - 1] + "…"
+
+
+# a doi: "10.", the registrant code (sub-elements after full stops), "/" and
+# a suffix of any printable characters (doi handbook, numbering, read 2026-11-28)
+_DOI = re.compile(r"10\.\d+(?:\.\d+)*/\S+")
+_DOI_URL = re.compile(r"(?i)(?:https?://)?(?:dx\.|www\.)?doi\.org/")
+_DOI_NAME = re.compile(r"(?i)doi:\s*")
+# doi names are case-insensitive in ascii only: "names which differ in the
+# case of non-ascii unicode characters may be different identifiers" (same page)
+_ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
+
+
+def bare_doi(value):
+    """the doi a value names, a bare doi, a "doi:" name or an address on
+    doi.org or dx.doi.org (its path, percent-decoded), in ascii lowercase;
+    "" for anything else."""
+    text = value.strip()
+    if url := _DOI_URL.match(text):
+        text = unquote(re.split(r"[?#]", text[url.end():], maxsplit=1)[0])
+    elif name := _DOI_NAME.match(text):
+        text = text[name.end():]
+    text = text.translate(_ASCII_LOWER)
+    return text if _DOI.fullmatch(text) else ""
 
 
 def _untitled(schema):
@@ -64,14 +107,14 @@ class _Request(BaseModel):
 class Query(_Request):
     """one search, as the search and search_many tools take it."""
     query: str = Field(max_length=QUERY_MAX_CHARS, description="the search words, written in the language you want results in")
-    lang: str | None = Field(None, description="language code (zh, ru, de) or name; guessed from the query's script when left out")
-    region: str | None = Field(None, description="country code (tw, at, br); from lang when left out")
-    engines: list[str] | None = Field(None, description="engine or set names instead of the defaults")
+    lang: str | None = Field(None, max_length=WORD_MAX_CHARS, description="language code (zh, ru, de) or name; guessed from the query's script when left out")
+    region: str | None = Field(None, max_length=WORD_MAX_CHARS, description="country code (tw, at, br); from lang when left out")
+    engines: list[Word] | None = Field(None, max_length=WORDS_MAX, description="engine or set names instead of the defaults")
     max_results: int | None = Field(None, ge=1, le=30, description="results to return")
     params: dict[str, str | int | float | bool] | None = Field(None, description="engine filters, e.g. price_max, sort (engines_status with detail engines lists them)")
-    sites: list[str] | None = Field(None, description="only results on these domains (sent as site:, and held on every hit whose address is known)")
-    exclude_sites: list[str] | None = Field(None, description="no results on these domains (sent as -site:, and held on every hit whose address is known)")
-    filetype: str | None = Field(None, description="only this file type, e.g. pdf, docx, xlsx")
+    sites: list[Line] | None = Field(None, max_length=WORDS_MAX, description="only results on these domains (sent as site:, and held on every hit whose address is known)")
+    exclude_sites: list[Line] | None = Field(None, max_length=WORDS_MAX, description="no results on these domains (sent as -site:, and held on every hit whose address is known)")
+    filetype: str | None = Field(None, max_length=WORD_MAX_CHARS, description="only this file type, e.g. pdf, docx, xlsx")
     time: Literal["day", "week", "month", "year"] | None = Field(None, description="only results this recent, where an engine filters by date")
 
 
@@ -86,14 +129,24 @@ class FetchRequest(_Request):
     offset: int = Field(0, ge=0, description="where in the text to start")
     raw: bool = Field(False, description="the html source instead of the extracted text")
     focus: str | None = Field(None, description="a few words (in the page's language) of what you look for; only the matching passages come back")
+    focus_then: str | None = Field(None, description="with focus: passages that mention as many of its words rank "
+                                   "by the words of this one, then by page order")
     rescue: bool = Field(True, description="when the page refuses or fails: try other browser profiles, the jina reader, a real browser and the archives (each attempt listed in `tried`); false answers with the first failure, fast")
     route: str | None = Field(None, description="force one way of reading: direct, wayback, archive_today, jina, browser (a real headless browser that runs javascript); default auto")
     fresh: bool = Field(False, description="skip the cache (pages are cached a day): for prices, live data, a page that just changed")
 
 
 class FetchToolRequest(FetchRequest):
-    """one page as a caller sends it to fetch or fetch_many: its focus bounded."""
+    """one page as a caller sends it to fetch or fetch_many: its strings
+    bounded. FetchRequest stays unbounded for the addresses weltsuche itself
+    reads from search hits."""
+    url: str = Field(max_length=URL_MAX_CHARS, description=FetchRequest.model_fields["url"].description)
+    lang: str | None = Field(None, max_length=WORD_MAX_CHARS, description=FetchRequest.model_fields["lang"].description)
+    route: str | None = Field(None, max_length=WORD_MAX_CHARS, description=FetchRequest.model_fields["route"].description)
     focus: str | None = Field(None, max_length=FOCUS_MAX_CHARS, description="a few words (in the page's language) of what you look for; only the matching passages come back")
+    # kept off the tool's schema (only research sends it), and bounded like
+    # focus, since a caller can still send it
+    focus_then: SkipJsonSchema[str | None] = Field(None, max_length=FOCUS_MAX_CHARS)
 
 
 class Link(BaseModel):
@@ -113,16 +166,27 @@ class LinksReply(BaseModel):
 
 class Hit(BaseModel):
     """one search result. `engines` is set by the merge; the order of a
-    reply's results is their rank."""
+    reply's results is their rank. `doi`: the paper's doi in bare_doi's
+    spelling, the one its engine named; the merge counts a paper by it
+    (search.hit_key) and fills it in from a doi.org address."""
     title: str
     url: str
     snippet: str = ""
     engines: list[str] = Field(default_factory=list)
+    doi: str = ""
 
     @field_validator("snippet")
     @classmethod
     def _snippet_line(cls, value):
         return _one_line(value, SNIPPET_MAX_CHARS)
+
+    @field_validator("doi")
+    @classmethod
+    def _bare_doi(cls, value):
+        # a value that is no doi ("n/a", a pmid) is no key: as one it would
+        # merge every hit that carries it into one result. such a hit is
+        # counted by its address
+        return bare_doi(value)
 
 
 class NextCall(BaseModel):
@@ -135,13 +199,24 @@ class EngineStatus(BaseModel):
     """what one engine did for one query: answered (`ok`, `count`), came from
     the cache, or why it did not answer (`note`). `raw`: the start of the
     visible text of a full results page its parser found nothing on, so the
-    page can still be read."""
+    page can still be read.
+
+    the search's own count of what its filters did (search._enforced), never
+    sent, since `note` says it: `left_out`, the hits left out by the site and
+    file type filters; `ignored`, the site operators ("site:", "-site:") it
+    was sent and ignored for some of them; `off_sites`, it ignored them for
+    every hit whose address is known."""
     engine: str
     ok: bool
     count: int
     cached: bool = False
     note: str = ""
     raw: str = ""
+    # default= by name: pyright reads no positional default (measured
+    # 2026-11-28) and flagged every EngineStatus(...) without these fields
+    left_out: int = Field(default=0, exclude=True)
+    ignored: list[str] = Field(default_factory=list, exclude=True)
+    off_sites: bool = Field(default=False, exclude=True)
 
 
 class SearchReply(BaseModel):
@@ -231,20 +306,36 @@ class BreakerStatus(BaseModel):
     last_request_ago_s: int | None = None
 
 
+RestKind = Literal["engine", "host", "frontend", "browser", "spacing"]
+
+
 class Rest(BaseModel):
-    """a bucket of state.json that is resting: an engine, a host fetch reads,
+    """a bucket of state.db that is resting: an engine, a host fetch reads,
     a frontend instance, the browser, or another spacing bucket."""
-    what: Literal["engine", "host", "frontend", "browser", "spacing"]
+    what: RestKind
     name: str
     seconds_left: int
     reason: str = ""
 
 
+class Paced(BaseModel):
+    """an engine whose searches go wider apart than their floor after rate
+    limits or blocks (state.py's pacing): the gap now, the floor it came up
+    from, the strikes since it stood there, the last one's reason."""
+    name: str
+    gap_s: int
+    floor_s: int
+    strikes: int
+    reason: str = ""
+
+
 class StatusReply(BaseModel):
-    """engines_status: what rests and why, the cache and the browser; with
-    detail="engines" also every engine, the sets' members, the defaults per
-    language and each filter with the engines that take it."""
+    """engines_status: what rests and why, the engines paced wider than their
+    floor, the cache and the browser; with detail="engines" also every
+    engine, the sets' members, the defaults per language and each filter with
+    the engines that take it."""
     resting: list[Rest]
+    paced: list[Paced] = Field(default_factory=list)
     cache: dict[str, int]
     browser: str = ""
     # tor's state and the abuse list's age (onion.py)
@@ -253,19 +344,8 @@ class StatusReply(BaseModel):
     engine_sets: dict[str, list[str]] = Field(default_factory=dict)
     defaults: dict[str, list[str]] = Field(default_factory=dict)
     params: dict[str, list[str]] = Field(default_factory=dict)
-
-
-class BucketState(BaseModel):
-    """spacing and breaker state of one bucket (an engine, a host, a frontend
-    instance), shared by every weltsuche process through state.json in the data folder."""
-    open_until: float = 0.0
-    reason: str = ""
-    last_request: float = 0.0
-
-
-class StateFile(BaseModel):
-    version: int
-    engines: dict[str, BucketState] = Field(default_factory=dict)
+    # engines out of every set and why (engines.left_out), asked by name only
+    left_out: dict[str, str] = Field(default_factory=dict)
 
 
 def reply_json(reply):

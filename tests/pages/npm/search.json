@@ -1,0 +1,86 @@
+{
+ "objects": [
+  {
+   "downloads": {
+    "monthly": 108600880,
+    "weekly": 24509623
+   },
+   "searchScore": 683.1465,
+   "package": {
+    "name": "@actions/http-client",
+    "version": "4.0.1",
+    "description": "Actions Http Client",
+    "date": "2026-04-21T21:42:26.809Z",
+    "links": {
+     "npm": "https://www.npmjs.com/package/@actions/http-client"
+    }
+   }
+  },
+  {
+   "downloads": {
+    "monthly": 1655151,
+    "weekly": 375278
+   },
+   "searchScore": 489.8501,
+   "package": {
+    "name": "@digitalbazaar/http-client",
+    "version": "4.4.0",
+    "description": "An opinionated, isomorphic HTTP client.",
+    "date": "2026-08-06T22:49:33.660Z",
+    "links": {
+     "npm": "https://www.npmjs.com/package/@digitalbazaar/http-client"
+    }
+   }
+  },
+  {
+   "downloads": {
+    "monthly": 156330,
+    "weekly": 39404
+   },
+   "searchScore": 412.27603,
+   "package": {
+    "name": "socks5-http-client",
+    "version": "1.0.4",
+    "description": "SOCKS v5 HTTP client.",
+    "date": "2018-07-05T13:55:05.710Z",
+    "links": {
+     "npm": "https://www.npmjs.com/package/socks5-http-client"
+    }
+   }
+  },
+  {
+   "downloads": {
+    "monthly": 630824254,
+    "weekly": 141631234
+   },
+   "searchScore": 383.15567,
+   "package": {
+    "name": "axios",
+    "version": "1.21.1",
+    "description": "Promise based HTTP client for the browser and node.js",
+    "date": "2026-11-09T16:17:55.565Z",
+    "links": {
+     "npm": "https://www.npmjs.com/package/axios"
+    }
+   }
+  },
+  {
+   "downloads": {
+    "monthly": 678522842,
+    "weekly": 158002806
+   },
+   "searchScore": 370.8511,
+   "package": {
+    "name": "gaxios",
+    "version": "8.3.3",
+    "description": "A simple common HTTP client specifically for Google APIs and services.",
+    "date": "2026-11-13T16:28:23.838Z",
+    "links": {
+     "npm": "https://www.npmjs.com/package/gaxios"
+    }
+   }
+  }
+ ],
+ "total": 816051,
+ "time": "2026-11-28T12:50:21.013Z"
+}

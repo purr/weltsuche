@@ -83,7 +83,13 @@ def test_a_carrier_that_ignores_site_hands_the_query_on(monkeypatch):
     assert "the engine ignored site:" in status.note and "duckduckgo with site:b.org" in status.note
 
 
-def test_site_queries_and_brave_take_their_own_turns(monkeypatch):
+def paced(floor):
+    """the turns of an engine whose searches go `floor` seconds apart before
+    any strike, as the example config paces them."""
+    return state.Pacing(floor, 300.0, 10)
+
+
+def test_site_queries_and_every_search_take_their_own_turns(monkeypatch):
     asked = []
     hit = [{"title": "tokio", "url": "https://b.org/t/1", "snippet": ""}]
     for name in ("startpage", "brave", "duckduckgo"):
@@ -92,16 +98,30 @@ def test_site_queries_and_brave_take_their_own_turns(monkeypatch):
 
     breakers = Breakers()
     run_engine("forum", cfg, breakers=breakers)
-    assert breakers.turns == [("startpage site:", 15.0)]
+    assert breakers.turns == [("startpage site:", 15.0), ("startpage searches", paced(5.0))]
     breakers = Breakers()
     run_engine("brave", cfg, breakers=breakers)
-    assert breakers.turns == [("brave searches", 15.0)]
+    assert breakers.turns == [("brave searches", paced(15.0))]
     breakers = Breakers()
     run_engine("duckduckgo", cfg, breakers=breakers)
-    assert breakers.turns == []
+    assert breakers.turns == [("duckduckgo searches", paced(5.0))]
     breakers = Breakers()
     run_engine("duckduckgo", cfg, query="tokio site:b.org", breakers=breakers)
-    assert breakers.turns == [("duckduckgo site:", 15.0)]
+    assert breakers.turns == [("duckduckgo site:", 15.0), ("duckduckgo searches", paced(5.0))]
+
+
+def test_an_engines_own_gap_is_its_floor_and_github_is_left_to_its_quota():
+    cfg = config()
+    assert engines_mod._pacing(cfg, engines_mod.MODULES["yandex"], "yandex", "yandex") == paced(20.0)
+    assert engines_mod._pacing(cfg, engines_mod.MODULES["clinpgx"], "clinpgx", "clinpgx") == paced(0.5)
+    # ENGINE_GAPS only ever widens the floor
+    assert engines_mod._pacing(config(ENGINE_GAPS={"duckduckgo": 2.0}), engines_mod.MODULES["duckduckgo"],
+                               "duckduckgo", "duckduckgo") == paced(5.0)
+    assert engines_mod._pacing(cfg, engines_mod.MODULES["github"], "github", "github") is None
+    breakers = Breakers()
+    run(engines_mod._spaced(breakers, config(ENGINE_GAPS={"github": 4.0}), engines_mod.MODULES["github"], "github",
+                            False, time.monotonic() + 60, "github"))
+    assert breakers.turns == [("github searches", 4.0)]
 
 
 def test_a_site_engine_takes_its_carriers_time_filter(monkeypatch):
@@ -147,17 +167,21 @@ def test_the_fallback_carriers_are_spaced_and_filtered_as_the_carrier(monkeypatc
     asked = []
     hit = [{"title": "tokio", "url": "https://b.org/t/1", "snippet": ""}]
     carrier(monkeypatch, "startpage", hit, asked, PARAMS={"time": TIMES})
+    carrier(monkeypatch, "google", [], asked, PARAMS={"time": TIMES})
     carrier(monkeypatch, "duckduckgo", [], asked, PARAMS={"time": TIMES})
-    carrier(monkeypatch, "bing", hit, asked)
+    carrier(monkeypatch, "yahoo", hit, asked)
     carrier(monkeypatch, "brave", hit, asked, PARAMS={"time": TIMES})
     breakers = Resting({"startpage"})
     hits, status = run_engine("forum", config(SITE_ENGINES={"forum": ("startpage", ["b.org"])}), params={"time": "week"},
                        breakers=breakers)
-    assert asked == [("duckduckgo", "site:b.org tokio", {"time": "week"}),
+    assert asked == [("google", "site:b.org tokio", {"time": "week"}),
+                     ("duckduckgo", "site:b.org tokio", {"time": "week"}),
                      ("brave", "site:b.org tokio", {"time": "week"})]
-    assert breakers.turns == [("duckduckgo site:", 15.0), ("brave site:", 15.0), ("brave searches", 15.0)]
+    assert breakers.turns == [("google site:", 15.0), ("google searches", paced(5.0)),
+                              ("duckduckgo site:", 15.0), ("duckduckgo searches", paced(5.0)), ("brave site:", 15.0),
+                              ("brave searches", paced(15.0))]
     assert status.ok and [h.url for h in hits] == ["https://b.org/t/1"]
-    assert "bing: cannot apply time=week" in status.note
+    assert "yahoo: cannot apply time=week" in status.note
 
 
 def test_the_browser_path_judges_a_leave_page_by_its_target(monkeypatch):
@@ -188,7 +212,8 @@ def test_a_rendered_page_that_ignored_site_is_no_empty_answer():
 def test_loose_matches_of_a_shop_are_weak_matches_not_distrust(monkeypatch):
     nearest = [{"title": "ZzzQuil Schlaf-Gummies", "url": "https://shop.example/p/1", "snippet": ""}]
     carrier(monkeypatch, "loose", nearest, [], LOOSE_MATCHES=True)
-    carrier(monkeypatch, "strict", nearest, [])
+    # a module that hands its pages to settle reads results pages
+    carrier(monkeypatch, "strict", nearest, [], settle=settle)
     cache = NullCache()
     hits, status = run_engine("loose", config(), query="qxzqwvlkjh zzyq", cache=cache)
     # an answer that found nothing, as an empty one: ok, and not cached
@@ -200,6 +225,22 @@ def test_loose_matches_of_a_shop_are_weak_matches_not_distrust(monkeypatch):
     assert status.note == "decoy: 1 results, none mentions the query; engine is not trusting this client"
 
 
+@pytest.mark.parametrize("name, ok, note", [
+    # inspire answered "zero density estimate Riemann zeta function" with two papers that named
+    # none of its words, and the note said inspire distrusted this client (2026-11-28)
+    ("inspire", True, "off topic: 1 results, none mentions the query; left out"),
+    ("bing", False, "decoy: 1 results, none mentions the query; engine is not trusting this client")])
+def test_an_apis_answer_off_the_query_is_off_topic_and_only_a_results_page_is_a_decoy(monkeypatch, name, ok, note):
+    async def off_topic(http, query, lang, region, n, params=None):
+        return [{"title": "Spin ice and magnetic monopoles", "url": "https://example.org/literature/1", "snippet": ""}]
+
+    monkeypatch.setattr(engines_mod.MODULES[name], "search", off_topic)
+    cache = NullCache()
+    # Breakers fails the test when a breaker opens: neither answer rests the engine
+    hits, status = run_engine(name, config(), query="zero density estimate Riemann zeta function", cache=cache)
+    assert (hits, status.ok, status.count, status.note, cache.puts) == ([], ok, 0, note, [])
+
+
 def test_an_api_that_matches_through_fields_it_does_not_show_is_no_decoy(monkeypatch):
     # pubchem resolves "paracetamol" to its record titled Acetaminophen
     record = [{"title": "Acetaminophen", "url": "https://pubchem.ncbi.nlm.nih.gov/compound/1983",
@@ -207,6 +248,19 @@ def test_an_api_that_matches_through_fields_it_does_not_show_is_no_decoy(monkeyp
     carrier(monkeypatch, "hiddenapi", record, [], HIDDEN_MATCHES=True)
     hits, status = run_engine("hiddenapi", config(), query="paracetamol")
     assert status.ok and status.note == "" and [h.url for h in hits] == ["https://pubchem.ncbi.nlm.nih.gov/compound/1983"]
+
+
+@pytest.mark.parametrize("name", ["bailii", "jstage", "hal", "cyberleninka"])
+def test_a_full_text_search_whose_hit_shows_no_query_word_is_kept(monkeypatch, name):
+    # bailii's real answer to "negligence duty of care" was rested as a decoy, and 8 of
+    # jstage's 10 hits for "Kolmogorov Arnold network" named none of its words (2026-11-30)
+    async def full_text(http, query, lang, region, n, params=None):
+        return [{"title": "Caparo Industries plc v Dickman [1990] UKHL 2", "url": "https://example.org/case/1",
+                 "snippet": "UK House of Lords Decisions"}]
+
+    monkeypatch.setattr(engines_mod.MODULES[name], "search", full_text)
+    hits, status = run_engine(name, config(), query="negligence duty of care")
+    assert status.ok and [h.url for h in hits] == ["https://example.org/case/1"]
 
 
 # -- the engines' browser fallback -------------------------------------------------------
@@ -281,8 +335,13 @@ class _Breakers:
 
 
 class _Http:
-    def __init__(self):
+    def __init__(self, busy=()):
         self.slots = []
+        # the buckets another search holds now (net.Http._lock)
+        self.busy = set(busy)
+
+    def _lock(self, bucket):
+        return SimpleNamespace(locked=lambda: bucket in self.busy)
 
     @asynccontextmanager
     async def _slot(self, bucket, gap=None):
@@ -544,23 +603,39 @@ def test_relevance_is_judged_on_the_users_words():
     assert common.looks_relevant("beancount", real)
 
 
+def test_a_short_word_of_the_query_shows_at_a_word_start_a_longer_one_anywhere():
+    # ema's Quintanrix showed "line" inside GlaxoSmithKline for "type 2 diabetes first line
+    # treatment", and pubchem's Simvastatin showed "statin" inside its name (2026-11-29)
+    assert common.tokens_shown({"line", "first", "type"}, "glaxosmithkline biologicals · the first year · type b") == 2
+    assert common.tokens_shown({"statin", "myopathy"}, "simvastatin") == 1
+    assert common.tokens_shown({"line"}, "first-line therapy") == 1
+    assert common.tokens_shown({"2019", "糖尿", "尿病"}, "first approved 2019 · 高齢者糖尿病の治療") == 3
+
+
 # -- an engine's queue turns and fallback carriers stay within the run -------------------
 
-def test_a_queue_turn_past_the_run_is_not_claimed(tmp_path):
+@pytest.fixture
+def store(tmp_path):
     breakers = state.Breakers(tmp_path / "state.json")
+    yield breakers
+    run(breakers.close())
+
+
+def test_a_queue_turn_past_the_run_is_not_claimed(store):
     cfg = config(ENGINE_GAPS={"brave": 30}, SITE_GAP_S=30)
+    brave = engines_mod.MODULES["brave"]
 
     async def turns():
         end = time.monotonic() + 5
-        await engines_mod._spaced(breakers, cfg, "brave", False, end)
+        await engines_mod._spaced(store, cfg, brave, "brave", False, end)
         with pytest.raises(net.Resting) as e:
             # the next turn is 30 s away, 5 s are left: not slept for, not claimed
-            await asyncio.wait_for(engines_mod._spaced(breakers, cfg, "brave", False, end), 2)
+            await asyncio.wait_for(engines_mod._spaced(store, cfg, brave, "brave", False, end), 2)
         return str(e.value)
 
     said = run(turns())
-    assert said.startswith("not sent: the searches of brave (ENGINE_GAPS) go out 30s apart, and the queue has no "
-                           "turn within the 5s left of SEARCH_ENGINE_DEADLINE_S")
+    assert said.startswith("not sent: the searches of brave go out 30s apart, and the queue has no turn within the "
+                           "5s left of SEARCH_ENGINE_DEADLINE_S")
 
 
 def test_an_engine_gap_spaces_each_store_of_a_per_store_breaker(monkeypatch):
@@ -568,7 +643,84 @@ def test_an_engine_gap_spaces_each_store_of_a_per_store_breaker(monkeypatch):
             breaker_for=amazon.breaker_for)
     breakers = Breakers()
     run_engine("amazon", config(ENGINE_GAPS={"amazon": 20.0}), breakers=breakers)
-    assert breakers.turns == [("amazon:amazon.com searches", 20.0)]
+    assert breakers.turns == [("amazon:amazon.com searches", paced(20.0))]
+
+
+def _limited(monkeypatch, error):
+    """a fake engine 'fake' whose search raises `error` once, then answers."""
+    calls = []
+
+    async def search(http, query, lang, region, n):
+        calls.append(query)
+        if len(calls) == 1:
+            raise error
+        return [{"title": "tokio runtime", "url": "https://hit.org/1", "snippet": ""}]
+
+    monkeypatch.setitem(engines_mod.MODULES, "fake", SimpleNamespace(NAME="fake", HOME="https://fake.org/",
+                                                                      search=search))
+    return calls
+
+
+def test_a_rate_limit_rests_the_engine_and_paces_its_next_searches(monkeypatch, store):
+    calls = _limited(monkeypatch, net.RateLimited("http 429 from https://fake.org/s", 0))
+    cfg = config(ENGINE_GAP_S=2.0, SEARCH_ENGINE_DEADLINE_S=3)
+    _, status = run(engines_mod.run("fake", None, store, NullCache(), cfg, "tokio runtime", "en", "us", 5))
+    assert not status.ok and status.note.startswith("rate limited, resting 0s")
+    # the turns go twice as far apart now: 4 s, more than the 3 s a run has
+    _, status = run(engines_mod.run("fake", None, store, NullCache(), cfg, "tokio runtime", "en", "us", 5))
+    assert len(calls) == 1 and not status.ok
+    assert status.note.startswith("not sent: the searches of fake go out 4s apart (paced up from 2s after 1 rate "
+                                  "limit or block), and the queue has no turn within the 3s left")
+    assert run(store.paces()) == {"fake": state.Pace(4.0, 2.0, 1, 0, "rate limited: http 429 from https://fake.org/s")}
+    # the rest itself is the server's number, named as a rate limit
+    run(store.open("fake", 60, engines_mod._limit_reason(net.RateLimited("http 429 from https://fake.org/s", 60))))
+    assert run(store.status("fake"))[:2] == (True, "rate limited: http 429 from https://fake.org/s")
+
+
+def test_a_server_error_rests_the_engine_but_leaves_its_pace(monkeypatch, store):
+    _limited(monkeypatch, net.Unavailable("http 503 from https://fake.org/s", 0))
+    cfg = config(ENGINE_GAP_S=2.0, SEARCH_ENGINE_DEADLINE_S=3)
+    _, status = run(engines_mod.run("fake", None, store, NullCache(), cfg, "tokio runtime", "en", "us", 5))
+    assert not status.ok and status.note.startswith("server error, resting 0s")
+    assert run(store.pace("fake searches")) == state.Pace(2.0, 2.0, 0, 0, "")
+    assert run(store.paces()) == {}
+
+
+def test_a_block_paces_the_engine_too(monkeypatch, store):
+    _limited(monkeypatch, net.Blocked("challenge page from https://fake.org/s (captcha)"))
+    run(engines_mod.run("fake", None, store, NullCache(), config(), "tokio runtime", "en", "us", 5))
+    assert run(store.status("fake"))[1] == "blocked: challenge page from https://fake.org/s (captcha)"
+    assert run(store.paces())["fake"].gap_s == 10.0
+
+
+def test_a_carrier_rate_limited_in_a_fallback_rests_and_paces(monkeypatch):
+    async def limited(http, query, lang, region, n):
+        raise net.RateLimited("http 202 (anomaly page) from https://html.duckduckgo.com/html/")
+
+    async def none(http, query, lang, region, n):
+        return []
+
+    async def startpage(http, query, lang, region, n):
+        return [{"title": "ThinkPad", "url": "https://www.amazon.de/dp/B0TEST", "snippet": "t14"}]
+
+    monkeypatch.setitem(engines_mod.MODULES, "google", SimpleNamespace(NAME="google", search=none))
+    monkeypatch.setitem(engines_mod.MODULES, "duckduckgo", SimpleNamespace(NAME="duckduckgo", search=limited))
+    monkeypatch.setitem(engines_mod.MODULES, "startpage", SimpleNamespace(NAME="startpage", search=startpage))
+    breakers = _Breakers()
+    hits, how, tried = run(engines_mod._fallback(engines_mod.MODULES["amazon"], None, breakers, config(), "thinkpad",
+                                                 "de", "de", 5))
+    assert [h.url for h in hits] == ["https://www.amazon.de/dp/B0TEST"] and "startpage" in how
+    assert tried == ["google: no amazon.de hits", "duckduckgo: rate limited, resting 600s"]
+    assert breakers.opened == [("duckduckgo", "rate limited: http 202 (anomaly page) from "
+                                              "https://html.duckduckgo.com/html/")]
+
+
+def test_a_rate_limits_reason_reads_as_a_pause_and_a_throttle_403_as_a_block():
+    assert not engines_mod.block_rest("rate limited: http 429 from https://search.brave.com/search")
+    assert not engines_mod.block_rest("resting 500s: rate limited: http 202 (anomaly page) from https://ddg.example/")
+    # as it read before the prefix: google's throttle is a 403, which the browser may pass
+    assert engines_mod.block_rest("rate limited: google: http 403 from https://www.google.com/search")
+    assert engines_mod.block_rest("blocked: challenge page from https://fake.org/ (captcha)")
 
 
 def test_the_fallback_asks_no_carrier_past_the_run(monkeypatch):
@@ -579,7 +731,7 @@ def test_the_fallback_asks_no_carrier_past_the_run(monkeypatch):
     shop = SimpleNamespace(fallback_domain=lambda region: "shop.example.com")
     hits, how, tried = run(engines_mod._fallback(shop, None, Breakers(), config(), "q", "en", "us", 5,
                                                  time.monotonic() - 1))
-    assert (hits, how, tried) == (None, "", ["duckduckgo and after: not asked, nothing was left of "
+    assert (hits, how, tried) == (None, "", ["google and after: not asked, nothing was left of "
                                              "SEARCH_ENGINE_DEADLINE_S"])
 
 
@@ -633,10 +785,26 @@ def test_shop_fallback_skips_resting_carriers(monkeypatch):
 
     for c in engines_mod.FALLBACK_CARRIERS:
         monkeypatch.setitem(engines_mod.MODULES, c, SimpleNamespace(NAME=c, search=none))
-    hits, how, tried = asyncio.run(engines_mod._fallback(engines_mod.MODULES["ebay"], None, _SetBreakers(["duckduckgo"]),
+    hits, how, tried = asyncio.run(engines_mod._fallback(engines_mod.MODULES["ebay"], None, _SetBreakers(["google"]),
                                                          config(), "x", "de", "de", 5))
     assert hits is None
-    assert tried[0].startswith("duckduckgo resting") and all("no ebay.de hits" in t for t in tried[1:])
+    assert tried[0].startswith("google resting") and all("no ebay.de hits" in t for t in tried[1:])
+
+
+def test_a_shop_fallback_names_the_filters_its_carriers_did_not_apply(monkeypatch):
+    # a price_max went to no carrier and the note did not say so (2026-11-30)
+    async def resting(http, query, lang, region, n, params=None):
+        raise net.Resting("http 503 from https://shop.example/")
+
+    monkeypatch.setitem(engines_mod.MODULES, "shop", SimpleNamespace(
+        NAME="shop", HOME="", search=resting, PARAMS={"price_max": float}, fallback_domain=lambda region: "shop.example"))
+    for c in engines_mod.FALLBACK_CARRIERS:
+        carrier(monkeypatch, c, [{"title": "tokio mug", "url": "https://shop.example/p/1", "snippet": ""}], [])
+    hits, status = run_engine("shop", config(), params={"price_max": 20}, breakers=_SetBreakers())
+    assert status.ok and [h.url for h in hits] == ["https://shop.example/p/1"]
+    assert status.note == ("own search unavailable (http 503 from https://shop.example/); these are google with "
+                           "site:shop.example results: titles and snippets as the web engines indexed them, without "
+                           "the engine's live data; not applied there: price_max=20.0; fetch a hit for its page")
 
 
 # -- common ------------------------------------------------------------------------------
@@ -654,6 +822,40 @@ def test_url_noise_covers_unicode_line_breaks():
     (hit,) = common.clean_hits([{"title": "t", "url": "https://e.org/a\u2028b\x85c\xa0d", "snippet": ""}], 5)
     assert hit.url == "https://e.org/a%E2%80%A8b%C2%85c%C2%A0d"
     assert hit.url.splitlines() == [hit.url]
+
+
+def test_clean_hits_takes_the_invisible_marks_out_of_titles_and_snippets():
+    # 5 of 6 daum snippets held runs of zero-width spaces, a so360 title one between two words (2026-11-28)
+    (hit,) = common.clean_hits([{"title": "泛\u200bFGFR", "url": "https://e.org/a",
+                                 "snippet": "분야 1990 \u200b \u200b \u200b 2018 \u200b \u200b \u200b \u200b 2024"}], 5)
+    assert (hit.title, hit.snippet) == ("泛FGFR", "분야 1990 2018 2024")
+    # a direction mark goes; the zero-width non-joiner is part of the persian word's spelling and stays
+    (hit,) = common.clean_hits([{"title": "\u200fمی\u200cخواهم", "url": "https://e.org/b", "snippet": ""}], 5)
+    assert hit.title == "می\u200cخواهم"
+
+
+def test_plain_spaces_tag_edges_but_not_before_a_mark_or_after_a_bracket():
+    # a link before a comma read "mit den Kranhäusern , dem Dom" (wikicommons, 2026-11-28)
+    assert common.plain('<p>mit den <a href="/k">Kranhäusern</a>, dem <i>Dom</i>.</p>') == "mit den Kranhäusern, dem Dom."
+    assert common.plain("(<a>Highlight Search Terms</a>)") == "(Highlight Search Terms)"
+    # the space at a tag edge stays where words would glue, and between blocks
+    assert common.plain("Python's<span>asyncio</span>") == "Python's asyncio"
+    assert common.plain("<ul><li>runtime</li><li>.NET</li></ul>") == "runtime .NET"
+    # the page's own space before a mark stays: french writes one
+    assert common.plain("<p>Bonjour <a>Paris</a> !</p>") == "Bonjour Paris !"
+
+
+@pytest.mark.parametrize("error, kind, words", [
+    ({"code": "ratelimited", "info": "slow down"}, net.RateLimited, "commons api error ratelimited: slow down"),
+    ({"code": "readonly", "info": "The wiki is in read-only mode"}, net.Unavailable,
+     "commons api error readonly: The wiki is in read-only mode"),
+    ({"code": "internal_api_error_DBQueryError"}, net.Unavailable, "commons api error internal_api_error_DBQueryError"),
+    ({"code": "badvalue", "info": "Unrecognized value"}, common.QueryError, "commons api error badvalue: Unrecognized value"),
+    ({}, common.QueryError, "commons api error without a code"),
+])
+def test_a_mediawiki_error_is_named_for_its_site_by_what_it_is(error, kind, words):
+    e = common.mediawiki_error("commons", error)
+    assert type(e) is kind and str(e) == words
 
 
 def test_rss_dates_are_written_in_utc():
@@ -745,3 +947,151 @@ def test_engines_run_turns_the_rotation_on(monkeypatch):
 
     monkeypatch.setitem(engines_mod.MODULES, "fakewall", SimpleNamespace(NAME="fakewall", HOME="", search=fake_search))
     assert asyncio.run(after_run()) is False and seen == [True]
+
+
+def test_clean_hits_passes_a_doi_on_and_keeps_a_hit_whose_doi_is_mistyped():
+    hits = common.clean_hits([{"title": "a", "url": "https://pubmed.ncbi.nlm.nih.gov/1/", "doi": "10.1000/AB"},
+                              {"title": "b", "url": "https://e.org/b", "doi": {"x": 1}},
+                              {"title": "c", "url": "https://e.org/c"}], 5)
+    assert [(h.url, h.doi) for h in hits] == [("https://pubmed.ncbi.nlm.nih.gov/1/", "10.1000/ab"),
+                                              ("https://e.org/b", ""), ("https://e.org/c", "")]
+
+
+def test_the_record_apis_are_marked_for_the_merge():
+    # search.merge weighs these engines' hits by the words of a question they show
+    assert {n for n, m in engines_mod.MODULES.items() if getattr(m, "RECORDS", False)} == {
+        "chembl", "pubchem", "iuphar", "opentargets", "dgidb", "clinpgx", "openfda", "faers", "ema", "rxnorm",
+        "rxclass", "uniprot", "ncbi_gene"}
+
+
+# -- rests that grow, decoys that rest, runs not sent ------------------------------------
+
+def _answers(monkeypatch, *outcomes):
+    """a fake results-page engine 'fake' whose searches end as `outcomes` say,
+    one each: an exception is raised, "decoy" answers off the query, anything
+    else answers on it."""
+    left = list(outcomes)
+
+    async def search(http, query, lang, region, n):
+        outcome = left.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        title = "spin ice monopoles" if outcome == "decoy" else "tokio runtime"
+        return [{"title": title, "url": "https://hit.org/1", "snippet": ""}]
+
+    monkeypatch.setitem(engines_mod.MODULES, "fake", SimpleNamespace(NAME="fake", HOME="https://fake.org/",
+                                                                      search=search, settle=settle))
+
+
+def _fake(breakers, cfg):
+    return run(engines_mod.run("fake", None, breakers, NullCache(), cfg, "tokio runtime", "en", "us", 5))
+
+
+def test_a_rate_limit_in_a_row_doubles_the_rest_up_to_its_cap_and_an_answer_ends_the_row(monkeypatch):
+    limit = net.RateLimited("http 429 from https://fake.org/s")
+    _answers(monkeypatch, limit, limit, limit, limit, "hits", limit)
+    breakers, cfg = QuietBreakers(), config(BREAKER_RATE_LIMIT_S=600, BREAKER_MAX_REST_S=2000)
+    notes = [_fake(breakers, cfg)[1].note for _ in range(6)]
+    # brave drew a 429 every 600 s for hours (2026-11-28/29): 600, 1200, then the cap
+    assert [seconds for _, seconds, _ in breakers.opened] == [600, 1200, 2000, 2000, 600]
+    assert notes[1].startswith("rate limited, resting 1200s")
+    assert notes[4] == ""
+
+
+def test_a_block_in_a_row_grows_and_a_server_error_does_not(monkeypatch):
+    blocked = net.Blocked("challenge page from https://fake.org/s (captcha)")
+    busy = net.Unavailable("http 503 from https://fake.org/s", None)
+    _answers(monkeypatch, blocked, blocked, busy, busy)
+    breakers = QuietBreakers()
+    notes = [_fake(breakers, config(BREAKER_BLOCK_S=3600, BREAKER_MAX_REST_S=14400))[1].note for _ in range(4)]
+    # a server error rests as a network fault does (BREAKER_NETWORK_S, 120 s), and does not grow
+    assert [seconds for _, seconds, _ in breakers.opened] == [3600, 7200, 120, 120]
+    assert notes[1].startswith("blocked under every browser profile, resting 7200s")
+
+
+def test_a_strike_long_after_the_last_rest_starts_a_new_row(monkeypatch):
+    breakers, cfg = QuietBreakers(), config(BREAKER_MAX_REST_S=14400)
+    run(engines_mod.strike(breakers, cfg, "fake", 1, "rate limited: x"))
+    assert run(engines_mod.strike(breakers, cfg, "fake", 1, "rate limited: x")) == 2
+    # the last rest (2 s) ended more than its own length ago
+    monkeypatch.setattr(engines_mod.time, "monotonic", lambda real=time.monotonic: real() + 10)
+    assert run(engines_mod.strike(breakers, cfg, "fake", 1, "rate limited: x")) == 1
+
+
+def test_decoys_in_a_row_rest_the_engine_as_a_block(monkeypatch):
+    # bing served 702 decoys on 2026-11-29 and never rested
+    _answers(monkeypatch, "decoy", "decoy", "hits", "decoy", "decoy", "decoy")
+    breakers = QuietBreakers()
+    notes = [_fake(breakers, config(DECOY_STRIKES=3, BREAKER_RATE_LIMIT_S=600))[1].note for _ in range(6)]
+    # an answer between two decoys ends their row
+    assert breakers.opened == [("fake", 600, "blocked: 3 decoys in a row (DECOY_STRIKES)")]
+    assert notes[5] == ("decoy: 1 results, none mentions the query; engine is not trusting this client; 3 in a row, "
+                        "resting 600s")
+    assert engines_mod.block_rest(breakers.opened[0][2])
+
+
+def test_a_run_still_queued_at_its_deadline_is_not_sent(monkeypatch):
+    sent = []
+
+    async def search(http, query, lang, region, n):
+        # waits in a queue (a request slot behind other searches) past the deadline
+        net.mark("queued")
+        await asyncio.sleep(5)
+        net.mark("sent")
+        sent.append(query)
+        return [{"title": "tokio runtime", "url": "https://hit.org/1", "snippet": ""}]
+
+    monkeypatch.setitem(engines_mod.MODULES, "fake", SimpleNamespace(NAME="fake", HOME="https://fake.org/",
+                                                                      search=search))
+    started = time.monotonic()
+    hits, status = _fake(Breakers(), config(SEARCH_ENGINE_DEADLINE_S=0.3))
+    assert time.monotonic() - started < 2 and sent == [] and hits == []
+    assert status.note.startswith("not sent: its turn in the queue of fake did not come within "
+                                  "SEARCH_ENGINE_DEADLINE_S, and the search answered without it; the turn was given back")
+
+
+def test_a_run_that_was_sent_goes_on_past_its_deadline(monkeypatch):
+    async def search(http, query, lang, region, n):
+        net.mark("sent")
+        await asyncio.sleep(0.6)
+        return [{"title": "tokio runtime", "url": "https://hit.org/1", "snippet": ""}]
+
+    monkeypatch.setitem(engines_mod.MODULES, "fake", SimpleNamespace(NAME="fake", HOME="https://fake.org/",
+                                                                      search=search))
+    hits, status = _fake(Breakers(), config(SEARCH_ENGINE_DEADLINE_S=0.2))
+    assert status.ok and [h.url for h in hits] == ["https://hit.org/1"]
+
+
+def test_a_turn_given_up_goes_back_to_the_queue(store):
+    async def turns():
+        end = time.monotonic() + 30
+        await engines_mod._take_turn(store, "q", 2.0, end, "the searches of q")
+        waiting = asyncio.ensure_future(engines_mod._take_turn(store, "q", 2.0, end, "the searches of q"))
+        await asyncio.sleep(0.2)
+        waiting.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiting
+        # the slot 2 s after the first is free again: the next claim takes it, not the one after
+        return await store.reserve("q", 2.0)
+
+    assert 1.5 < run(turns()) < 2.0
+
+
+def test_the_browser_fallback_does_not_wait_for_a_render_of_another_search(monkeypatch):
+    calls = _engine(monkeypatch, search_error=net.Blocked("challenge page from https://fake.org/ (captcha)"))
+    http = _Http(busy={"browser:fake"})
+    hits, status = run(engines_mod.run("fake", http, _Breakers(), NullCache(), config(), "tokio runtime", "en", "us",
+                                       5))
+    assert not status.ok and calls["render"] == [] and http.slots == []
+    assert "browser: busy rendering this engine's page for another search; not waited for" in status.note
+
+
+def test_an_engine_left_out_of_the_sets_says_why_when_it_fails(monkeypatch):
+    async def refused(http, query, lang, region, n, params=None):
+        raise net.RateLimited("http 429 from https://api2.marginalia-search.com/search", 60)
+
+    monkeypatch.setattr(engines_mod.MODULES["marginalia"], "search", refused)
+    _, status = run_engine("marginalia", config(), breakers=QuietBreakers())
+    assert status.note.endswith("; in no engine set on the shared api key \"public\": it answered http 429 "
+                                "\"QPM Limit Exceeded\" (2026-11-30); a free key of your own "
+                                "(contact@marginalia-search.com) goes in MARGINALIA_API_KEY")

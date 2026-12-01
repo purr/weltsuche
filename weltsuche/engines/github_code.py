@@ -21,4 +21,7 @@ async def search(http, query, lang, region, n):
     data = await github.api(http, NAME, "/search/code", {"q": query, "per_page": n},
                             accept="application/vnd.github.text-match+json", require_login=True)
     with answer_shape():
-        return hits_of(NAME, data.get("items") or [], to_hit)
+        # read strictly: github documents items as required in a code search answer
+        # (docs.github.com, rest/search, read 2026-11-28), so one without it is drift,
+        # not "no results"
+        return hits_of(NAME, data["items"], to_hit)

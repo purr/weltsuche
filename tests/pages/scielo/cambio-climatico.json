@@ -1,0 +1,175 @@
+{
+ "status": "ok",
+ "message-type": "work-list",
+ "message-version": "1.0.0",
+ "message": {
+  "total-results": 3059,
+  "items": [
+   {
+    "DOI": "10.4067/s0718-34292015000200001",
+    "type": "journal-article",
+    "is-referenced-by-count": 1,
+    "title": [
+     "Agricultura en el Desierto: ¿una utopía del ayer o una realidad ante el cambio climático?"
+    ],
+    "author": [
+     {
+      "given": "José Gregorio",
+      "family": "Delatorre Herrera",
+      "sequence": "first",
+      "role": [
+       {
+        "role": "author",
+        "vocabulary": "crossref"
+       }
+      ]
+     }
+    ],
+    "container-title": [
+     "Idesia (Arica)"
+    ],
+    "issued": {
+     "date-parts": [
+      [
+       2015,
+       5
+      ]
+     ]
+    },
+    "URL": "https://doi.org/10.4067/s0718-34292015000200001"
+   },
+   {
+    "DOI": "10.7476/9789978108178.0008",
+    "type": "book-chapter",
+    "is-referenced-by-count": 0,
+    "title": [
+     "La fuerza de los actores locales ante los logros del cambio climático"
+    ],
+    "author": [
+     {
+      "given": "Rosiluz",
+      "family": "Cevallos Povedano",
+      "sequence": "first",
+      "role": [
+       {
+        "vocabulary": "crossref",
+        "role": "author"
+       }
+      ]
+     }
+    ],
+    "container-title": [
+     "Cambio climático. Acuerdos y contradicciones"
+    ],
+    "issued": {
+     "date-parts": [
+      [
+       2022
+      ]
+     ]
+    },
+    "URL": "https://doi.org/10.7476/9789978108178.0008"
+   },
+   {
+    "abstract": "<jats:p>Isn't the severity of environmental problems obvious? Don't scientific results speak for themselves for environmental decisions? Isn't it enough to develop more efficient technologies? The answer to these three questions is no; these are common mistakes that hinder dialogue and obstruct the search for solutions. Understanding it allows us to begin the search for consensus based on a better",
+    "DOI": "10.1590/scielopreprints.11396",
+    "type": "posted-content",
+    "is-referenced-by-count": 0,
+    "title": [
+     "Producción agropecuaria argentina y cambio climático:  saliendo del laberinto hacia arriba"
+    ],
+    "author": [
+     {
+      "given": "Roberto Javier",
+      "family": "Fernández",
+      "sequence": "first",
+      "role": [
+       {
+        "role": "author",
+        "vocabulary": "crossref"
+       }
+      ]
+     }
+    ],
+    "issued": {
+     "date-parts": [
+      [
+       2025,
+       3,
+       17
+      ]
+     ]
+    },
+    "URL": "https://doi.org/10.1590/scielopreprints.11396"
+   },
+   {
+    "DOI": "10.4067/s0718-52002025000200327",
+    "type": "journal-article",
+    "is-referenced-by-count": 1,
+    "title": [
+     "La movilidad humana inducida por el cambio climático: Aportes desde el litigio climático internacional para una respuesta integral"
+    ],
+    "author": [
+     {
+      "given": "María Ignacia",
+      "family": "Sandoval Gallardo",
+      "sequence": "first",
+      "role": [
+       {
+        "vocabulary": "crossref",
+        "role": "author"
+       }
+      ]
+     }
+    ],
+    "container-title": [
+     "Estudios constitucionales"
+    ],
+    "issued": {
+     "date-parts": [
+      [
+       2025,
+       12
+      ]
+     ]
+    },
+    "URL": "https://doi.org/10.4067/s0718-52002025000200327"
+   },
+   {
+    "abstract": "<jats:p>Resumen Entre 2005 y 2009 el cambio climático global aumentó su presencia mediática en Uruguay y terminó de institucionalizarse a nivel estatal, motivado por la experiencia colectiva de eventos meteorológicos extremos y una estrategia discursiva frente a la agenda internacional que incluyó a la sociedad nacional uruguaya en una humanidad planetarizada y en riesgo frente al cambio climático",
+    "DOI": "10.1590/15174522-0215104",
+    "type": "journal-article",
+    "is-referenced-by-count": 4,
+    "title": [
+     "Transformaciones de la narrativa del cambio climático global en Uruguay"
+    ],
+    "author": [
+     {
+      "given": "Javier",
+      "family": "Taks",
+      "sequence": "first",
+      "role": [
+       {
+        "vocabulary": "crossref",
+        "role": "author"
+       }
+      ]
+     }
+    ],
+    "container-title": [
+     "Sociologias"
+    ],
+    "issued": {
+     "date-parts": [
+      [
+       2019,
+       8
+      ]
+     ]
+    },
+    "URL": "https://doi.org/10.1590/15174522-0215104"
+   }
+  ],
+  "items-per-page": 5
+ }
+}

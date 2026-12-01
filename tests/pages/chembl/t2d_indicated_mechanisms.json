@@ -1,0 +1,41 @@
+{
+ "mechanisms": [
+  {
+   "mechanism_of_action": "Glucagon-like peptide 1 receptor agonist",
+   "molecule_chembl_id": "CHEMBL4084119",
+   "parent_molecule_chembl_id": "CHEMBL4084119"
+  },
+  {
+   "mechanism_of_action": "Dipeptidyl peptidase IV inhibitor",
+   "molecule_chembl_id": "CHEMBL227529",
+   "parent_molecule_chembl_id": "CHEMBL376359"
+  },
+  {
+   "mechanism_of_action": "Purinergic receptor P2Y12 negative allosteric modulator",
+   "molecule_chembl_id": "CHEMBL398435",
+   "parent_molecule_chembl_id": "CHEMBL398435"
+  },
+  {
+   "mechanism_of_action": "Glucagon-like peptide 1 receptor agonist",
+   "molecule_chembl_id": "CHEMBL2107841",
+   "parent_molecule_chembl_id": "CHEMBL2107841"
+  },
+  {
+   "mechanism_of_action": "Sodium/glucose cotransporter 2 inhibitor",
+   "molecule_chembl_id": "CHEMBL2103802",
+   "parent_molecule_chembl_id": "CHEMBL429910"
+  },
+  {
+   "mechanism_of_action": "Sodium/glucose cotransporter 2 inhibitor",
+   "molecule_chembl_id": "CHEMBL429910",
+   "parent_molecule_chembl_id": "CHEMBL429910"
+  }
+ ],
+ "page_meta": {
+  "limit": 30,
+  "next": null,
+  "offset": 0,
+  "previous": null,
+  "total_count": 6
+ }
+}

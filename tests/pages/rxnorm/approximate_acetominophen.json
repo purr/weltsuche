@@ -1,0 +1,98 @@
+{
+ "approximateGroup": {
+  "inputTerm": null,
+  "candidate": [
+   {
+    "rxcui": "161",
+    "rxaui": "10280795",
+    "score": "8.085136413574219",
+    "rank": "1",
+    "name": "Acetaminophen",
+    "source": "USP"
+   },
+   {
+    "rxcui": "161",
+    "rxaui": "10326508",
+    "score": "8.085136413574219",
+    "rank": "1",
+    "source": "GS"
+   },
+   {
+    "rxcui": "161",
+    "rxaui": "12250420",
+    "score": "8.085136413574219",
+    "rank": "1",
+    "name": "acetaminophen",
+    "source": "RXNORM"
+   },
+   {
+    "rxcui": "161",
+    "rxaui": "1832380",
+    "score": "8.085136413574219",
+    "rank": "1",
+    "source": "MMSL"
+   },
+   {
+    "rxcui": "161",
+    "rxaui": "1832393",
+    "score": "8.085136413574219",
+    "rank": "1",
+    "source": "MMSL"
+   },
+   {
+    "rxcui": "161",
+    "rxaui": "2067548",
+    "score": "8.085136413574219",
+    "rank": "1",
+    "name": "ACETAMINOPHEN",
+    "source": "VANDF"
+   },
+   {
+    "rxcui": "707705",
+    "rxaui": "2658084",
+    "score": "8.085136413574219",
+    "rank": "1",
+    "source": "MMSL"
+   },
+   {
+    "rxcui": "161",
+    "rxaui": "4253327",
+    "score": "8.085136413574219",
+    "rank": "1",
+    "source": "NDDF"
+   },
+   {
+    "rxcui": "161",
+    "rxaui": "8387161",
+    "score": "8.085136413574219",
+    "rank": "1",
+    "name": "Acetaminophen",
+    "source": "DRUGBANK"
+   },
+   {
+    "rxcui": "1803956",
+    "rxaui": "12263226",
+    "score": "7.995801734924317",
+    "rank": "10",
+    "name": "acetaminophen Injection",
+    "source": "RXNORM"
+   },
+   {
+    "rxcui": "1152843",
+    "rxaui": "12293915",
+    "score": "7.995801734924317",
+    "rank": "10",
+    "name": "acetaminophen Pill",
+    "source": "RXNORM"
+   },
+   {
+    "rxcui": "1867684",
+    "rxaui": "13058479",
+    "score": "7.443013721910918",
+    "rank": "12",
+    "name": "DEXTROMETHORPHAN HYDROBROMIDE 10 mg / ACETAMINOPHEN 325 mg ORAL CAPSULE, LIQUID FILLED [Acetominophen, Dextromethorphan hydrobromide]",
+    "source": "MTHSPL"
+   }
+  ]
+ }
+}

@@ -1,0 +1,53 @@
+{
+ "data": [
+  {
+   "objCls": "LabelAnnotation",
+   "id": "PA166184126",
+   "name": "Annotation of Swissmedic Drug Label for codeine and CYP2D6",
+   "source": "Swissmedic",
+   "relatedGenes": [
+    {
+     "objCls": "Gene",
+     "id": "PA128",
+     "symbol": "CYP2D6"
+    }
+   ],
+   "summaryMarkdown": {
+    "html": "<p>The Swiss drug label for codeine (Codein Knoll) states that codeine is contraindicated in patients with a CYP2D6 ultrarapid metabolizer phenotype.CYP2D6 &quot;slow metabolizers&quot; may experience reduced or no analgesia from codeine.</p>\n"
+   },
+   "testing": {
+    "id": 1183672111,
+    "resource": "Genetic Testing Level",
+    "synonyms": [],
+    "term": "Actionable PGx",
+    "termId": "geneTestLevel:1183672111",
+    "valid": true
+   }
+  },
+  {
+   "objCls": "LabelAnnotation",
+   "id": "PA166160226",
+   "name": "Annotation of PMDA Drug Label for codeine and CYP2D6",
+   "source": "PMDA",
+   "relatedGenes": [
+    {
+     "objCls": "Gene",
+     "id": "PA128",
+     "symbol": "CYP2D6"
+    }
+   ],
+   "summaryMarkdown": {
+    "html": "<p>The PMDA package insert for codeine notes that CYP2D6 ultrarapid metabolizers are at increased risk of developing side effects due to high serum levels of morphine, and that they may also have higher morphine levels in breast milk.</p>\n"
+   },
+   "testing": {
+    "id": 1183672111,
+    "resource": "Genetic Testing Level",
+    "synonyms": [],
+    "term": "Actionable PGx",
+    "termId": "geneTestLevel:1183672111",
+    "valid": true
+   }
+  }
+ ],
+ "status": "success"
+}

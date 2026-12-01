@@ -1,0 +1,231 @@
+{
+ "hits": {
+  "hits": [
+   {
+    "updated": "2025-07-22T11:02:10.107842+00:00",
+    "links": {
+     "bibtex": "https://inspirehep.net/api/literature/1709130?format=bibtex",
+     "latex-eu": "https://inspirehep.net/api/literature/1709130?format=latex-eu",
+     "latex-us": "https://inspirehep.net/api/literature/1709130?format=latex-us",
+     "json": "https://inspirehep.net/api/literature/1709130?format=json",
+     "json-expanded": "https://inspirehep.net/api/literature/1709130?format=json-expanded",
+     "cv": "https://inspirehep.net/api/literature/1709130?format=cv",
+     "citations": "https://inspirehep.net/api/literature/?q=refersto%3Arecid%3A1709130"
+    },
+    "id": "1709130",
+    "created": "2018-12-17T00:00:00+00:00",
+    "metadata": {
+     "citation_count": 7,
+     "publication_info": [
+      {
+       "journal_volume": "98",
+       "artid": "125145",
+       "year": 2018,
+       "journal_issue": "12",
+       "journal_title": "Phys.Rev.B"
+      }
+     ],
+     "abstracts": [
+      {
+       "source": "APS",
+       "value": "Motivated by work on the bulk topological proximity effect and the topological bootstrap, we consider two coupled layers of quantum anomalous Hall (QAH) insulators with opposite signs of time-reversal breaking, which leads to a trivial band insulator at half-filling. We study the impact of interactions in this model within slave rotor theory, which leads to a layer-selective Mott transition, resulting in a fractionalized quantum anomalous Hall insulator QAH* where a Chern band insulator coexists with a chiral spin liquid. We also compute the edge electron spectral function in the vicinity of the QAH* phase.",
+       "abstract_source_suggest": {
+        "input": "APS"
+       }
+      },
+      {
+       "source": "arXiv",
+       "value": "Motivated by work on the bulk topological proximity effect and the topological bootstrap, we consider two coupled layers of quantum anomalous Hall (QAH) insulators with opposite signs of time-reversal breaking, which leads to a trivial band insulator at half-filling. We study the impact of interactions in this model within slave rotor theory, which leads to a layer-selective Mott transition, resulting in a fractionalized quantum anomalous Hall insulator QAH$^*$ where a Chern band insulator coexists with a chiral spin liquid. We also compute the edge electron spectral function in the vicinity of the QAH$^*$ phase.",
+       "abstract_source_suggest": {
+        "input": "arXiv"
+       }
+      }
+     ],
+     "titles": [
+      {
+       "source": "APS",
+       "title": "Bilayer Haldane model: From trivial band insulator to fractionalized quantum anomalous Hall insulator"
+      },
+      {
+       "source": "arXiv",
+       "title": "Bilayer Haldane model: From trivial band insulator to fractionalized quantum anomalous Hall insulator"
+      }
+     ],
+     "author_count": 1,
+     "first_author": {
+      "full_name": "Sorn, Sopheak"
+     },
+     "control_number": 1709130,
+     "dois": [
+      {
+       "source": "APS",
+       "value": "10.1103/PhysRevB.98.125145"
+      },
+      {
+       "value": "10.1103/PhysRevB.98.125145"
+      }
+     ],
+     "arxiv_eprints": [
+      {
+       "categories": [
+        "cond-mat.str-el"
+       ],
+       "value": "1804.01996"
+      }
+     ],
+     "earliest_date": "2018-04-05",
+     "document_type": [
+      "article"
+     ]
+    }
+   },
+   {
+    "updated": "2025-07-17T11:44:41.749251+00:00",
+    "links": {
+     "bibtex": "https://inspirehep.net/api/literature/2905543?format=bibtex",
+     "latex-eu": "https://inspirehep.net/api/literature/2905543?format=latex-eu",
+     "latex-us": "https://inspirehep.net/api/literature/2905543?format=latex-us",
+     "json": "https://inspirehep.net/api/literature/2905543?format=json",
+     "json-expanded": "https://inspirehep.net/api/literature/2905543?format=json-expanded",
+     "cv": "https://inspirehep.net/api/literature/2905543?format=cv",
+     "citations": "https://inspirehep.net/api/literature/?q=refersto%3Arecid%3A2905543"
+    },
+    "id": "2905543",
+    "created": "2025-03-30T14:55:16.715064+00:00",
+    "metadata": {
+     "citation_count": 0,
+     "publication_info": [
+      {
+       "journal_volume": "37",
+       "artid": "175004",
+       "year": 2025,
+       "journal_record": {
+        "$ref": "https://inspirehep.net/api/journals/1214062"
+       },
+       "journal_issue": "17",
+       "journal_title": "J.Phys.Condens.Matter"
+      }
+     ],
+     "abstracts": [
+      {
+       "source": "IOP",
+       "value": "In this work, we investigate the effect of magnetic disorder on a magnetic topological insulator thin film that supports the semi-magnetic topological insulator, quantum anomalous Hall insulator, and axion insulator phases. Once the magnetic disorder is introduced, we find that the semi-magnetic topological insulator phase exhibits a significant fluctuation in the Hall conductance but its averaged value maintains the half-quantization. The scenario is distinct from that in the quantum anomalous Hall insulator and axion insulator phases, where the Hall conductance is stable and exhibits no fluctuation in the presence of weak magnetic disorder. We propose that the conductance fluctuation in the semi-magnetic topological insulator phase is attributed to the gapless surface state. The fluctuation arises because the system fluctuates between different quantized conductance plateaus, and its origin is different from the conventional conductance fluctuations caused by Anderson disorder.",
+       "abstract_source_suggest": {
+        "input": "IOP"
+       }
+      }
+     ],
+     "first_author": {
+      "full_name": "Yi, Xiao-Xia"
+     },
+     "control_number": 2905543,
+     "dois": [
+      {
+       "source": "IOP",
+       "value": "10.1088/1361-648X/adc0d9"
+      }
+     ],
+     "titles": [
+      {
+       "source": "IOP",
+       "title": "Magnetic disorder induced Hall conductance fluctuation in the semi-magnetic topological insulator thin film"
+      }
+     ],
+     "author_count": 3,
+     "earliest_date": "2025-03-27",
+     "document_type": [
+      "article"
+     ]
+    }
+   },
+   {
+    "updated": "2026-02-09T11:53:42.730747+00:00",
+    "links": {
+     "bibtex": "https://inspirehep.net/api/literature/1866222?format=bibtex",
+     "latex-eu": "https://inspirehep.net/api/literature/1866222?format=latex-eu",
+     "latex-us": "https://inspirehep.net/api/literature/1866222?format=latex-us",
+     "json": "https://inspirehep.net/api/literature/1866222?format=json",
+     "json-expanded": "https://inspirehep.net/api/literature/1866222?format=json-expanded",
+     "cv": "https://inspirehep.net/api/literature/1866222?format=cv",
+     "citations": "https://inspirehep.net/api/literature/?q=refersto%3Arecid%3A1866222"
+    },
+    "id": "1866222",
+    "created": "2021-06-01T00:00:00+00:00",
+    "metadata": {
+     "citation_count": 17,
+     "publication_info": [
+      {
+       "journal_volume": "119",
+       "artid": "060502",
+       "year": 2021,
+       "journal_record": {
+        "$ref": "https://inspirehep.net/api/journals/1214853"
+       },
+       "journal_issue": "6",
+       "journal_title": "Appl.Phys.Lett."
+      }
+     ],
+     "abstracts": [
+      {
+       "source": "AIP",
+       "value": "Axion, first postulated as a hypothetical particle in high-energy physics, is now extended to describe a novel topological magnetoelectric effect derived from the Chern–Simons theory in condensed matter systems. The recent discovered intrinsic magnetic topological insulators (MTIs) MnBi2Te4 and its derivatives have attracted great attention because of their potential as a material platform to realize such a quantized axion field. Since the magnetic exchange gap can bring the “half-quantized” anomalous Hall effect at the surface, an axion insulator manifests as quantum anomalous Hall and zero Hall plateau effects in the thin films. However, many puzzles about this material family remain elusive yet, such as the gapless surface state and the direct experimental evidence of the axion insulator. In this Perspective, we discuss the preconditions, manifestations, and signatures of the axion-insulator phase, in the context of the development of the natural magnetic topological heterostructure MnBi2Te4(Bi2Te3)n family with various intriguing quantum phenomena. Recent theoretical and experimental efforts regarding the intrinsic magnetic topological insulators are summarized here to pave the way for this phenomenally developing field.",
+       "abstract_source_suggest": {
+        "input": "AIP"
+       }
+      },
+      {
+       "source": "arXiv",
+       "value": "Axion, first postulated as a hypothetical particle in high-energy physics, is now extended to describe a novel topological magnetoelectric effect derived from the Chern-Simons theory in condensed matter systems. The recent discovered intrinsic magnetic topological insulators MnBi2Te4 and its derivatives have attracted great attention because of their potential as a material platform to realize such a quantized axion field. Since the magnetic exchange gap can bring the half-quantized anomalous Hall effect at the surface, an axion insulator manifests as quantum anomalous Hall and zero Hall plateau effects in the thin films. However, many puzzles about this material family remain elusive yet, such as the gapless surface state and the direct experimental evidence of the axion insulator. In this Perspective, we discuss the preconditions, manifestations and signatures of the axion-insulator phase, in the context of the development of the natural magnetic topological heterostructure MnBi2Te4(Bi2Te3)n family with various intriguing quantum phenomena. Recent theoretical and experimental efforts regarding the intrinsic magnetic topological insulators are summarized here to pave the way for this phenomenally developing field.",
+       "abstract_source_suggest": {
+        "input": "arXiv"
+       }
+      }
+     ],
+     "titles": [
+      {
+       "source": "AIP",
+       "title": "Routes to realize the axion-insulator phase in MnBi2Te4(Bi2Te3)n family"
+      },
+      {
+       "source": "arXiv",
+       "title": "Routes to realize the axion-insulator phase in MnBi$_{2}$Te$_{4}$(Bi$_{2}$Te$_{3}$)$_{n}$ family: a perspective"
+      }
+     ],
+     "author_count": 2,
+     "first_author": {
+      "full_name": "Zhao, Yufei"
+     },
+     "control_number": 1866222,
+     "dois": [
+      {
+       "source": "AIP",
+       "value": "10.1063/5.0059447"
+      },
+      {
+       "material": "publication",
+       "source": "arXiv",
+       "value": "10.1063/5.0059447"
+      }
+     ],
+     "arxiv_eprints": [
+      {
+       "categories": [
+        "cond-mat.mtrl-sci",
+        "cond-mat.mes-hall"
+       ],
+       "value": "2105.14575"
+      }
+     ],
+     "earliest_date": "2021-05-30",
+     "document_type": [
+      "article"
+     ]
+    }
+   }
+  ],
+  "total": 208
+ },
+ "links": {
+  "self": "https://inspirehep.net/api/literature/?q=quantum%20anomalous%20hall%20effect%20topological%20insulator&size=3&page=1&fields=titles,first_author.full_name,author_count,collaborations.value,abstracts,publication_info,dois,arxiv_eprints,citation_count,control_number,document_type,earliest_date"
+ }
+}

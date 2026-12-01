@@ -1,0 +1,121 @@
+{
+ "rxclassMinConceptList": {
+  "rxclassMinConcept": [
+   {
+    "classId": "N0000175413",
+    "className": "Platinum-based Drug",
+    "classType": "EPC"
+   },
+   {
+    "classId": "N0000175414",
+    "className": "Anthracycline Topoisomerase Inhibitor",
+    "classType": "EPC"
+   },
+   {
+    "classId": "N0000175415",
+    "className": "Nitrate Vasodilator",
+    "classType": "EPC"
+   },
+   {
+    "classId": "N0000175421",
+    "className": "Dihydropyridine Calcium Channel Blocker",
+    "classType": "EPC"
+   },
+   {
+    "classId": "N0000175553",
+    "className": "alpha-Adrenergic Blocker",
+    "classType": "EPC"
+   },
+   {
+    "classId": "N0000175555",
+    "className": "beta-Adrenergic Agonist",
+    "classType": "EPC"
+   },
+   {
+    "classId": "N0000175556",
+    "className": "beta-Adrenergic Blocker",
+    "classType": "EPC"
+   },
+   {
+    "classId": "N0000175561",
+    "className": "Angiotensin 2 Receptor Blocker",
+    "classType": "EPC"
+   },
+   {
+    "classId": "N0000175562",
+    "className": "Angiotensin Converting Enzyme Inhibitor",
+    "classType": "EPC"
+   },
+   {
+    "classId": "N0000175565",
+    "className": "Biguanide",
+    "classType": "EPC"
+   },
+   {
+    "classId": "N0000175566",
+    "className": "Calcium Channel Blocker",
+    "classType": "EPC"
+   },
+   {
+    "classId": "N0000175589",
+    "className": "HMG-CoA Reductase Inhibitor",
+    "classType": "EPC"
+   },
+   {
+    "classId": "N0000175690",
+    "className": "Opioid Agonist",
+    "classType": "EPC"
+   },
+   {
+    "classId": "N0000175691",
+    "className": "Opioid Antagonist",
+    "classType": "EPC"
+   },
+   {
+    "classId": "N0000175696",
+    "className": "Serotonin Reuptake Inhibitor",
+    "classType": "EPC"
+   },
+   {
+    "classId": "N0000175722",
+    "className": "Nonsteroidal Anti-inflammatory Drug",
+    "classType": "EPC"
+   },
+   {
+    "classId": "N0000175749",
+    "className": "Serotonin and Norepinephrine Reuptake Inhibitor",
+    "classType": "EPC"
+   },
+   {
+    "classId": "N0000175779",
+    "className": "beta2-Adrenergic Agonist",
+    "classType": "EPC"
+   },
+   {
+    "classId": "N0000175904",
+    "className": "Somatostatin Analog",
+    "classType": "EPC"
+   },
+   {
+    "classId": "N0000175913",
+    "className": "Dipeptidyl Peptidase 4 Inhibitor",
+    "classType": "EPC"
+   },
+   {
+    "classId": "N0000175930",
+    "className": "beta Lactamase Inhibitor",
+    "classType": "EPC"
+   },
+   {
+    "classId": "N0000187059",
+    "className": "Sodium-Glucose Cotransporter 2 Inhibitor",
+    "classType": "EPC"
+   },
+   {
+    "classId": "N0000194208",
+    "className": "Somatostatin Receptor Agonist",
+    "classType": "EPC"
+   }
+  ]
+ }
+}

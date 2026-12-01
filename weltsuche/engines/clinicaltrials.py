@@ -46,7 +46,11 @@ def to_hit(study):
 
 
 async def search(http, query, lang, region, n):
-    data = await api_json(http, NAME, API, query, params={"query.term": query, "pageSize": n, "fields": _FIELDS})
+    # sorted by relevance: unsorted, "pembrolizumab" gave an aml study and a liver
+    # cancer study of another antibody first, "urothelial carcinoma" a melanoma
+    # vaccine (2026-11-28)
+    data = await api_json(http, NAME, API, query, params={"query.term": query, "pageSize": n, "fields": _FIELDS,
+                                                          "sort": "@relevance"})
     with answer_shape():
         # read strictly: an empty answer has its studies list too (seen 2026-11-28), so
         # one without it is drift, not "no results"

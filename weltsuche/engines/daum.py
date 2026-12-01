@@ -20,7 +20,7 @@ def parse(html):
     for title in tree.css("c-title[data-href]"):
         url = title.attributes.get("data-href") or ""
         host = url.split("/")[2] if url.startswith("http") else ""
-        if not host or host.endswith("daum.net") or host.endswith("kakao.com") or url in seen:
+        if not host or host.endswith(("daum.net", "kakao.com")) or url in seen:
             continue
         seen.add(url)
         box = title.parent

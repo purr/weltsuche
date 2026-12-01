@@ -117,13 +117,12 @@ def test_links_extract():
     found, total, malformed = links_mod.extract(html, "https://e.org/docs/index.html")
     assert [l.url for l in found] == ["https://e.org/docs/a.pdf", "https://other.net/b", "https://e.org/c?page=2"]
     assert (total, malformed) == (3, 0)
-    found, _, _ = links_mod.extract(html, "https://e.org/", match=r"\.pdf$")
-    assert [l.url for l in found] == ["https://e.org/docs/a.pdf"]
+    pairs = [(l.url, l.text) for l in found]
+    assert asyncio.run(links_mod.Matcher(r"\.pdf$").which(pairs)) == [True, False, False]
     found, _, _ = links_mod.extract(html, "https://e.org/", same_site=True)
     assert "https://other.net/b" not in [l.url for l in found]
     # a bad regex is taken as plain words
-    found, _, _ = links_mod.extract(html, "https://e.org/", match="page=2(")
-    assert found == []
+    assert asyncio.run(links_mod.Matcher("page=2(").which(pairs)) == [False, False, False]
     # an href urllib cannot read costs that link, not the page's others
     found, _, malformed = links_mod.extract('<a href="http://[::1">x</a><a href="/ok">ok</a>', "https://e.org/")
     assert [l.url for l in found] == ["https://e.org/ok"] and malformed == 1
@@ -213,3 +212,18 @@ def test_an_unclosed_loc_before_a_run_of_spaces_is_read_at_once():
     kind, entries = links_mod._sitemap_entries(xml)
     assert time.monotonic() - started < 0.5
     assert entries == [("https://a.example/", ""), ("https://a.example/b", "")]
+
+
+def test_a_match_that_backtracks_unseen_is_stopped_in_its_child(monkeypatch):
+    # backtracks() passes (a|aa)+: in the server's own python it ran about 13 s on 36 letters and held every
+    # other call; in its child it is killed past FIND_TIMEOUT_S (security review 2026-12-01)
+    from weltsuche import request as request_mod
+    monkeypatch.setattr(request_mod, "FIND_TIMEOUT_S", 1)
+    _site(monkeypatch, {"https://e.org/": f'<a href="/a.pdf">ok</a><a href="/b">{"a" * 36}</a>'})
+    started = time.monotonic()
+    reply = asyncio.run(links_mod.links(_rt(), "https://e.org/", match=r"(a|aa)+\.pdf$"))
+    assert time.monotonic() - started < 6
+    assert reply.error.startswith(f"match {r'(a|aa)+\.pdf$'!r} stopped after 1s") and reply.links == []
+    # a plain one still filters in the child
+    reply = asyncio.run(links_mod.links(_rt(), "https://e.org/", match=r"\.pdf$"))
+    assert reply.error == "" and [link.url for link in reply.links] == ["https://e.org/a.pdf"]

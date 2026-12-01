@@ -1,0 +1,305 @@
+{
+ "header": {
+  "type": "esummary",
+  "version": "0.3"
+ },
+ "result": {
+  "uids": [
+   "31340094",
+   "34633784",
+   "32352704",
+   "40674532"
+  ],
+  "31340094": {
+   "uid": "31340094",
+   "pubdate": "2019 Jul 25",
+   "epubdate": "",
+   "source": "N Engl J Med",
+   "authors": [
+    {
+     "name": "Loriot Y",
+     "authtype": "Author",
+     "clusterid": ""
+    },
+    {
+     "name": "Necchi A",
+     "authtype": "Author",
+     "clusterid": ""
+    },
+    {
+     "name": "Park SH",
+     "authtype": "Author",
+     "clusterid": ""
+    },
+    {
+     "name": "Garcia-Donas J",
+     "authtype": "Author",
+     "clusterid": ""
+    }
+   ],
+   "lastauthor": "Siefker-Radtke AO",
+   "title": "Erdafitinib in Locally Advanced or Metastatic Urothelial Carcinoma.",
+   "sorttitle": "erdafitinib in locally advanced or metastatic urothelial carcinoma",
+   "volume": "381",
+   "issue": "4",
+   "pages": "338-348",
+   "lang": [
+    "eng"
+   ],
+   "nlmuniqueid": "0255562",
+   "issn": "0028-4793",
+   "essn": "1533-4406",
+   "pubtype": [
+    "Clinical Trial, Phase II",
+    "Journal Article",
+    "Multicenter Study",
+    "Randomized Controlled Trial",
+    "Research Support, Non-U.S. Gov't"
+   ],
+   "recordstatus": "PubMed - indexed for MEDLINE",
+   "pubstatus": "4",
+   "articleids": [
+    {
+     "idtype": "pubmed",
+     "idtypen": 1,
+     "value": "31340094"
+    },
+    {
+     "idtype": "doi",
+     "idtypen": 3,
+     "value": "10.1056/NEJMoa1817323"
+    }
+   ],
+   "history": [
+    {
+     "pubstatus": "entrez",
+     "date": "2019/07/25 06:00"
+    },
+    {
+     "pubstatus": "pubmed",
+     "date": "2019/07/25 06:00"
+    },
+    {
+     "pubstatus": "medline",
+     "date": "2019/08/02 06:00"
+    }
+   ],
+   "references": [
+    {
+     "refsource": "Nat Rev Clin Oncol. 2019 Oct;16(10):591. doi: 10.1038/s41571-019-0263-8.",
+     "reftype": "Comment in",
+     "pmid": 31406342,
+     "note": ""
+    }
+   ],
+   "attributes": [
+    "Has Abstract"
+   ],
+   "pmcrefcount": "",
+   "fulljournalname": "The New England journal of medicine",
+   "elocationid": "doi: 10.1056/NEJMoa1817323",
+   "doctype": "citation",
+   "srccontriblist": [],
+   "booktitle": "",
+   "medium": "",
+   "edition": "",
+   "publisherlocation": "",
+   "publishername": "",
+   "srcdate": "",
+   "reportnumber": "",
+   "availablefromurl": "",
+   "locationlabel": "",
+   "doccontriblist": [],
+   "docdate": "",
+   "bookname": "",
+   "chapter": "",
+   "sortpubdate": "2019/07/25 00:00",
+   "sortfirstauthor": "Loriot Y",
+   "vernaculartitle": ""
+  },
+  "34633784": {
+   "uid": "34633784",
+   "pubdate": "2012",
+   "epubdate": "",
+   "source": "",
+   "authors": [],
+   "lastauthor": "",
+   "title": "Erdafitinib.",
+   "sorttitle": "erdafitinib",
+   "volume": "",
+   "issue": "",
+   "pages": "",
+   "lang": [
+    "eng"
+   ],
+   "nlmuniqueid": "",
+   "issn": "",
+   "essn": "",
+   "pubtype": [
+    "Review"
+   ],
+   "recordstatus": "PubMed",
+   "pubstatus": "ppublish",
+   "articleids": [
+    {
+     "idtype": "bookaccession",
+     "idtypen": 8,
+     "value": "NBK574354"
+    },
+    {
+     "idtype": "pubmed",
+     "idtypen": 1,
+     "value": "34633784"
+    }
+   ],
+   "history": [],
+   "references": [],
+   "attributes": [
+    "Has Abstract"
+   ],
+   "pmcrefcount": "",
+   "fulljournalname": "",
+   "elocationid": "",
+   "doctype": "chapter",
+   "srccontriblist": [],
+   "booktitle": "LiverTox: Clinical and Research Information on Drug-Induced Liver Injury",
+   "medium": "Internet",
+   "edition": "",
+   "publisherlocation": "Bethesda (MD)",
+   "publishername": "National Institute of Diabetes and Digestive and Kidney Diseases",
+   "srcdate": "2012-",
+   "reportnumber": "",
+   "availablefromurl": "http://www.ncbi.nlm.nih.gov/books/NBK574354/",
+   "locationlabel": "",
+   "doccontriblist": [],
+   "docdate": "2022 Dec 1",
+   "bookname": "livertox",
+   "chapter": "Erdafitinib",
+   "sortpubdate": "2022/12/01 00:00",
+   "sortfirstauthor": "",
+   "vernaculartitle": ""
+  },
+  "32352704": {
+   "uid": "32352704",
+   "pubdate": "2006",
+   "epubdate": "",
+   "source": "",
+   "authors": [],
+   "lastauthor": "",
+   "title": "Erdafitinib.",
+   "sorttitle": "erdafitinib",
+   "volume": "",
+   "issue": "",
+   "pages": "",
+   "lang": [
+    "eng"
+   ],
+   "nlmuniqueid": "",
+   "issn": "",
+   "essn": "",
+   "pubtype": [
+    "Review"
+   ],
+   "recordstatus": "PubMed",
+   "pubstatus": "ppublish",
+   "articleids": [
+    {
+     "idtype": "bookaccession",
+     "idtypen": 8,
+     "value": "NBK556376"
+    },
+    {
+     "idtype": "pubmed",
+     "idtypen": 1,
+     "value": "32352704"
+    }
+   ],
+   "history": [],
+   "references": [],
+   "attributes": [
+    "Has Abstract"
+   ],
+   "pmcrefcount": "",
+   "fulljournalname": "",
+   "elocationid": "",
+   "doctype": "chapter",
+   "srccontriblist": [],
+   "booktitle": "Drugs and Lactation Database (LactMed®)",
+   "medium": "Internet",
+   "edition": "",
+   "publisherlocation": "Bethesda (MD)",
+   "publishername": "National Institute of Child Health and Human Development",
+   "srcdate": "2006-",
+   "reportnumber": "",
+   "availablefromurl": "http://www.ncbi.nlm.nih.gov/books/NBK556376/",
+   "locationlabel": "",
+   "doccontriblist": [],
+   "docdate": "2020 Apr 20",
+   "bookname": "lactmed",
+   "chapter": "erdafitinib",
+   "sortpubdate": "2020/04/20 00:00",
+   "sortfirstauthor": "",
+   "vernaculartitle": ""
+  },
+  "40674532": {
+   "uid": "40674532",
+   "pubdate": "2025 May",
+   "epubdate": "",
+   "source": "",
+   "authors": [],
+   "lastauthor": "",
+   "title": "",
+   "sorttitle": "erdafitinib balversa therapeutic area locally advanced unresectable or metastatic urothelial carcinoma reimbursement review",
+   "volume": "",
+   "issue": "",
+   "pages": "",
+   "lang": [
+    "eng"
+   ],
+   "nlmuniqueid": "",
+   "issn": "",
+   "essn": "",
+   "pubtype": [
+    "Review"
+   ],
+   "recordstatus": "PubMed",
+   "pubstatus": "ppublish",
+   "articleids": [
+    {
+     "idtype": "bookaccession",
+     "idtypen": 8,
+     "value": "NBK616220"
+    },
+    {
+     "idtype": "pubmed",
+     "idtypen": 1,
+     "value": "40674532"
+    }
+   ],
+   "history": [],
+   "references": [],
+   "attributes": [],
+   "pmcrefcount": "",
+   "fulljournalname": "",
+   "elocationid": "",
+   "doctype": "book",
+   "srccontriblist": [],
+   "booktitle": "Erdafitinib (Balversa): Therapeutic area: Locally advanced unresectable or metastatic urothelial carcinoma: Reimbursement Review",
+   "medium": "Internet",
+   "edition": "",
+   "publisherlocation": "Ottawa (ON)",
+   "publishername": "Canadian Agency for Drugs and Technologies in Health",
+   "srcdate": "2025 May",
+   "reportnumber": "Report No.: PC0375-Clinical_Review",
+   "availablefromurl": "http://www.ncbi.nlm.nih.gov/books/NBK616220/",
+   "locationlabel": "",
+   "doccontriblist": [],
+   "docdate": "",
+   "bookname": "tr8269868067037582",
+   "chapter": "",
+   "sortpubdate": "2025/05/01 00:00",
+   "sortfirstauthor": "",
+   "vernaculartitle": ""
+  }
+ }
+}

@@ -1,0 +1,41 @@
+{
+ "page_meta": {
+  "limit": 5,
+  "next": "/chembl/api/data/target/search.json?limit=5&offset=5&q=EGFR&only=target_chembl_id%2Cpref_name%2Corganism%2Ctarget_type",
+  "offset": 0,
+  "previous": null,
+  "total_count": 26
+ },
+ "targets": [
+  {
+   "organism": "Homo sapiens",
+   "pref_name": "EGFR/PPP1CA",
+   "target_chembl_id": "CHEMBL4523747",
+   "target_type": "PROTEIN-PROTEIN INTERACTION"
+  },
+  {
+   "organism": "Homo sapiens",
+   "pref_name": "CCN2-EGFR",
+   "target_chembl_id": "CHEMBL5465557",
+   "target_type": "PROTEIN-PROTEIN INTERACTION"
+  },
+  {
+   "organism": "Mus musculus",
+   "pref_name": "Epidermal growth factor receptor",
+   "target_chembl_id": "CHEMBL3608",
+   "target_type": "SINGLE PROTEIN"
+  },
+  {
+   "organism": "Mus musculus",
+   "pref_name": "Protein cereblon/Epidermal growth factor receptor",
+   "target_chembl_id": "CHEMBL6193842",
+   "target_type": "PROTEIN-PROTEIN INTERACTION"
+  },
+  {
+   "organism": "Homo sapiens",
+   "pref_name": "Epidermal growth factor receptor",
+   "target_chembl_id": "CHEMBL203",
+   "target_type": "SINGLE PROTEIN"
+  }
+ ]
+}
