@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import contextvars
 import difflib
+import functools
 import logging
 import re
 import unicodedata
@@ -434,11 +435,25 @@ def _shortened(hits):
 # thread that tested ten such sprays came 4th on reddit's own search and in
 # none of their first ten (2026-12-01). a quota, not a boost of every thread
 DISCUSSION_QUOTA = 2
-# the hosts of forums and q&a sites the dork presets know, any page of them a discussion
-_FORUM_HOSTS = sorted({h for table in (dorks_mod.FORUMS, dorks_mod.DISCUSSIONS) for hosts in table.values()
-                       for h in hosts} - {"reddit.com", "news.ycombinator.com"})
-# a forum thread's address: phpbb, vbulletin, xenforo, discourse
-_THREAD_PATH = re.compile(r"/(?:viewtopic\.php|showthread\.php|threads?/|t/[^/]+/\d+)", re.I)
+# and at least this share of a longer cut: two of a hundred results buried the forum threads
+DISCUSSION_SHARE = 0.25
+
+
+@functools.cache
+def _forum_hosts():
+    """the hosts of forums and q&a sites the dork presets know, any page of
+    them a discussion. read on first use: dorks imports this module, and
+    importing dorks first left this one reading its half-loaded tables."""
+    return sorted({h for table in (dorks_mod.FORUMS, dorks_mod.DISCUSSIONS) for hosts in table.values()
+                   for h in hosts} - {"reddit.com", "news.ycombinator.com"})
+
+
+# a forum thread's address: phpbb, vbulletin, xenforo, discourse, and a page below a forum's own folder
+# (/forum/forum/medications/..., the forum angle's hits on google, 2026-12-01); a forum's index is none
+_THREAD_PATH = re.compile(r"/(?:viewtopic\.php|showthread\.php|threads?/|forums?/[^/?#]+/|t/[^/]+/\d+)", re.I)
+# a forum's own host: forum.slowtwitch.com, forums.tomsguide.com, community.peptidecritic.com (nodebb's
+# /topic/489/...); a news site's /topic/ pages are none
+_FORUM_HOST = re.compile(r"^(?:forums?|community|board|bbs|discuss)\.", re.I)
 
 
 def discussion_url(url):
@@ -459,20 +474,27 @@ def discussion_url(url):
         return _reddit_post(parts) is not None
     if host == "news.ycombinator.com":
         return _hn_item(parts) is not None
-    return bool(stackexchange_target(url)) or _on(url, _FORUM_HOSTS) or bool(_THREAD_PATH.search(parts.path))
+    # xenforo without friendly urls: /forums/index.php?threads/semax.161793/
+    return (bool(stackexchange_target(url)) or _on(url, _forum_hosts()) or bool(_THREAD_PATH.search(parts.path))
+            or parts.query.startswith("threads/") or bool(_FORUM_HOST.match(host) and parts.path.strip("/")))
 
 
 DISCUSSION_QUOTA_LANGS = ("en",)
 
 
-def with_discussions(hits, max_results, quota=DISCUSSION_QUOTA):
+def discussion_quota(max_results):
+    """the discussions the first `max_results` of a search keep at least."""
+    return max(DISCUSSION_QUOTA, int(max_results * DISCUSSION_SHARE))
+
+
+def with_discussions(hits, max_results):
     """(the first `max_results` of `hits`, ranked best first, with at least
-    `quota` discussions (discussion_url) among them when `hits` holds them,
-    how many came up from past the cut): the best-ranked ones past it take
-    the places of the last other hits. the discussions within the cut keep
-    their ranks."""
+    discussion_quota discussions (discussion_url) among them when `hits`
+    holds them, how many came up from past the cut): the best-ranked ones
+    past it take the places of the last other hits. the discussions within
+    the cut keep their ranks."""
     top = hits[:max_results]
-    wanted = quota - sum(discussion_url(h.url) for h in top)
+    wanted = discussion_quota(max_results) - sum(discussion_url(h.url) for h in top)
     later = [h for h in hits[max_results:] if discussion_url(h.url)][:max(0, wanted)]
     if not later:
         return top, 0
@@ -505,7 +527,7 @@ def _lane_note(lane, per_engine, merged, moved, max_results):
         return f"discussion lane: {', '.join(lane)} asked too, and found nothing"
     shown = sum(discussion_url(h.url) for h in merged)
     return (f"discussion lane: {', '.join(lane)} asked too; {shown} of the results are discussions"
-            + (f", {moved} of them kept in the first {max_results} by the quota of {DISCUSSION_QUOTA}"
+            + (f", {moved} of them kept in the first {max_results} by the quota of {discussion_quota(max_results)}"
                if moved else ""))
 
 
@@ -724,7 +746,7 @@ async def search(rt, query, lang=None, region=None, engines_arg=None, max_result
                  sites=None, exclude_sites=None, filetype=None, time=None, escalate=False, discuss=False):
     """one query over its engines, merged. `discuss`: a search of the
     default engines asks the discussion lane too (_lane), and its first
-    max_results keep DISCUSSION_QUOTA of its discussions (with_discussions);
+    max_results keep discussion_quota of its discussions (with_discussions);
     the search tools' own searches do, as they escalate. `escalate`: when every web engine
     asked failed, or every engine of the global index did while others
     answered, the SEARCH_ESCALATION steps follow (_escalation, _escalate). only
@@ -874,14 +896,15 @@ async def search(rt, query, lang=None, region=None, engines_arg=None, max_result
     papers = _paper_engines(config)
 
     def ranked(lists):
+        """(the first max_results, how many the discussion quota moved up, every hit ranked)."""
+        pool = merge(lists, sum(len(hits) for _, hits in lists), weights, query, papers)
         # the quota holds for english only: reddit answers a german or other query with english threads
         # mostly, and two of them took places of the language's own results (2026-12-01)
         if lang not in DISCUSSION_QUOTA_LANGS or not any(hits for name, hits in lists if name in lane):
-            return merge(lists, max_results, weights, query, papers), 0
-        return with_discussions(merge(lists, sum(len(hits) for _, hits in lists), weights, query, papers),
-                                max_results)
+            return pool[:max_results], 0, pool
+        return *with_discussions(pool, max_results), pool
 
-    merged, moved = ranked(per_engine)
+    merged, moved, pool = ranked(per_engine)
 
     # the hint reads only the engines the caller asked, so it is taken before
     # the escalation adds its own. the discussion lane is none of them either:
@@ -900,7 +923,7 @@ async def search(rt, query, lang=None, region=None, engines_arg=None, max_result
             asked_args, args, typed, started + deadline)
         # merged with the search's own hits: a chinese search whose global
         # index failed keeps baidu's hits next to google's
-        merged, moved = ranked([*per_engine, *lists])
+        merged, moved, pool = ranked([*per_engine, *lists])
         statuses = [*statuses, *more]
     # counted over the escalation's steps too: the salt eval's nta.go.jp pdf
     # off site:mhlw.go.jp was left out in the deep step, and the summary
@@ -932,6 +955,7 @@ async def search(rt, query, lang=None, region=None, engines_arg=None, max_result
                 + (f"; searched as {dork!r} on the web engines" if dork != query else "")
                 + "".join(f"; {n}" for n in notes),
     )
+    reply._pool = pool
     # none for an onion search: its next calls sent its query to the clear
     # web engines and google's autocomplete from this address, a query the
     # csam filter refused included (review 2026-11-27)

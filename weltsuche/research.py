@@ -91,14 +91,17 @@ REPLACE_MIN_S = 20
 # default engines is asked from more angles (_angled), fused into it by
 # reciprocal rank (angles.fuse): the deep set for a thin one (fewer than
 # WIDEN_BELOW results: a thin answer cost the model a second call to widen it
-# itself), and for one without site or file type operators the category its
-# results name (angles.category_phrase) as "best <category> <year>" and
-# "<category> review" on ANGLE_ENGINES fast web engines, and the category (else
-# the query) with "experience" on the discussion lane. the literal query of a product found
-# shops, and the thread and the roundup asked for came only for the category's
-# words (2026-12-01). a call asks ANGLE_SEARCHES such searches at most, since
-# each costs requests of engines that rate-limit this client; 0 turns them off
-ANGLE_SEARCHES = 6
+# itself), and for one without site or file type operators the angles of
+# angles.variants: the category its results name (angles.category_phrase) as
+# "best <category> <year>", "<category> forum", "<category> review" and the
+# query with "forum" on ANGLE_ENGINES fast web engines, and the category (else
+# the query) with "experience" on the discussion lane; another language, the
+# query with its own forum and review words. the literal query of a product
+# found shops, and the thread, the roundup and the forum threads asked for came
+# only for these (2026-12-01). a call asks ANGLE_SEARCHES such searches at most,
+# the first searches' first, since each costs requests of engines that
+# rate-limit this client; 0 turns them off
+ANGLE_SEARCHES = 8
 ANGLE_ENGINES = 2
 ANGLE_RESULTS = 20
 WIDEN_BELOW = 3
@@ -601,13 +604,20 @@ async def _refocused(rt, request, page, query, title, wait=REFOCUS_WAIT_S):
                            f"and no focus given: {why}")
 
 
+# the engines that serve another engine's index (their modules' docstrings)
+SERVES_INDEX_OF = {"startpage": "google", "duckduckgo": "bing", "yahoo": "bing"}
+
+
 async def _fast_engines(rt, lang, region):
     """up to ANGLE_ENGINES web engines of the global index among `lang`'s
     defaults for an angle, google first: those that neither rest, are paced
     up after rate limits, nor keep their searches wider apart than
-    ENGINE_GAP_S (brave); then, when those are fewer, any other that does not
+    ENGINE_GAP_S (brave), one of each index before a second of the same
+    (SERVES_INDEX_OF); then, when those are fewer, any other that does not
     rest. an eval run with google, startpage and yahoo resting found none of
-    the first kind and asked no web angle at all (2026-12-01)."""
+    the first kind and asked no web angle at all; google and startpage both
+    missed the roundup of peptide nasal sprays that yahoo ranked first for
+    "best peptide nasal sprays 2026" (2026-12-01)."""
     config = rt.config
     index = search_mod._index_engines(config)
     names = sorted((e for e in search_mod.pick_engines(config, lang, None) if e in index), key=lambda e: e != "google")
@@ -622,7 +632,17 @@ async def _fast_engines(rt, lang, region):
             continue
         quick = config.ENGINE_GAPS.get(name, config.ENGINE_GAP_S) <= config.ENGINE_GAP_S and breaker not in paced
         (fast if quick else slow).append(name)
-    return [*fast, *slow][:ANGLE_ENGINES]
+    return [*_of_each_index(fast), *_of_each_index(slow)][:ANGLE_ENGINES]
+
+
+def _of_each_index(names):
+    """`names` reordered: one of each index first (SERVES_INDEX_OF), then the rest."""
+    first, seen = [], set()
+    for name in names:
+        if SERVES_INDEX_OF.get(name, name) not in seen:
+            first.append(name)
+            seen.add(SERVES_INDEX_OF.get(name, name))
+    return [*first, *(n for n in names if n not in first)]
 
 
 async def _angle_plans(rt, queries, searches):
@@ -639,7 +659,11 @@ async def _angle_plans(rt, queries, searches):
         typed = dorks_mod.filters(q.query)
         if q.sites or q.filetype or typed["sites"] or typed["filetype"]:
             continue
-        for text, where in angles.variants(q.query, angles.category_phrase(q.query, s.results), year, s.lang):
+        # the whole pool: the category in the first 8 alone was "nasal sprays" on a day google ranked
+        # allergy sprays there, "peptide nasal sprays" in the first 30 (2026-12-01)
+        phrase = angles.category_phrase(q.query, s._pool or s.results)
+        tag = f"{s.lang}-{s.region}" if s.lang and s.region else s.lang
+        for text, where in angles.variants(q.query, phrase, year, tag):
             if where == "web":
                 if (s.lang, s.region) not in fast:
                     fast[(s.lang, s.region)] = await _fast_engines(rt, s.lang, s.region)
@@ -703,20 +727,35 @@ async def _angled(rt, queries, searches, left):
     for i in dict.fromkeys(i for i, *_ in plans):
         s, q = out[i], queries[i]
         mine = [(plan, reply) for plan, reply in zip(plans, replies) if plan[0] == i]
-        lane = set(search_mod.discussion_engines(rt.config, s.lang))
         found = [reply.results for _, reply in mine if not isinstance(reply, str)]
-        fused = angles.fuse([s.results, *found])
-        talk = any(e.engine in lane and e.count for e in s.engines) or any(
-            not isinstance(reply, str) and reply.results and set(names) <= lane for (_, _, names, _), reply in mine)
+        # the search's own list goes on past its cut with the rest of its pool, ranked as its engines ranked it
+        shown = {search_mod.hit_key(h) for h in s.results}
+        fused = angles.fuse([[*s.results, *(h for h in s._pool if search_mod.hit_key(h) not in shown)], *found])
         size = q.max_results or RESULTS
-        results, _ = search_mod.with_discussions(fused, size) if talk else (fused[:size], 0)
-        own = {search_mod.hit_key(h) for h in s.results}
+        # the quota holds where search holds it: reddit's english threads took places of a german search's own
+        moved = 0
+        if s.lang in search_mod.DISCUSSION_QUOTA_LANGS:
+            results, moved = search_mod.with_discussions(fused, size)
+        else:
+            results = fused[:size]
+        # no result the search showed is lost: those the angles pushed past the cut follow it
+        kept = {search_mod.hit_key(h) for h in results}
+        later = [h for h in fused if search_mod.hit_key(h) in shown and search_mod.hit_key(h) not in kept]
+        results = [*results, *later]
+        short = search_mod._shortened(results)
+        own = shown | {search_mod.hit_key(h) for h in s._pool}
         added = sum(search_mod.hit_key(h) not in own for h in results)
         lines = ", ".join(_angle_line(text, names, why, reply) for (_, text, names, why), reply in mine)
         out[i] = s.model_copy(update={
             "results": results,
-            "summary": f"{s.summary}; angles: {lines}; {added} of the first {len(results)} results came from them "
-                       f"(reciprocal rank fusion, this search's own first)"})
+            "summary": f"{s.summary}; angles: {lines}; {added} of the {len(results)} results came from them "
+                       f"(reciprocal rank fusion)"
+                       + (f", {len(later)} of this search's own past the first {size} after them" if later else "")
+                       + f"; {sum(search_mod.discussion_url(h.url) for h in results)} of the {len(results)} are "
+                         f"discussions"
+                       + (f", {moved} kept in the first {size} by the quota of "
+                          f"{search_mod.discussion_quota(size)}" if moved else "")
+                       + (f"; {short}" if short else "")})
     return out
 
 

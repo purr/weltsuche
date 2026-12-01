@@ -621,6 +621,9 @@ QUOTA_WINDOW_S = 60
 # a rate-limit header longer than this is read no further
 QUOTA_HEADER_MAX_CHARS = 512
 _EPOCH = 10 ** 9
+# jina's x-ratelimit-reset is a unix time in milliseconds: read as seconds, its rest said "reset in
+# 1794360931735s" (2026-12-01)
+_EPOCH_MS = 10 ** 12
 _QUOTA_NUMBER = re.compile(r"\d{1,15}(?:\.\d{1,9})?")
 _QUOTA_PARAM = re.compile(r";\s*([a-z]+)\s*=\s*(\d{1,15})")
 # (the header of what is left, the headers of its reset, the header of the request's cost)
@@ -654,6 +657,8 @@ def _reset_s(value, now):
     value = (value or "").strip()
     number = _quota_number(value)
     if number is not None:
+        if number >= _EPOCH_MS:
+            return number / 1000 - now
         return number - now if number >= _EPOCH else number
     if not value:
         return None

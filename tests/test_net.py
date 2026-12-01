@@ -505,10 +505,14 @@ DATE = email.utils.formatdate(T, usegmt=True)
     ({"ratelimit-remaining": "0", "ratelimit-reset": str(T + 90), "date": DATE},
      (90, "ratelimit-remaining 0, reset in 90s")),
     ({"x-ratelimit-remaining": "0.0", "x-ratelimit-reset": "340"}, (340, "x-ratelimit-remaining 0, reset in 340s")),
+    # jina's unix time in milliseconds
+    ({"x-ratelimit-remaining": "0", "x-ratelimit-reset": str((T + 120) * 1000), "date": DATE},
+     (120, "x-ratelimit-remaining 0, reset in 120s")),
     # the spent one of two quotas
     ({"ratelimit": "default;a=40;w=10", "x-ratelimit-remaining": "0", "x-ratelimit-reset": "30"},
      (30, "x-ratelimit-remaining 0, reset in 30s")),
-], ids=["github", "openalex", "core", "huggingface", "draft-12", "policy", "discogs", "gitlab", "reddit", "two"])
+], ids=["github", "openalex", "core", "huggingface", "draft-12", "policy", "discogs", "gitlab", "reddit", "jina",
+     "two"])
 def test_a_spent_quota_rests_until_its_reset(headers, rest):
     assert net.quota_rest(headers) == rest
 

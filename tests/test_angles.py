@@ -16,6 +16,7 @@ from weltsuche.models import EngineStatus, Hit, Query, SearchReply
 PAGES = Path(__file__).parent / "pages" / "angles"
 THREAD = "https://www.reddit.com/r/BodyHackGuide/comments/1srwxlr/i_tested_the_10_best_peptide_nasal_sprays_over_90/"
 ROUNDUP = "https://www.bodyhackguide.co/blog/best-peptide-nasal-sprays-2026"
+FORUM_THREAD = "https://forum.example.org/threads/nasal-spray-peptides.46703/"
 
 
 def _round1():
@@ -52,13 +53,51 @@ def test_the_head_noun_stops_before_a_preposition_and_a_number():
             snippet="bone conduction headphones for runners") for n in range(3)]) == "bone conduction headphones"
 
 
+def test_the_head_noun_is_the_last_word_and_a_plural_before_an_activity_its_fallback():
+    for query, head in [("memory foam bedding", "bedding"), ("kids clothing", "clothing"), ("gas heating", "heating"),
+                        ("bone conduction headphones swimming", "swimming")]:
+        assert angles.head_noun(query) == head
+    # swimming before another word of the query is no head noun; the plural before it is asked then
+    hits = [Hit(title="Bone Conduction Swimming Headphones", url=f"https://s.org/{n}") for n in range(3)]
+    assert angles.category_phrase("bone conduction headphones swimming", hits) == "swimming headphones"
+    # a hyphen after another letter than d or l is part of the word
+    assert angles.category_phrase("veterinary x-ray machine", [
+        Hit(title="Portable X-Ray Machines", url=f"https://x.org/{n}") for n in range(4)]) == "portable x-ray machines"
+    # a category without a word of the query still comes when nothing better does
+    assert angles.category_phrase("bose quietcomfort ultra headphones", [
+        Hit(title="Bose QuietComfort Ultra vs Sony: Best Noise Cancelling Headphones", url=f"https://b.org/{n}")
+        for n in range(5)]) == (
+        "noise cancelling headphones")
+
+
+def test_hits_that_name_none_of_the_other_words_and_kinds_of_the_thing_name_no_category():
+    query = "lions mane cordyceps mushroom coffee"
+    # instant coffee guides: no other word of the query, so they do not count
+    off = [Hit(title="Best Instant Coffee 2026", url=f"https://i.org/{n}", snippet="instant coffee tested")
+           for n in range(6)]
+    # "instant mushroom coffee" products: "instant coffee" keeps no word of the query but the head noun
+    kinds = [Hit(title="Mushroom Coffee Review", url=f"https://m.org/{n}", snippet="an instant coffee with lions mane")
+             for n in range(4)]
+    assert angles.category_phrase(query, off) == ""
+    assert angles.category_phrase(query, [*off, *kinds]) == "mushroom coffees"
+
+
+def test_a_one_letter_prefix_makes_no_new_word():
+    hits = [Hit(title="Magnesium L-Threonate Gummies", url=f"https://g.org/{n}") for n in range(4)]
+    assert angles.category_phrase("magnesium glycinate threonate gummies", hits) == "threonate gummies"
+
+
 def test_the_angle_queries():
     assert angles.variants("semax oxytocin nasal spray", "peptide nasal sprays", 2026) == [
-        ("best peptide nasal sprays 2026", "web"), ("peptide nasal sprays review", "web"),
-        ("peptide nasal sprays experience", "discussion")]
-    # without a category only the discussion angle; a language without angle words gets none
-    assert angles.variants("x y", "", 2026) == [("x y experience", "discussion")]
-    assert angles.variants("x y", "z ys", 2026, "ja") == []
+        ("best peptide nasal sprays 2026", "web"), ("peptide nasal sprays forum", "web"),
+        ("peptide nasal sprays experience", "discussion"), ("peptide nasal sprays review", "web"),
+        ("semax oxytocin nasal spray forum", "web")]
+    # without a category the query's forum and discussion angles
+    assert angles.variants("x y", "", 2026) == [("x y forum", "web"), ("x y experience", "discussion")]
+    # another language: its own forum and review words, no category; one with neither gets none
+    assert angles.variants("x y", "z ys", 2026, "de") == [("x y Forum", "web"), ("x y Test", "web")]
+    assert angles.variants("x y", "", 2026, "zh-TW") == [("x y 論壇", "web"), ("x y 評測", "web")]
+    assert angles.variants("x y", "", 2026, "fi") == []
 
 
 def _hits(*urls, engine="e"):
@@ -83,7 +122,8 @@ def test_research_asks_the_angles_of_a_product_query_and_fuses_them_in(monkeypat
 
     found = {"peptide nasal sprays review": [ROUNDUP, "https://r.org/1"],
              f"best peptide nasal sprays {datetime.date.today().year}": ["https://b.org/1", ROUNDUP],
-             "peptide nasal sprays experience": ["https://www.reddit.com/r/x/comments/abc/one/", THREAD]}
+             "peptide nasal sprays experience": ["https://www.reddit.com/r/x/comments/abc/one/", THREAD],
+             "peptide nasal sprays forum": [FORUM_THREAD], "semax oxytocin nasal spray forum": [FORUM_THREAD]}
 
     async def one(rt, text, lang=None, region=None, engines_arg=None, *args, **kwargs):
         asked.append((text, engines_arg))
@@ -99,17 +139,49 @@ def test_research_asks_the_angles_of_a_product_query_and_fuses_them_in(monkeypat
     # google first, then the next fast engine that is not paced up (startpage is): duckduckgo; the experience
     # angle on the discussion lane; the search whose engines were named gets none
     assert asked == [(f"best peptide nasal sprays {year}", ["google", "duckduckgo"]),
+                     ("peptide nasal sprays forum", ["google", "duckduckgo"]),
+                     ("peptide nasal sprays experience", ["reddit"]),
                      ("peptide nasal sprays review", ["google", "duckduckgo"]),
-                     ("peptide nasal sprays experience", ["reddit"])]
+                     ("semax oxytocin nasal spray forum", ["google", "duckduckgo"])]
     urls = [h.url for h in r.searches[0].results]
-    # the roundup both web angles list leads; the thread keeps its place by the discussion quota
-    assert len(urls) == 8 and urls[0] == ROUNDUP and THREAD in urls
-    assert urls[1] == hits[0].url
+    # the forum thread both forum angles list first leads, then the roundup two web angles list; the reddit
+    # thread keeps its place by the discussion quota
+    assert urls[:3] == [FORUM_THREAD, ROUNDUP, hits[0].url] and THREAD in urls[:8]
+    # none of the search's own eight is lost: those the angles pushed out follow the first eight, in their order
+    assert urls[8:] == [h.url for h in hits[:8] if h.url not in urls[:8]] and len(urls) == 14
     assert r.searches[0].summary.endswith(
         f"; angles: 'best peptide nasal sprays {year}' (google, duckduckgo): 2 results, 'peptide nasal sprays "
-        f"review' (google, duckduckgo): 2 results, 'peptide nasal sprays experience' (reddit): 2 results; 5 of the "
-        f"first 8 results came from them (reciprocal rank fusion, this search's own first)")
+        f"forum' (google, duckduckgo): 1 results, 'peptide nasal sprays experience' (reddit): 2 results, "
+        f"'peptide nasal sprays review' (google, duckduckgo): 2 results, 'semax oxytocin nasal spray forum' "
+        f"(google, duckduckgo): 1 results; 6 of the 14 results came from them (reciprocal rank fusion), 6 of this "
+        f"search's own past the first 8 after them; 3 of the 14 are discussions")
     assert [h.url for h in r.searches[1].results] == [h.url for h in hits[:8]]
+
+
+def test_research_reads_the_category_in_the_whole_pool_of_a_search(monkeypatch):
+    query, hits = _round1()
+    first = [h for h in hits if "peptide" not in f"{h.title} {h.snippet}".lower()][:3]
+    asked = []
+
+    async def searches(rt, queries, concurrency=8, deadline=None):
+        replies = [SearchReply(query=q.query, lang="en", region="us", summary="", results=first, engines=[])
+                   for q in queries]
+        for reply in replies:
+            reply._pool = [*first, *hits]
+        return replies
+
+    async def one(rt, text, *args, **kwargs):
+        asked.append(text)
+        return SearchReply(query=text, lang="en", region="us", summary="", results=[], engines=[])
+
+    monkeypatch.setattr(search, "search_many", searches)
+    monkeypatch.setattr(search, "search", one)
+    rt = SimpleNamespace(config=config(), breakers=OpenBreakers())
+    r = run(research_mod.research(rt, [Query(query=query, max_results=3)], read=0))
+    # the three hits shown name no category; the pool names "peptide nasal sprays"
+    assert asked[0] == f"best peptide nasal sprays {datetime.date.today().year}"
+    # the angles found nothing: the search's own first results stay first
+    assert [h.url for h in r.searches[0].results] == [h.url for h in first]
 
 
 def test_research_asks_no_angles_of_a_search_limited_to_sites_or_when_turned_off(monkeypatch):
@@ -191,4 +263,47 @@ def test_no_discussion_angle_when_the_lane_is_turned_off(monkeypatch):
     monkeypatch.setattr(search, "search", one)
     rt = SimpleNamespace(config=config(DISCUSSION_ENGINES={"*": []}), breakers=OpenBreakers())
     r = run(research_mod.research(rt, [Query(query=query)], read=0))
-    assert asked == [["google", "startpage"]] * 2 and "experience" not in r.searches[0].summary
+    # startpage serves google's index: the second web engine is one of another index
+    assert asked == [["google", "duckduckgo"]] * 4 and "experience" not in r.searches[0].summary
+
+
+def test_the_angle_engines_are_quick_ones_before_one_of_another_index_that_is_paced():
+    # startpage serves google's index, but brave keeps its searches wider apart and yahoo is paced up
+    rt = SimpleNamespace(config=config(), breakers=OpenBreakers(open_={"duckduckgo": "rest"}, paced={"yahoo"}))
+    assert run(research_mod._fast_engines(rt, "en", "us")) == ["google", "startpage"]
+    rt = SimpleNamespace(config=config(), breakers=OpenBreakers())
+    assert run(research_mod._fast_engines(rt, "en", "us")) == ["google", "duckduckgo"]
+
+
+def _angled_research(monkeypatch, lang, region, pool):
+    asked = []
+
+    async def searches(rt, queries, concurrency=8, deadline=None):
+        replies = [SearchReply(query=q.query, lang=lang, region=region, summary="", results=pool[:8], engines=[])
+                   for q in queries]
+        for reply in replies:
+            reply._pool = pool
+        return replies
+
+    async def one(rt, text, *args, **kwargs):
+        asked.append(text)
+        return SearchReply(query=text, lang=lang, region=region, summary="", results=[], engines=[])
+
+    monkeypatch.setattr(search, "search_many", searches)
+    monkeypatch.setattr(search, "search", one)
+    rt = SimpleNamespace(config=config(), breakers=OpenBreakers())
+    return asked, run(research_mod.research(rt, [Query(query="x y")], read=0))
+
+
+def test_a_search_in_another_language_keeps_its_own_results_over_reddit_threads(monkeypatch):
+    shops = [Hit(title=f"s{k}", url=f"https://s{k}.example/") for k in range(10)]
+    thread = Hit(title="t", url="https://www.reddit.com/r/x/comments/abc/one/")
+    asked, r = _angled_research(monkeypatch, "de", "de", [*shops, thread])
+    assert asked == ["x y Forum", "x y Test"]
+    assert [h.url for h in r.searches[0].results] == [h.url for h in shops[:8]]
+
+
+def test_a_traditional_chinese_search_gets_the_traditional_angle_words(monkeypatch):
+    asked, _ = _angled_research(monkeypatch, "zh", "tw", [Hit(title=f"s{k}", url=f"https://s{k}.example/")
+                                                          for k in range(8)])
+    assert asked == ["x y 論壇", "x y 評測"]

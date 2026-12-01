@@ -5,6 +5,8 @@ run: uv run --frozen pytest -q tests/test_search.py"""
 
 import asyncio
 import json
+import subprocess
+import sys
 import time
 from types import SimpleNamespace
 
@@ -1388,10 +1390,36 @@ def _shops_and_threads(monkeypatch, asked, web=True):
     ("https://example.org/threads/peptide-sprays.4411/", True),
     ("https://discuss.example.org/t/nasal-sprays/123", True),
     ("https://www.quora.com/What-is-semax", True),
+    ("https://community.peptidecritic.com/topic/489/peptides-that-work-with-nasal-sprays", True),
+    ("https://www.example.org/community/topic/489/x", False),
+    ("https://www.infantrisk.com/forum/forum/medications/other", True),
+    ("https://www.professionalmuscle.com/forums/index.php?threads/semax.161793/", True),
+    ("https://shop.example/products/forum-nasal-spray", False),
+    ("https://shop.example/topic/semax", False),
+    ("https://www.nytimes.com/topic/2024-election", False),
+    ("https://www.zeit.de/forum/", False),
+    ("https://forums.welltrainedmind.com/topic/729462-mushroom-coffee/", True),
+    ("https://forum.slowtwitch.com/", False),
     ("https://www.rxpepsdirect.com/peptides/format/nasal", False),
     ("http://[::1/x", False)])
 def test_a_discussion_is_a_thread_or_a_question(url, thread):
     assert search.discussion_url(url) is thread
+
+
+@pytest.mark.parametrize("module", ["weltsuche.dorks", "weltsuche.angles"])
+def test_search_and_dorks_import_in_either_order(module):
+    # search read dorks' tables while it loaded, and dorks imports search: dorks first broke (2026-12-01)
+    done = subprocess.run([sys.executable, "-c", f"import {module}"], capture_output=True, text=True, timeout=120,
+                          check=False)
+    assert done.returncode == 0, done.stderr[-500:]
+
+
+def test_a_long_cut_keeps_a_quarter_of_it_for_discussions():
+    shops = [Hit(title=f"s{k}", url=f"https://s{k}.example/") for k in range(30)]
+    threads = [Hit(title=f"t{k}", url=f"https://f.example/threads/{k}/") for k in range(10)]
+    kept, moved = search.with_discussions([*shops, *threads], 20)
+    assert moved == 5 and [h.title for h in kept[15:]] == ["t0", "t1", "t2", "t3", "t4"]
+    assert search.with_discussions([*shops, *threads], 4)[1] == 2
 
 
 def test_the_discussion_quota_brings_threads_up_into_the_cut():

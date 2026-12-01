@@ -37,9 +37,15 @@ profiles are a login wall; company and job pages read.
   category, not its brand names: search the category phrase too, with
   "best", "review", "experience" or "reddit" ("peptide nasal sprays
   reddit" beside "semax oxytocin nasal spray"). a search of the default
-  engines asks reddit by itself and keeps 2 threads among its results, and
-  `research` adds the category and "experience" angles for an english query
-  (see "stretch the query" in the weltsuche skill).
+  engines asks reddit by itself and keeps 2 threads (a quarter of a long
+  list) among its results, and `research` adds the category, "forum" and
+  "experience" angles for an english query, the forum and review words of
+  other languages (see "stretch the query" in the weltsuche skill).
+- small forums (xenforo, phpbb, discourse boards of one hobby or one
+  substance) come up for the topic with the word "forum" in the query's
+  language ("peptide nasal sprays forum", "Kreatin Gummies Forum"): google
+  answered that with threads of eight forums no plain query showed. reddit
+  is one forum of many; ask beyond it.
 - `engines: ["forums"]` asks reddit and hacker news. `["reddit"]` alone is
   reddit's own search of posts (recent posts first, `time` day to year);
   `sites: ["reddit.com"]` on the web engines finds a thread famous on the

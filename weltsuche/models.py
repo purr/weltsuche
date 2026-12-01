@@ -11,7 +11,7 @@ import string
 from typing import Annotated, Any, Literal
 from urllib.parse import unquote
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
 from pydantic.json_schema import SkipJsonSchema
 
 # the line every reply that carries the web's words opens with (server._answer).
@@ -230,6 +230,9 @@ class SearchReply(BaseModel):
     engines: list[EngineStatus]
     summary: str
     next: list[NextCall] = Field(default_factory=list)
+    # every hit the engines gave, ranked, before the cut to max_results: research's angles read the category
+    # in it and fuse it whole; never sent
+    _pool: list[Hit] = PrivateAttr(default_factory=list)
 
 
 class Page(BaseModel):

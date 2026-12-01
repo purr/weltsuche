@@ -386,6 +386,24 @@ facts of 2026-11-29 about engines (measured or seen live that day):
   HMG-CoA Reductase Inhibitor with its 7 drugs, "beta blocker" nothing
   against a class of 15, "ACE inhibitor" nothing against one of 14,
   "atorvastatine" nothing against atorvastatin's classes.
+- forums beyond reddit (measured 2026-12-01 on google's search element,
+  startpage and yahoo): "<topic> forum" in the query's language is what
+  surfaces small forums. "peptide nasal sprays forum" gave threads on
+  theironden, evolutionary.org, elitefitness, anabolicminds and
+  peptidecritic; "semax nasal spray forum" on longecity, glp1forum,
+  looksmax, thinksteroids and professionalmuscle. footprint dorks did not
+  work there: `(inurl:forum OR inurl:thread OR inurl:viewtopic ...)` gave 0
+  results on google and brave's redirect links only; "<topic> blog" gave
+  vendor blogs (stemcodepeptides, pepedhub, americanpeptides), so research
+  asks no blog angle. startpage serves google's index and duckduckgo and
+  yahoo serve bing's: two angle engines of one index found the same pages,
+  and yahoo alone had the peptide spray roundup first for "best peptide
+  nasal sprays 2026". a search's first 8 hits are too few to read its
+  category from: the same query gave "nasal sprays" from them and "peptide
+  nasal sprays" from all 32 its engines returned, while the tail of that
+  pool also held off-topic pages (instant coffee guides for a mushroom
+  coffee query), hence the rule that a counted hit and the category keep a
+  word that stands before the query's head noun.
 
 ## 4. walled sites and their routes
 

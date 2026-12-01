@@ -232,10 +232,12 @@ category's words. so:
 6. send the angles together in one `research` or `search_many` call, 4 to
    8 queries, and read the best pages of each angle.
 7. research does part of this by itself for a query of the default
-   engines: it asks reddit beside the web engines and keeps 2 threads among
-   the results, and for an english query without site or file type
-   operators it finds the category in the first results and asks "best
-   <category> <year>", "<category> review" and "<category> experience" (the
+   engines: it asks reddit beside the web engines and keeps 2 threads (a
+   quarter of a long list) among the results, and for an english query
+   without site or file type operators it finds the category in all the
+   hits its engines gave and asks "best <category> <year>", "<category> forum",
+   "<category> review", "<query> forum" and "<category> experience"; in
+   another language the query with its forum and review words (the
    search's summary names these angles). it cannot guess other angles:
    risks, comparisons, other languages, a forum it does not know. name
    those yourself.
