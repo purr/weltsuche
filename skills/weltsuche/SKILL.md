@@ -96,6 +96,10 @@ background, where most results were never read (2026-11-30). so:
   results, at most 2 pages from one site, also when `sites` names one:
   research's `per_site` reads more of it; N up to 30 opens nearly every
   result, and the text per page shrinks so the reply stays inline).
+- `max_results` (search) and `results` (research) go up to 100: google and
+  reddit page on for them, the other engines stay on page 1. ask for many
+  for a survey or to dig out an obscure post; a fact needs the default 10.
+  past the 30th result snippets are cut to 160 characters.
 - `focus="auto"` (or a few words) on research/fetch: only the passages that
   matter come back, marked `[at N]` (`offset=N` reads on from there).
   without focus, research gives a page that fits its share whole and a
@@ -188,7 +192,8 @@ plain queries with no site in them in the same call as the narrowed ones.
 
 1. frame the question in one line; pick depth, languages, engine sets.
 2. one `research` call: a query per language (and per engine set if
-   needed), at most 4 queries, `read` 4, `focus="auto"`.
+   needed), at most 4 queries (4 to 8 for a product or health topic, see
+   "stretch the query"), `read` 4, `focus="auto"`.
 3. search again with what the first round taught: the field's own words
    (a community's slang and abbreviations, a compound's code name, a model
    number), the sites the results kept pointing at, the language the best
@@ -202,6 +207,52 @@ plain queries with no site in them in the same call as the narrowed ones.
    where sources disagree, what could not be read and why, and which engines
    rested when coverage was thin. when a site with no engine here carried
    the answer, name it in one line: it may be worth adding.
+
+## stretch the query
+
+the words a person starts from are often the wrong words for the page they
+want. for products, supplements, tools and health topics the literal names
+find shops, and the threads and roundups people want sit under the
+category's words. so:
+
+1. search the specific names and the category one level up: "semax
+   oxytocin nasal spray" and "peptide nasal sprays".
+2. add the words of the goal:
+   | goal | words |
+   |---|---|
+   | experience, reports | "experience", "reddit", "forum", "worked for me" |
+   | rankings | "best <category> <year>", "<category> review", "tested", "a vs b" |
+   | risks | "side effects", "problems" |
+3. ask the discussion engines for opinions: `engines: ["forums"]`, or
+   `["reddit"]` alone.
+4. `suggest` shows the words people type, and often the category term
+   ("semax nasal spray peptide", "peptide nasal sprays reviews").
+5. a topic that lives in other languages gets the same angles in those
+   languages, written in them.
+6. send the angles together in one `research` or `search_many` call, 4 to
+   8 queries, and read the best pages of each angle.
+7. research does part of this by itself for a query of the default
+   engines: it asks reddit beside the web engines and keeps 2 threads among
+   the results, and for an english query without site or file type
+   operators it finds the category in the first results and asks "best
+   <category> <year>", "<category> review" and "<category> experience" (the
+   search's summary names these angles). it cannot guess other angles:
+   risks, comparisons, other languages, a forum it does not know. name
+   those yourself.
+
+example: "semax oxytocin nasal spray" alone gave compounding pharmacies
+and vendor guides. one call found the 90-day test thread on reddit and the
+2026 roundup:
+
+```json
+{"tool": "research", "read": 6, "queries": [
+  {"query": "semax oxytocin nasal spray", "lang": "en"},
+  {"query": "best peptide nasal sprays 2026", "lang": "en"},
+  {"query": "peptide nasal sprays review tested", "lang": "en"},
+  {"query": "semax nasal spray experience", "lang": "en", "engines": ["forums"]},
+  {"query": "semax nasal spray side effects", "lang": "en"},
+  {"query": "семакс назальный спрей отзывы", "lang": "ru"}]}
+```
 
 ## nothing is given up quietly
 

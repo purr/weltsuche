@@ -36,6 +36,11 @@ PARAMS = {"time": ("day", "week", "month", "year")}
 # 2026-11-29): weak matches, no decoy of a search that distrusts this client
 LOOSE_MATCHES = True
 
+# a search that wants more results than PER_ENGINE_RESULTS hands them on as
+# `n` (search.py): redlib_posts reads the instance's next pages, at most
+# REDDIT_MORE_PAGES, within the run's time
+PAGED = True
+
 
 def fallback_domain(region):
     return "reddit.com"

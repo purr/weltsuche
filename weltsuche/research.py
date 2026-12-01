@@ -18,17 +18,20 @@ that was not read is named in `skipped` with the reason.
 """
 
 import asyncio
+import datetime
 import logging
 import re
 import time
 
+from . import angles, net, nextcalls
 from . import browser as browser_mod
+from . import dorks as dorks_mod
+from . import engines as engines_mod
 from . import fetch as fetch_mod
-from . import net, nextcalls
 from . import search as search_mod
 from . import sites as sites_mod
 from .engines import google_news
-from .models import FetchRequest, Hit, ResearchReply, SearchReply
+from .models import MAX_RESULTS_CAP, FetchRequest, Hit, ResearchReply, SearchReply
 from .text import chars_for
 
 log = logging.getLogger("weltsuche.research")
@@ -84,12 +87,23 @@ PAGE_READ_S = 45
 # per_site of a search limited to sites, begin only with REPLACE_MIN_S left
 # past the REFOCUS_WAIT_S they keep for the second reads, when any can follow
 REPLACE_MIN_S = 20
-# a search of the default engines that found fewer results than this asks
-# the deep set too, in the same call, while time is left before the reads:
-# a thin answer cost the model a second call to widen it itself (2026-12-01)
+# after the first round, while time is left before the reads, a search of the
+# default engines is asked from more angles (_angled), fused into it by
+# reciprocal rank (angles.fuse): the deep set for a thin one (fewer than
+# WIDEN_BELOW results: a thin answer cost the model a second call to widen it
+# itself), and for one without site or file type operators the category its
+# results name (angles.category_phrase) as "best <category> <year>" and
+# "<category> review" on ANGLE_ENGINES fast web engines, and the category (else
+# the query) with "experience" on the discussion lane. the literal query of a product found
+# shops, and the thread and the roundup asked for came only for the category's
+# words (2026-12-01). a call asks ANGLE_SEARCHES such searches at most, since
+# each costs requests of engines that rate-limit this client; 0 turns them off
+ANGLE_SEARCHES = 6
+ANGLE_ENGINES = 2
+ANGLE_RESULTS = 20
 WIDEN_BELOW = 3
-# the least time worth a widening; less is left to the reads
-WIDEN_MIN_S = 10
+# the least time worth the angles; less is left to the reads
+ANGLE_MIN_S = 10
 # the defaults of research, and of search with read=N, which runs it
 PER_SITE = 2
 RESULTS = 8
@@ -587,29 +601,122 @@ async def _refocused(rt, request, page, query, title, wait=REFOCUS_WAIT_S):
                            f"and no focus given: {why}")
 
 
-async def _widened(rt, queries, searches, left):
-    """`searches` with each thin one (fewer than WIDEN_BELOW results, asked
-    of the default engines) widened by the deep set's results it lacked,
-    within `left` seconds; its summary says what the widening added. a search
-    whose engines the caller named is left as it came."""
-    thin = [i for i, (q, s) in enumerate(zip(queries, searches)) if not q.engines and len(s.results) < WIDEN_BELOW]
-    if not thin or left < WIDEN_MIN_S:
+async def _fast_engines(rt, lang, region):
+    """up to ANGLE_ENGINES web engines of the global index among `lang`'s
+    defaults for an angle, google first: those that neither rest, are paced
+    up after rate limits, nor keep their searches wider apart than
+    ENGINE_GAP_S (brave); then, when those are fewer, any other that does not
+    rest. an eval run with google, startpage and yahoo resting found none of
+    the first kind and asked no web angle at all (2026-12-01)."""
+    config = rt.config
+    index = search_mod._index_engines(config)
+    names = sorted((e for e in search_mod.pick_engines(config, lang, None) if e in index), key=lambda e: e != "google")
+    paced = await rt.breakers.paces()
+    fast, slow = [], []
+    for name in names:
+        mod = engines_mod.MODULES.get(name)
+        if mod is None:
+            continue
+        breaker = engines_mod.breaker_of(mod, name, region)
+        if (await rt.breakers.status(breaker))[0]:
+            continue
+        quick = config.ENGINE_GAPS.get(name, config.ENGINE_GAP_S) <= config.ENGINE_GAP_S and breaker not in paced
+        (fast if quick else slow).append(name)
+    return [*fast, *slow][:ANGLE_ENGINES]
+
+
+async def _angle_plans(rt, queries, searches):
+    """[(index of the search, the query to ask, its engines, why)] of the
+    angles of the searches of the default engines, at most ANGLE_SEARCHES,
+    the first searches' first."""
+    plans, fast = [], {}
+    year = datetime.date.today().year
+    for i, (q, s) in enumerate(zip(queries, searches)):
+        if q.engines:
+            continue
+        if len(s.results) < WIDEN_BELOW:
+            plans.append((i, q.query, ["deep"], f"{len(s.results)} results were few"))
+        typed = dorks_mod.filters(q.query)
+        if q.sites or q.filetype or typed["sites"] or typed["filetype"]:
+            continue
+        for text, where in angles.variants(q.query, angles.category_phrase(q.query, s.results), year, s.lang):
+            if where == "web":
+                if (s.lang, s.region) not in fast:
+                    fast[(s.lang, s.region)] = await _fast_engines(rt, s.lang, s.region)
+                names = fast[(s.lang, s.region)]
+            else:
+                names = search_mod.discussion_engines(rt.config, s.lang)
+                if not names:
+                    # DISCUSSION_ENGINES turned the lane off for the language
+                    continue
+            plans.append((i, text, names, ""))
+    return plans[:ANGLE_SEARCHES]
+
+
+def _angle_line(text, names, why, reply):
+    """one angle's part of its search's summary."""
+    asked = "the deep set, as " + why if why else ", ".join(names) or "no engine"
+    if isinstance(reply, str):
+        return f"{text!r} ({asked}): {reply}"
+    failed = [e.engine for e in reply.engines if not e.ok]
+    return (f"{text!r} ({asked}): {len(reply.results)} results"
+            + (f", no answer from {', '.join(failed)}" if failed else ""))
+
+
+async def _angled(rt, queries, searches, left):
+    """`searches` with the angles of each search of the default engines
+    (_angle_plans) fused in by reciprocal rank, the search's own results
+    first (angles.fuse), and the discussion quota held
+    (search.with_discussions), within `left` seconds; each search's summary
+    names the angles asked and what they added. a search whose engines the
+    caller named is left as it came."""
+    if left < ANGLE_MIN_S or ANGLE_SEARCHES <= 0:
         return searches
-    wider = await search_mod.search_many(rt, [queries[i].model_copy(update={"engines": ["deep"]}) for i in thin],
-                                         deadline=left)
+    plans = await _angle_plans(rt, queries, searches)
+    if not plans:
+        return searches
+    bounded = search_mod.with_limits(rt, why="what was left of research's time before its reads",
+                                     SEARCH_ENGINE_DEADLINE_S=max(1.0, left - 1))
+    tasks = []
+    for i, text, names, _ in plans:
+        q, s = queries[i], searches[i]
+        # one page of each engine: an angle adds candidates to fuse, a deep pool is the search's own
+        tasks.append(asyncio.ensure_future(search_mod.search(
+            bounded, text, s.lang, s.region, names, min(q.max_results or RESULTS, ANGLE_RESULTS), q.params, q.sites,
+            q.exclude_sites, q.filetype, q.time)) if names else None)
+    if running := [t for t in tasks if t]:
+        await asyncio.wait(running, timeout=left)
+    replies = []
+    for task, (_, text, _, _) in zip(tasks, plans):
+        if task is None:
+            replies.append("not asked: every engine for it rests")
+        elif not task.done():
+            task.cancel()
+            replies.append(f"no answer within the {left:.0f}s left before the reads")
+        elif task.exception() is not None:
+            # one angle's failure must not lose the search's own answer; logged, and its line says it is missing
+            log.warning("research: angle %r failed: %s", text, net.describe(task.exception()))
+            replies.append("failed (see the log)")
+        else:
+            replies.append(task.result())
     out = list(searches)
-    for i, w in zip(thin, wider):
-        s = out[i]
-        seen = {search_mod.normalize_url(h.url) for h in s.results}
-        room = max(0, (queries[i].max_results or RESULTS) - len(s.results))
-        extra = [h for h in w.results if search_mod.normalize_url(h.url) not in seen][:room]
-        asked = {e.engine for e in s.engines}
+    for i in dict.fromkeys(i for i, *_ in plans):
+        s, q = out[i], queries[i]
+        mine = [(plan, reply) for plan, reply in zip(plans, replies) if plan[0] == i]
+        lane = set(search_mod.discussion_engines(rt.config, s.lang))
+        found = [reply.results for _, reply in mine if not isinstance(reply, str)]
+        fused = angles.fuse([s.results, *found])
+        talk = any(e.engine in lane and e.count for e in s.engines) or any(
+            not isinstance(reply, str) and reply.results and set(names) <= lane for (_, _, names, _), reply in mine)
+        size = q.max_results or RESULTS
+        results, _ = search_mod.with_discussions(fused, size) if talk else (fused[:size], 0)
+        own = {search_mod.hit_key(h) for h in s.results}
+        added = sum(search_mod.hit_key(h) not in own for h in results)
+        lines = ", ".join(_angle_line(text, names, why, reply) for (_, text, names, why), reply in mine)
         out[i] = s.model_copy(update={
-            "results": [*s.results, *extra],
-            "engines": [*s.engines, *(e for e in w.engines if e.engine not in asked)],
-            "summary": s.summary + (f"; widened: {len(s.results)} results were few, so the deep set was asked too "
-                                    f"and gave {len(extra)} more" if extra else
-                                    f"; widened: {len(s.results)} results were few, and the deep set found no other")})
+            "results": results,
+            "summary": f"{s.summary}; angles: {lines}; {added} of the first {len(results)} results came from them "
+                       f"(reciprocal rank fusion, this search's own first)"})
     return out
 
 
@@ -623,7 +730,7 @@ async def research(rt, queries, read=6, focus=None, max_chars=None, per_site=PER
     end = time.monotonic() + total
     read = max(0, min(int(read if read is not None else 6), READ_MAX))
     per_site = max(1, int(per_site or PER_SITE))
-    results = max(1, min(int(results or RESULTS), 30))
+    results = max(1, min(int(results or RESULTS), MAX_RESULTS_CAP))
     for q in queries:
         if not q.max_results:
             q.max_results = results
@@ -631,7 +738,7 @@ async def research(rt, queries, read=6, focus=None, max_chars=None, per_site=PER
     search_s = min(search_s, max(total * SEARCH_SHARE, total - READ_MIN_S) if read else total)
     searches: list[SearchReply] = await search_mod.search_many(rt, queries, deadline=search_s)
     search_mod.keep_partial(searches=searches, pages=[])
-    searches = await _widened(rt, queries, searches, (end - READ_MIN_S if read else end) - time.monotonic())
+    searches = await _angled(rt, queries, searches, (end - READ_MIN_S if read else end) - time.monotonic())
     search_mod.keep_partial(searches=searches)
     papers = search_mod._paper_engines(config)
     urls, origin, skipped, spares = pick(searches, read, per_site, papers)

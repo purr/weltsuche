@@ -100,6 +100,12 @@ while the geizhals engine rests, its own search page as a fallback:
 
 ## comparing
 
+reviews before buying: the product names find shops. ask the category too,
+"best <category> <year>", "<category> review" and the category with
+"reddit", in the same `research` call as the price search ("best creatine
+gummies 2026" beside "force factor legion creatine gummies"). research adds
+these angles for an english query of the default engines by itself.
+
 prices across countries differ in tax and shipping: name the currency and
 whether shipping is in. say which shops answered directly and which only
 through the `site:` fallback, since those hits may lack a price.

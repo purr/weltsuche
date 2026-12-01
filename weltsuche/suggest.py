@@ -48,7 +48,6 @@ the web list (2026-11-24).
 import asyncio
 import codecs
 import html
-import json
 import logging
 import random
 import re
@@ -465,8 +464,8 @@ def parse_baidu_su(text):
     if m is None:
         raise ParseError(f"no s:[...] list in baidu's answer: {text[:80]!r}")
     try:
-        value, _ = json.JSONDecoder().raw_decode(text, m.end())
-    except (ValueError, RecursionError) as e:
+        value, _ = jsonshape.raw_read(text, m.end())
+    except ValueError as e:
         raise ParseError(f"baidu's s:[...] list is no json ({e}): {text[:80]!r}") from None
     return Answer(_texts(value))
 

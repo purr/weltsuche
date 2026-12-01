@@ -21,10 +21,9 @@ and, without a reason in the body, keyless searches while openalex's search
 is under heavy load. the body's `reason` names which; `rate_limited` says
 it in the engine's note."""
 
-import json
 import math
 
-from .. import net
+from .. import jsonshape, net
 from .common import answer_shape, decode_json, hits_of, plain, since_date
 
 NAME = "openalex"
@@ -91,8 +90,8 @@ def rate_limited(resp):
     `reason` then the only sign (2026-11-30). so a 429 is read here alone;
     hand it to net.quota once a live daily-budget 429 shows its headers."""
     try:
-        body = json.loads(resp.text or "")
-    except (ValueError, RecursionError):
+        body = jsonshape.read(resp.text or "")
+    except ValueError:
         # a 429 without json still says it is one; only the reason is unknown
         body = None
     body = body if isinstance(body, dict) else {}

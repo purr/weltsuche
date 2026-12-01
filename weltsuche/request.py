@@ -92,7 +92,7 @@ from pydantic import BaseModel, Field, PrivateAttr
 from selectolax.parser import HTMLParser
 
 from . import fetch as fetch_mod
-from . import formats, net, nextcalls, state, tolls
+from . import formats, jsonshape, net, nextcalls, state, tolls
 from . import proc as proc_mod
 from .models import URL_MAX_CHARS, NextCall
 from .jsonshape import NAME_CHARS, XSSI, PathError, clip, dumps, parse_json, parse_path, pick, scrub, shape
@@ -1202,10 +1202,10 @@ def _strict_json(raw):
     except UnicodeDecodeError as e:
         raise _Refused(f"storage_state: the file is no utf-8 text (byte {e.start:,})") from None
     try:
-        return jsonlib.loads(text, parse_constant=_no_constant, object_pairs_hook=_unique_keys)
+        return jsonshape.read(text, parse_constant=_no_constant, object_pairs_hook=_unique_keys)
     except jsonlib.JSONDecodeError as e:
         raise _Refused(f"storage_state: the file is no json ({e.msg}: line {e.lineno}, column {e.colno})") from None
-    except RecursionError:
+    except jsonshape.TooDeep:
         raise _Refused("storage_state: the file nests deeper than python's json reader goes") from None
     except ValueError as e:  # _no_constant's, _unique_keys', or a number of more than 4,300 digits
         raise _Refused(f"storage_state: the file is no strict json ({clip(e, 160)})") from None

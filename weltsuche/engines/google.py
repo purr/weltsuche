@@ -38,6 +38,15 @@ TOKEN_TTL_S = 3600
 GAP_S = 1.0
 # the element's largest page (searxng's page_size)
 PAGE_MAX = 20
+# a search that wants more than PAGE_MAX pages on with start=20, 40, ... up to
+# this many results: one request a page, GAP_S apart, so a deep pool costs no
+# more than one search each of the others. the element serves 100 at most, as
+# the custom search api does
+PAGES_MAX_RESULTS = 100
+# a next page begins only with this much left of the run
+PAGE_MIN_S = 3
+# engines.run hands this engine more than PER_ENGINE_RESULTS (search.py)
+PAGED = True
 
 PARAMS = {"time": ("day", "week", "month", "year")}
 _DAYS = {"day": 1, "week": 7, "month": 30, "year": 365}
@@ -105,9 +114,28 @@ def parse(data):
         return hits_of(NAME, results, to_hit)
 
 
-async def search(http, query, lang, region, n, params=None):
+async def search(http, query, lang, region, n, params=None, end=None):
+    """up to `n` hits, page after page while a full page came and PAGE_MIN_S
+    are left before `end` (monotonic); a cut is named in the result's note."""
+    n = min(n, PAGES_MAX_RESULTS)
+    out = HitsResult()
+    while len(out) < n:
+        if out and end is not None and end - time.monotonic() < PAGE_MIN_S:
+            out.note = f"google: {len(out)} results, the next page was not asked: the search's time was up"
+            break
+        num = min(max(n - len(out), 10), PAGE_MAX)
+        page = await _page(http, query, lang, region, num, len(out), params)
+        known = {h["url"] for h in out}
+        out.extend(h for h in page if h["url"] not in known)
+        if len(page) < num:
+            break
+    del out[n:]
+    return out
+
+
+async def _page(http, query, lang, region, num, start, params):
     token = await _cse_token(http, lang)
-    q = {"rsz": "filtered_cse", "num": str(min(max(n, 10), PAGE_MAX)), "hl": lang or "en", "cselibv": token["cselibv"],
+    q = {"rsz": "filtered_cse", "num": str(num), "hl": lang or "en", "cselibv": token["cselibv"],
          "cx": CX, "q": query, "cse_tok": token["cse_tok"], "callback": "_", "rurl": "", "searchtype": ""}
     safe = safe_value(SAFE, params)
     if safe:
@@ -116,6 +144,8 @@ async def search(http, query, lang, region, n, params=None):
         q["gl"] = region
     if token["exp"]:
         q["exp"] = token["exp"]
+    if start:
+        q["start"] = str(start)
     since = (params or {}).get("time")
     if since:
         end = datetime.date.today()
@@ -124,4 +154,4 @@ async def search(http, query, lang, region, n, params=None):
     resp = await http.request(NAME, "GET", URL, lang=lang, referer=REFERER, document=False, check=False, params=q,
                               gap=GAP_S)
     net.classify(resp, query, markers=False)
-    return HitsResult(parse(_jsonp(resp.text, "google's search element answer"))[:n])
+    return parse(_jsonp(resp.text, "google's search element answer"))

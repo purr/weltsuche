@@ -1354,3 +1354,110 @@ def test_the_deep_step_is_passed_over_when_its_engines_all_rest(monkeypatch):
     asked.clear()
     run(search.search(rt, "tokio runtime", "en", None, ["startpage"], 5, escalate=True))
     assert asked == ["startpage", "google", "duckduckgo", "brave", "yahoo", "bing", "wikipedia"]
+
+
+# -- the discussion lane ------------------------------------------------------------------
+
+_THREADS = ["https://www.reddit.com/r/x/comments/abc/one/", "https://old.reddit.com/r/y/comments/def/two/"]
+
+
+def _shops_and_threads(monkeypatch, asked, web=True):
+    """engines.run stubbed: each web engine lists the same six shops (or
+    fails when not `web`), reddit a subreddit and two threads."""
+    async def fake_run(name, http, breakers, cache, cfg, query, lang, region, n, params=None):
+        asked.append(name)
+        if name == "reddit":
+            return ([Hit(title="r/x", url="https://www.reddit.com/r/x/"),
+                     *(Hit(title=u, url=u) for u in _THREADS)], EngineStatus(engine=name, ok=True, count=3))
+        if not web and name != "bing":
+            return [], EngineStatus(engine=name, ok=False, count=0, note="resting 300s: http 429")
+        return [Hit(title=f"shop {k}", url=f"https://shop{k}.example/{name if name == 'bing' else ''}")
+                for k in range(6)], EngineStatus(engine=name, ok=True, count=6)
+
+    monkeypatch.setattr(engines_mod, "run", fake_run)
+
+
+@pytest.mark.parametrize("url, thread", [
+    ("https://www.reddit.com/r/Nootropics/comments/1ls6w21/oxytocin_spray_experience/", True),
+    ("https://old.reddit.com/r/Nootropics/comments/1ls6w21/", True),
+    ("https://www.reddit.com/r/Nootropics/", False),
+    ("https://news.ycombinator.com/item?id=8863", True),
+    ("https://news.ycombinator.com/news", False),
+    ("https://stackoverflow.com/questions/11227809/why-is-processing", True),
+    ("https://forum.example.org/viewtopic.php?t=12", True),
+    ("https://example.org/threads/peptide-sprays.4411/", True),
+    ("https://discuss.example.org/t/nasal-sprays/123", True),
+    ("https://www.quora.com/What-is-semax", True),
+    ("https://www.rxpepsdirect.com/peptides/format/nasal", False),
+    ("http://[::1/x", False)])
+def test_a_discussion_is_a_thread_or_a_question(url, thread):
+    assert search.discussion_url(url) is thread
+
+
+def test_the_discussion_quota_brings_threads_up_into_the_cut():
+    shops = [Hit(title=f"s{k}", url=f"https://s{k}.example/") for k in range(6)]
+    threads = [Hit(title=u, url=u) for u in _THREADS]
+    # the last two shops of the cut give their places to the two threads past it
+    kept, moved = search.with_discussions([*shops, *threads], 4)
+    assert [h.title for h in kept] == ["s0", "s1", *_THREADS] and moved == 2
+    # a thread within the cut keeps its rank and counts: one more comes up of the two past it
+    third = Hit(title="t3", url="https://news.ycombinator.com/item?id=3")
+    kept, moved = search.with_discussions([shops[0], threads[0], *shops[1:], threads[1], third], 4)
+    assert [h.title for h in kept] == ["s0", _THREADS[0], "s1", _THREADS[1]] and moved == 1
+    kept, moved = search.with_discussions([*threads, *shops], 4)
+    assert [h.title for h in kept] == [*_THREADS, "s0", "s1"] and moved == 0
+
+
+def test_a_search_of_the_default_engines_asks_the_discussion_lane_and_keeps_two_threads(monkeypatch):
+    asked = []
+    _shops_and_threads(monkeypatch, asked)
+    rt = SimpleNamespace(config=config(), http=None, breakers=OpenBreakers(), cache=None)
+    r = run(search.search(rt, "semax oxytocin nasal spray", "en", None, None, 5, discuss=True))
+    assert asked == ["google", "startpage", "duckduckgo", "brave", "yahoo", "wikipedia", "reddit"]
+    assert [h.url for h in r.results] == ["https://shop0.example/", "https://shop1.example/",
+                                          "https://shop2.example/", *_THREADS]
+    assert r.summary.endswith("; discussion lane: reddit asked too; 2 of the results are discussions, 2 of them "
+                              "kept in the first 5 by the quota of 2")
+    # a german search asks the lane too, but keeps no english threads by force (2026-12-01)
+    r = run(search.search(rt, "semax oxytocin nasensprays", "de", None, None, 5, discuss=True))
+    assert not any("reddit.com" in h.url for h in r.results)
+
+
+@pytest.mark.parametrize("kwargs", [dict(engines_arg=["google"]), dict(sites=["example.org"]),
+                                    dict(filetype="pdf"), dict(query="semax site:example.org"),
+                                    dict(discuss=False), dict(cfg=config(DISCUSSION_ENGINES={"*": []}))])
+def test_no_discussion_lane_for_named_engines_sites_a_file_type_or_when_turned_off(monkeypatch, kwargs):
+    asked = []
+    _shops_and_threads(monkeypatch, asked)
+    rt = SimpleNamespace(config=kwargs.pop("cfg", config()), http=None, breakers=OpenBreakers(), cache=None)
+    args = {"query": "semax nasal spray", "engines_arg": None, "discuss": True, **kwargs}
+    r = run(search.search(rt, args.pop("query"), "en", None, args.pop("engines_arg"), 5, **args))
+    assert "reddit" not in asked and "discussion lane" not in r.summary
+
+
+def test_the_discussion_lanes_answer_does_not_keep_a_search_whose_web_engines_failed_from_escalating(monkeypatch):
+    asked = []
+    _shops_and_threads(monkeypatch, asked, web=False)
+    rt = _escalating_rt(config(SEARCH_ESCALATION=["deep"]))
+    r = run(search.search(rt, "semax nasal spray", "en", None, None, 8, escalate=True, discuss=True))
+    assert asked[-1] == "bing" and "escalation: every web engine asked failed" in r.summary
+    assert {h.url for h in r.results} >= {"https://shop0.example/bing", *_THREADS}
+
+
+def test_a_deep_pool_asks_the_paged_engines_for_all_the_results_and_cuts_late_snippets(monkeypatch):
+    wanted = {}
+
+    async def fake_run(name, http, breakers, cache, cfg, query, lang, region, n, params=None):
+        wanted[name] = n
+        return ([Hit(title=f"{name} {k}", url=f"https://{name}.org/{k}", snippet="s" * 300) for k in range(n)],
+                EngineStatus(engine=name, ok=True, count=n))
+
+    monkeypatch.setattr(engines_mod, "run", fake_run)
+    rt = SimpleNamespace(config=config(), http=None, breakers=OpenBreakers(), cache=None)
+    r = run(search.search(rt, "semax nasal spray", "en", None, None, 60, discuss=True))
+    # google and reddit page on; the scraped engines stay on their first page
+    assert wanted == {"google": 60, "startpage": 10, "duckduckgo": 10, "brave": 10, "yahoo": 10, "wikipedia": 10,
+                      "reddit": 60}
+    assert len(r.results) == 60
+    assert [len(h.snippet) for h in r.results[29:31]] == [300, 160]
+    assert "snippets past the 30th result cut to 160 characters" in r.summary

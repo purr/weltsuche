@@ -13,6 +13,8 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
+        # the lowest python pyproject allows, and the newest
+        python: ["3.13", "3.14"]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -21,7 +23,7 @@ jobs:
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: "0.13.9"
-          python-version: "3.14"
+          python-version: ${{ matrix.python }}
       - run: uv run --frozen pytest -q
 
   ruff:

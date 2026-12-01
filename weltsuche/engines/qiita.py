@@ -3,10 +3,10 @@ carries the results as json for its react component, best match first. the
 public api (/api/v2/items) sorts by date: for "Python 非同期" it answered
 with this week's articles that merely mention both words (2026-09-29)."""
 
-import json
 
 from selectolax.parser import HTMLParser
 
+from .. import jsonshape
 from .common import ParseError, answer_shape, hits_of, plain, settle
 
 NAME = "qiita"
@@ -32,10 +32,10 @@ def parse(html):
             raise ParseError("no ArticleSearchSearchPage payload on a full page")
         return []
     try:
-        payload = json.loads(node.text())
-    # RecursionError: a payload nested deeper than json reads went past settle
-    # as a weltsuche bug, as it did in decode_json (test 2026-11-28)
-    except (ValueError, RecursionError) as e:
+        payload = jsonshape.read(node.text())
+    # TooDeep: a payload nested deeper than json reads went past settle as a
+    # weltsuche bug, as it did in decode_json (test 2026-11-28)
+    except ValueError as e:
         raise ParseError(f"the search payload is not json: {e}") from e
     if not isinstance(payload, dict):
         # a list or null raised AttributeError, a weltsuche bug in the status (review 2026-11-25)

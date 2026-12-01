@@ -3,13 +3,12 @@ overview (languages, license, readme, manifests) and read."""
 
 import codecs
 import difflib
-import json
 import re
 import threading
 import tomllib
 from collections import Counter, OrderedDict
 
-from .. import fetch, pdftext
+from .. import fetch, jsonshape, pdftext
 from ..text import decode_html
 from .facts import _s
 from .globs import _clean_path, matcher
@@ -221,7 +220,7 @@ def parse_manifest(path, data):
     name = path.rsplit("/", 1)[-1].lower()
     text = data.decode("utf-8", "replace")
     if name == "package.json":
-        d = json.loads(text)
+        d = jsonshape.read(text)
         m = _json_manifest(path, "npm", d, {**(d.get("dependencies") or {}), **(d.get("peerDependencies") or {})})
         lic = d.get("license")
         m.license = lic if isinstance(lic, str) else str((lic or {}).get("type", "")) if isinstance(lic, dict) else ""
@@ -290,10 +289,10 @@ def parse_manifest(path, data):
         return Manifest(path=path, kind="go", name=module.group(1) if module else "", dependencies=req[:40],
                         dependencies_total=len(req), extra={"go": go.group(1)} if go else {})
     if name == "composer.json":
-        d = json.loads(text)
+        d = jsonshape.read(text)
         return _json_manifest(path, "composer", d, d.get("require"))
     if name in ("deno.json", "server.json", "plugin.json", "manifest.json"):
-        d = json.loads(text)
+        d = jsonshape.read(text)
         kind = {"deno.json": "deno", "server.json": "mcp server", "plugin.json": "claude code plugin"}.get(
             name, "browser extension" if "manifest_version" in d else "manifest")
         m = _json_manifest(path, kind, d)
@@ -419,7 +418,7 @@ def build_overview(store, reader, facts, notes=None):
             continue
         try:
             m = parse_manifest(e.path, data)
-        except Exception as err:  # noqa: BLE001 - a broken manifest (json nested 100,000 deep raised RecursionError) is named, never the end of the overview
+        except Exception as err:  # noqa: BLE001 - a broken manifest (json nested 100,000 deep, a toml error) is named, never the end of the overview
             ov.also.append(f"{e.path} (unreadable: {type(err).__name__}: {str(err)[:80]})")
             continue
         if m is None:

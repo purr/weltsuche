@@ -5,7 +5,19 @@ that reads on. http_request and fetch share it."""
 
 import json
 import re
+from array import array
+from functools import partial
+from itertools import accumulate, takewhile
+from operator import lt
 
+# read() refuses json nested deeper than this. json's own reader recurses on
+# the c stack and stops where the stack ends: 100,000 levels raised
+# RecursionError on windows (about 16,900 fit, measured) and parsed on linux,
+# where the refusal callers relied on never came (ci on linux, 2026-12-01).
+# python 3.13's reader stops at its recursion limit (1,000 frames, less what
+# the caller holds), so the bound sits below it: the same answer on 3.13 and
+# 3.14, windows and linux (ci on python 3.13, 2026-12-01)
+JSON_READ_MAX_DEPTH = 900
 # the json shown stops at this depth, the cut marked with its json_path.
 # pydantic does not serialize a reply nested past about 99 levels (measured
 # 2026-11-24): the whole answer was lost to "Circular reference detected",
@@ -40,10 +52,58 @@ _UNCUT = 10 ** 12
 _LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 _SURROGATE_ESCAPE = re.compile(r"\\u[dD][89a-fA-F][0-9a-fA-F]{2}")
 
+_NOT_QUOTE_OR_BRACKET = bytes(b for b in range(256) if b not in b'"[]{}')
+_BRACKET_STEP = bytes.maketrans(b"[{]}", b"\x01\x01\xff\xff")  # read as signed bytes: +1, -1
+_DECODER = json.JSONDecoder()
+
 
 class PathError(ValueError):
     """json_path is unreadable, or names nothing in this value; the message
     says what is there."""
+
+
+class TooDeep(ValueError):
+    """json nested deeper than JSON_READ_MAX_DEPTH, refused before parsing."""
+
+
+def _check_depth(text, start=0):
+    """TooDeep when the json value at `start` opens more than
+    JSON_READ_MAX_DEPTH brackets at once (brackets in strings not counted)."""
+    if text.count("[", start) + text.count("{", start) <= JSON_READ_MAX_DEPTH:
+        return
+    # bytes operations only: a regex over the strings took 1.3 s on a 15 mb
+    # answer json.loads reads in 0.5 s, these 0.5 s (measured 2026-12-01).
+    # escape pairs go first (a run of backslashes pairs from the left, as
+    # replace does), then all but quotes and brackets, then the pieces
+    # between quotes that are strings (an unclosed one runs to the end)
+    raw = text[start:].encode("utf-8", "surrogatepass").replace(b"\\\\", b"").replace(b'\\"', b"")
+    outside = b"".join(raw.translate(None, _NOT_QUOTE_OR_BRACKET).split(b'"')[::2])
+    steps = array("b", outside.translate(_BRACKET_STEP))
+    if max(takewhile(partial(lt, 0), accumulate(steps)), default=0) > JSON_READ_MAX_DEPTH:
+        raise TooDeep(f"nested deeper than python's json reader goes (more than {JSON_READ_MAX_DEPTH:,} levels)")
+
+
+def read(text, **kw):
+    """json.loads for text or bytes from outside: json nested deeper than
+    JSON_READ_MAX_DEPTH is a TooDeep (a ValueError), on every platform."""
+    if isinstance(text, (bytes, bytearray)):
+        text = text.decode(json.detect_encoding(text), "surrogatepass")  # as json.loads decodes bytes
+    _check_depth(text)
+    try:
+        return json.loads(text, **kw)
+    except RecursionError as e:
+        # a caller deep in its own stack leaves python 3.13's reader less than the bound
+        raise TooDeep(f"nested deeper than python's json reader goes ({e})") from e
+
+
+def raw_read(text, start, decoder=None):
+    """(value, end) of the json value at `start` in `text`, as raw_decode
+    gives them; TooDeep as read() raises it."""
+    _check_depth(text, start)
+    try:
+        return (decoder or _DECODER).raw_decode(text, start)
+    except RecursionError as e:
+        raise TooDeep(f"nested deeper than python's json reader goes ({e})") from e
 
 
 def clip(value, n=ECHO_CHARS):
@@ -81,12 +141,7 @@ def scrub(value):
 
 
 def loads(text):
-    try:
-        value = json.loads(text)
-    except RecursionError:
-        # 100,000 nested brackets ended the call as an internal
-        # RecursionError (2026-11-24): such a body is shown as text
-        raise ValueError("nested deeper than python's json reader goes") from None
+    value = read(text)  # TooDeep: 100,000 nested brackets are shown as text (2026-11-24)
     # only an escape, or a text decoded with "surrogatepass" (projects), holds
     # a surrogate: a text without one needs no walk. the raw kind was kept
     # (tests/test_fuzz.py, 2026-11-25)

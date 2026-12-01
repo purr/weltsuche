@@ -968,13 +968,13 @@ def _scrub_json(value, refs, withheld, vault, path=""):
 
 
 def _scrubbed(value, refs, withheld, vault):
-    """_scrub_json's pair, or None for json nested deeper than a walk of it
-    goes: python's json reads 2,000 levels, and the walk's RecursionError
-    ended the whole inspect as an internal error (measured 2026-11-27)."""
-    try:
-        return _scrub_json(value, refs, withheld, vault)
-    except RecursionError:
+    """_scrub_json's pair, or None for json nested deeper than JSON_MAX_DEPTH:
+    the replay carries the value whole, and pydantic refuses to serialize a
+    reply about 98 levels deep (measured 2026-12-01), so a deeper body broke
+    the whole inspect reply."""
+    if jsonshape.deeper_than(value, jsonshape.JSON_MAX_DEPTH):
         return None
+    return _scrub_json(value, refs, withheld, vault)
 
 
 def _scrub_text(text, refs):
@@ -1030,9 +1030,9 @@ def _body(entry, refs, withheld, vault):
     args, value, held = {}, None, []
     if "json" in ctype or text.lstrip()[:1] in ("{", "["):
         try:
-            value = json.loads(text)
-        except (ValueError, RecursionError):
-            value = None  # RecursionError: 100,000 nested brackets, read as text below
+            value = jsonshape.read(text)
+        except ValueError:
+            value = None  # TooDeep: 100,000 nested brackets, read as text below
     shown = None
     if value is not None:
         pair = _scrubbed(value, refs, held, vault)
@@ -2073,8 +2073,8 @@ def _json_text(text):
     if not isinstance(text, str) or text.lstrip()[:1] not in ("{", "["):
         return None
     try:
-        return json.loads(text)
-    except (ValueError, RecursionError):
+        return jsonshape.read(text)
+    except ValueError:
         return None
 
 

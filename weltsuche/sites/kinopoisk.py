@@ -2,12 +2,12 @@
 from the page's schema.org data and its table of facts."""
 
 import asyncio
-import json
 import re
 from urllib.parse import urlsplit
 
 from selectolax.parser import HTMLParser
 
+from .. import jsonshape
 from ..text import decode_html
 from .common import ApiError, _line, _n, _request, _wall, data_page
 
@@ -50,8 +50,8 @@ def kinopoisk_text(html):
     entry = {}
     for script in tree.css('script[type="application/ld+json"]'):
         try:
-            data = json.loads(script.text() or "")
-        except (ValueError, RecursionError):
+            data = jsonshape.read(script.text() or "")
+        except ValueError:
             continue  # a broken entry; another may hold the film
         # schema.org allows a list of types, which no dict key can be
         if isinstance(data, dict) and isinstance(data.get("@type"), str) and data["@type"] in _KINDS:

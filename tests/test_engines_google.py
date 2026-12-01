@@ -153,3 +153,32 @@ def test_the_query_goes_to_the_element_and_nowhere_else():
     run(google.search(http, "x", "en", "", 10))
     assert [urlsplit(url).netloc for url, _ in http.sent] == ["www.google.com", "cse.google.com"]
     assert http.sent[0][1]["params"] == {"cx": google.CX}
+
+
+def _page(start, count):
+    return element({"cursor": {"currentPageIndex": start // 20}, "results": [
+        {"titleNoFormatting": f"hit {k}", "unescapedUrl": f"https://e.org/{k}", "contentNoFormatting": "x"}
+        for k in range(start, start + count)]})
+
+
+def test_a_deep_pool_pages_on_with_start_and_stops_at_a_short_page_or_the_cap():
+    # 100 asked: five pages of 20, start=0 to 80
+    http = Http(*(_page(s, 20) for s in range(0, 120, 20)))
+    hits = run(google.search(http, "x", "en", "", 100))
+    assert [h["url"] for h in hits] == [f"https://e.org/{k}" for k in range(100)]
+    assert [(kw["params"].get("start"), kw["params"]["num"]) for kw in http.searches()] == [
+        (None, "20"), ("20", "20"), ("40", "20"), ("60", "20"), ("80", "20")]
+    # a short page is the last: google had no more
+    http = Http(_page(0, 20), _page(20, 7), _page(27, 20))
+    assert len(run(google.search(http, "x", "en", "", 100))) == 27 and len(http.searches()) == 2
+    # past PAGES_MAX_RESULTS nothing more is asked
+    http = Http(*(_page(s, 20) for s in range(0, 200, 20)))
+    assert len(run(google.search(http, "x", "en", "", 150))) == 100 and len(http.searches()) == 5
+
+
+def test_a_deep_pool_stops_paging_when_the_runs_time_is_up():
+    http = Http(*(_page(s, 20) for s in range(0, 100, 20)))
+    hits = run(google.search(http, "x", "en", "", 100, end=0.0))
+    # the first page always; no next one past the run's end
+    assert len(hits) == 20 and len(http.searches()) == 1
+    assert hits.note == "google: 20 results, the next page was not asked: the search's time was up"

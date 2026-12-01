@@ -1457,3 +1457,28 @@ def test_a_sites_cookie_file_name_holds_no_stream_separator(tmp_path):
     assert browser._cookie_path(rt, browser.site_of("https://www.e.org/")).name == "browser-e.org.json"
     # a name tld reads as unicode keeps apart from one spelled with its escapes
     assert browser._cookie_path(rt, "bücher.example").name != browser._cookie_path(rt, "b%c3%bccher.example").name
+
+
+def test_the_installed_check_runs_off_the_event_loop(monkeypatch):
+    # its first import of camoufox loaded numpy on the event loop, which stood still 27 minutes (2026-12-01)
+    monkeypatch.setattr(browser, "_installed", lambda: time.sleep(0.5) or True)
+    monkeypatch.setattr(browser, "_elsewhere", lambda *a: None)
+    monkeypatch.setattr(browser, "_download_files", lambda: ())
+    monkeypatch.setattr(browser, "_state", {**browser._state, "ready": False, "download": None})
+
+    async def scenario():
+        ticks = 0
+
+        async def tick():
+            nonlocal ticks
+            while True:
+                await asyncio.sleep(0.05)
+                ticks += 1
+
+        ticker = asyncio.ensure_future(tick())
+        said = await browser.ensure_installed()
+        ticker.cancel()
+        return said, ticks
+
+    said, ticks = asyncio.run(scenario())
+    assert said == "" and ticks >= 5

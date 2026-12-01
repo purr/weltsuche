@@ -971,7 +971,7 @@ def test_overview_parsers_stay_linear_on_hostile_files(tmp_path):
         ov = rp.actions.build_overview(store, reader, {}, [])
     assert time.perf_counter() - t < 3
     assert ov.license == "MIT (LICENSE)" and ov.submodules == [f"lib -> https://example.org/lib.git @ {'f' * 12}"]
-    assert any(a.startswith("package.json (unreadable: RecursionError") for a in ov.also)  # lost the overview
+    assert any(a.startswith("package.json (unreadable: TooDeep: nested deeper") for a in ov.also)  # lost the overview
     go = next(m for m in ov.manifests if m.kind == "go")
     assert go.dependencies == ["github.com/a/b"]
     assert rp.actions.parse_manifest("pom.xml", b"<project><parent><artifactId>p</artifactId></parent><artifactId> me </artifactId>"

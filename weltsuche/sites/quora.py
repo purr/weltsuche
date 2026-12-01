@@ -5,6 +5,7 @@ import json
 import re
 from urllib.parse import urlsplit
 
+from .. import jsonshape
 from ..text import head_meta
 from .common import ApiError, _find, _html, _int, _iso, _n, data_page
 
@@ -15,8 +16,8 @@ _JS_PUSH = re.compile(r'\.push\(("(?:[^"\\]|\\.)*")\)')
 def _quora_rich(blob):
     """the text of quora's rich text: a json document of sections of spans."""
     try:
-        doc = json.loads(blob) if isinstance(blob, str) else blob
-    except (ValueError, RecursionError):
+        doc = jsonshape.read(blob) if isinstance(blob, str) else blob
+    except ValueError:
         return blob if isinstance(blob, str) else ""
     if not isinstance(doc, dict):
         return str(doc)
@@ -37,8 +38,8 @@ def quora_answers(html, slug):
     question, answers, seen = "", [], set()
     for m in _JS_PUSH.finditer(html):
         try:
-            data = json.loads(json.loads(m.group(1)))
-        except (ValueError, RecursionError):
+            data = jsonshape.read(json.loads(m.group(1)))
+        except ValueError:
             continue  # a push of something that is not json data
         if not question:
             for q in _find(data, lambda d: d.get("__typename") == "Question" and isinstance(d.get("title"), str)

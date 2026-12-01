@@ -814,6 +814,26 @@ def test_jsonshape_scrubs_raw_surrogates():
     assert jsonshape.loads('["\\ud800"]') == ["\ufffd"]
 
 
+def test_json_too_deep_is_refused_the_same_on_every_stack():
+    # 6,000 levels fit windows' stack and linux's on python 3.14: json.loads read both, so the
+    # refusal came only where the stack ran out (ci on linux, 2026-12-01); python 3.13 stops at
+    # its recursion limit, about 1,000 (ci on python 3.13, 2026-12-01)
+    for depth in (1000, 6000):
+        deep = "[" * depth + "]" * depth
+        for read in (jsonshape.read, jsonshape.loads, lambda t: jsonshape.raw_read("x = " + t, 4)):
+            with pytest.raises(jsonshape.TooDeep, match="more than 900 levels"):
+                read(deep)
+        with pytest.raises(jsonshape.TooDeep):
+            jsonshape.read(deep.encode("utf-16"))
+    # brackets inside strings, and those after the value ends, are no nesting
+    assert jsonshape.read('["' + "[" * 6000 + '\\"' + "{" * 6000 + '"]') == ["[" * 6000 + '"' + "{" * 6000]
+    assert jsonshape.raw_read("[1] " + "[" * 6000, 0) == ([1], 3)
+    value = jsonshape.read("[" * 900 + "]" * 900)
+    for _ in range(899):
+        value = value[0]
+    assert value == []
+
+
 def test_jsonshape_parse(rng):
     def one(raw):
         for jsonp in (False, True):

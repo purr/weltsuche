@@ -413,6 +413,102 @@ def merge(per_engine, max_results, weights=None, query="", papers=()):
     return [merged[k] for k in order[:max_results]]
 
 
+# a reply of up to 100 results (models.MAX_RESULTS_CAP) keeps the snippets of
+# its first SNIPPETS_FULL whole and cuts the rest to SNIPPET_SHORT_CHARS, so a
+# deep pool stays a reply a model reads
+SNIPPETS_FULL = 30
+SNIPPET_SHORT_CHARS = 160
+
+
+def _shortened(hits):
+    """the summary's note when `hits` past SNIPPETS_FULL had their snippets cut, else ""."""
+    cut = [h for h in hits[SNIPPETS_FULL:] if len(h.snippet) > SNIPPET_SHORT_CHARS]
+    for h in cut:
+        h.snippet = h.snippet[:SNIPPET_SHORT_CHARS - 3] + "..."
+    return (f"snippets past the {SNIPPETS_FULL}th result cut to {SNIPPET_SHORT_CHARS} characters" if cut else "")
+
+
+# a search's first max_results keep at least this many discussions when its
+# discussion lane (DISCUSSION_ENGINES) found any: for "semax oxytocin nasal
+# spray" the default engines gave shops and vendor guides, and the reddit
+# thread that tested ten such sprays came 4th on reddit's own search and in
+# none of their first ten (2026-12-01). a quota, not a boost of every thread
+DISCUSSION_QUOTA = 2
+# the hosts of forums and q&a sites the dork presets know, any page of them a discussion
+_FORUM_HOSTS = sorted({h for table in (dorks_mod.FORUMS, dorks_mod.DISCUSSIONS) for hosts in table.values()
+                       for h in hosts} - {"reddit.com", "news.ycombinator.com"})
+# a forum thread's address: phpbb, vbulletin, xenforo, discourse
+_THREAD_PATH = re.compile(r"/(?:viewtopic\.php|showthread\.php|threads?/|t/[^/]+/\d+)", re.I)
+
+
+def discussion_url(url):
+    """whether `url` is a thread or a question: a reddit post, a hacker news
+    item, a stack exchange question, a page of a forum or q&a site of the
+    dork presets (dorks.FORUMS, dorks.DISCUSSIONS), or a forum thread's
+    address (_THREAD_PATH). a subreddit's listing is none."""
+    # the sites package imports fetch, which imports this module: imported on first use
+    from .sites.hn import _hn_item
+    from .sites.reddit import _reddit_post
+    from .sites.stack_exchange import stackexchange_target
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
+    host = (parts.hostname or "").lower()
+    if _on(url, ["reddit.com"]):
+        return _reddit_post(parts) is not None
+    if host == "news.ycombinator.com":
+        return _hn_item(parts) is not None
+    return bool(stackexchange_target(url)) or _on(url, _FORUM_HOSTS) or bool(_THREAD_PATH.search(parts.path))
+
+
+DISCUSSION_QUOTA_LANGS = ("en",)
+
+
+def with_discussions(hits, max_results, quota=DISCUSSION_QUOTA):
+    """(the first `max_results` of `hits`, ranked best first, with at least
+    `quota` discussions (discussion_url) among them when `hits` holds them,
+    how many came up from past the cut): the best-ranked ones past it take
+    the places of the last other hits. the discussions within the cut keep
+    their ranks."""
+    top = hits[:max_results]
+    wanted = quota - sum(discussion_url(h.url) for h in top)
+    later = [h for h in hits[max_results:] if discussion_url(h.url)][:max(0, wanted)]
+    if not later:
+        return top, 0
+    dropped = [i for i in range(len(top) - 1, -1, -1) if not discussion_url(top[i].url)][:len(later)]
+    later = later[:len(dropped)]
+    return [h for i, h in enumerate(top) if i not in dropped] + later, len(later)
+
+
+def discussion_engines(config, lang):
+    """the discussion lane's engines for `lang` (DISCUSSION_ENGINES): its
+    row, else the "*" row; an empty row turns the lane off."""
+    table = config.DISCUSSION_ENGINES
+    return list(table.get(lang, table["*"]))
+
+
+def _lane(config, lang, names, query, sites, filetype):
+    """the discussion lane's engines of a search of the default engines
+    `names`, those not among them; none for a search limited to sites or a
+    file type, in its arguments or typed: a thread's hits would all be left
+    out by those filters."""
+    typed = dorks_mod.filters(query)
+    if sites or filetype or typed["sites"] or typed["filetype"]:
+        return []
+    return [e for e in discussion_engines(config, lang) if e not in names]
+
+
+def _lane_note(lane, per_engine, merged, moved, max_results):
+    """the summary's line on the discussion lane `lane`."""
+    if not any(hits for name, hits in per_engine if name in lane):
+        return f"discussion lane: {', '.join(lane)} asked too, and found nothing"
+    shown = sum(discussion_url(h.url) for h in merged)
+    return (f"discussion lane: {', '.join(lane)} asked too; {shown} of the results are discussions"
+            + (f", {moved} of them kept in the first {max_results} by the quota of {DISCUSSION_QUOTA}"
+               if moved else ""))
+
+
 # engines whose query language takes google-style operators (site:,
 # -site:, filetype:, quotes, OR); the others get the bare query and their
 # results are filtered here instead
@@ -625,8 +721,11 @@ async def _screened(rt, held):
 
 
 async def search(rt, query, lang=None, region=None, engines_arg=None, max_results=None, params=None,
-                 sites=None, exclude_sites=None, filetype=None, time=None, escalate=False):
-    """one query over its engines, merged. `escalate`: when every web engine
+                 sites=None, exclude_sites=None, filetype=None, time=None, escalate=False, discuss=False):
+    """one query over its engines, merged. `discuss`: a search of the
+    default engines asks the discussion lane too (_lane), and its first
+    max_results keep DISCUSSION_QUOTA of its discussions (with_discussions);
+    the search tools' own searches do, as they escalate. `escalate`: when every web engine
     asked failed, or every engine of the global index did while others
     answered, the SEARCH_ESCALATION steps follow (_escalation, _escalate). only
     the search tools' own searches escalate (server.search, search_many): a tool
@@ -684,6 +783,8 @@ async def search(rt, query, lang=None, region=None, engines_arg=None, max_result
         else:
             notes.append(f"time={time!r} ignored: one of {', '.join(TIMES)}")
     dork = dorked(query, sites, exclude, filetype)
+    lane = _lane(config, lang, names, query, sites, filetype) if discuss and not asked_for else []
+    names = [*names, *lane]
 
     def takes_time(name):
         # a site engine has no module: its carrier's PARAMS are its own, and
@@ -699,6 +800,12 @@ async def search(rt, query, lang=None, region=None, engines_arg=None, max_result
 
     deadline = float(config.SEARCH_ENGINE_DEADLINE_S)
 
+    def n_of(name):
+        # an engine that pages cheaply (PAGED: google's element, a request a
+        # page) is asked for all the results a caller wants past its first
+        # page; the others stay on page 1, whose captchas count requests
+        return max(n_each, max_results) if getattr(engines.MODULES.get(name), "PAGED", False) else n_each
+
     def start(name):
         """(the engine's run, (its time limit, the setting), its query's
         rewrite), or ((hits, status), None, rw) for an engine not asked."""
@@ -711,7 +818,7 @@ async def search(rt, query, lang=None, region=None, engines_arg=None, max_result
         asked = engine_params(name)
         if rw.params.get("time") and takes_time(name) and not (asked or {}).get("time"):
             asked = {**(asked or {}), "time": rw.params["time"]}
-        task = _flight(rt, name, rw.query, lang, region, n_each, asked)
+        task = _flight(rt, name, rw.query, lang, region, n_of(name), asked)
         if task is None:
             return ([], EngineStatus(engine=name, ok=False, count=0, note=(
                 f"rate limited here: {ENGINE_QUEUED} runs of {name} are running or waiting in this process; "
@@ -765,13 +872,27 @@ async def search(rt, query, lang=None, region=None, engines_arg=None, max_result
         if undated:
             notes.append(f"time={params['time']} not applied by {', '.join(undated)} (no date filter there)")
     papers = _paper_engines(config)
-    merged = merge(per_engine, max_results, weights, query, papers)
+
+    def ranked(lists):
+        # the quota holds for english only: reddit answers a german or other query with english threads
+        # mostly, and two of them took places of the language's own results (2026-12-01)
+        if lang not in DISCUSSION_QUOTA_LANGS or not any(hits for name, hits in lists if name in lane):
+            return merge(lists, max_results, weights, query, papers), 0
+        return with_discussions(merge(lists, sum(len(hits) for _, hits in lists), weights, query, papers),
+                                max_results)
+
+    merged, moved = ranked(per_engine)
 
     # the hint reads only the engines the caller asked, so it is taken before
-    # the escalation adds its own
-    hint = _site_hint(config, lang, region, statuses) if not merged and not any(s.ok for s in statuses) else ""
-    why, targets = (_escalation(config, statuses, per_engine, names) if escalate and config.SEARCH_ESCALATION
-                    else ("", None))
+    # the escalation adds its own. the discussion lane is none of them either:
+    # counted, its failure would name site:reddit.com as the next step, and its
+    # answer would keep a search whose every web engine failed from escalating
+    asked_statuses = [s for s in statuses if s.engine not in lane]
+    hint = (_site_hint(config, lang, region, asked_statuses) if not merged and not any(s.ok for s in statuses)
+            else "")
+    why, targets = (_escalation(config, asked_statuses, [(n, h) for n, h in per_engine if n not in lane],
+                                [n for n in names if n not in lane])
+                    if escalate and config.SEARCH_ESCALATION else ("", None))
     lists, steps = [], []
     if why:
         lists, more, steps = await _escalate(
@@ -779,12 +900,16 @@ async def search(rt, query, lang=None, region=None, engines_arg=None, max_result
             asked_args, args, typed, started + deadline)
         # merged with the search's own hits: a chinese search whose global
         # index failed keeps baidu's hits next to google's
-        merged = merge([*per_engine, *lists], max_results, weights, query, papers)
+        merged, moved = ranked([*per_engine, *lists])
         statuses = [*statuses, *more]
     # counted over the escalation's steps too: the salt eval's nta.go.jp pdf
     # off site:mhlw.go.jp was left out in the deep step, and the summary
     # counted the search's own engines only (review 2026-11-28)
     notes.extend([*_filter_notes(statuses), *steps])
+    if lane:
+        notes.append(_lane_note(lane, per_engine, merged, moved, max_results))
+    if short := _shortened(merged):
+        notes.append(short)
     if hint and not merged:
         notes.append(hint)
     if off := _records_off_topic(config, query, names, merged):
@@ -1298,7 +1423,7 @@ async def search_many(rt, queries, concurrency=SEARCH_MANY_CONCURRENCY, deadline
                 rt, SEARCH_ENGINE_DEADLINE_S=min(engine_s, left),
                 ONION_SEARCH_DEADLINE_S=min(float(config.ONION_SEARCH_DEADLINE_S), left))
             return await search(run_rt, q.query, q.lang, q.region, q.engines, q.max_results, q.params,
-                                q.sites, q.exclude_sites, q.filetype, q.time, escalate=True)
+                                q.sites, q.exclude_sites, q.filetype, q.time, escalate=True, discuss=True)
         except Exception as e:  # one query's failure must not lose the others' answers; logged with its traceback
             log.exception("search_many: %r", q.query)
             return failed(q, net.bug(e, "internal error,"))

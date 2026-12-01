@@ -427,7 +427,9 @@ def test_a_big_body_spills_to_the_data_folder_which_a_start_empties(dns, tmp_pat
     spill = tmp_path / "spill"
     try:
         assert cut == "" and body.tell() == 0 and len(body.read()) == 9_000_000
-        assert any(spill.iterdir())  # past SPOOL_MEMORY_BYTES it sits on disk, not in memory
+        # past SPOOL_MEMORY_BYTES it sits on disk, not in memory. the spill folder
+        # stays empty on linux, whose temp files have no name (ci on linux, 2026-12-01)
+        assert body._rolled and spill.is_dir()
     finally:
         body.close()
     (spill / "left-by-a-power-cut").write_bytes(b"x")

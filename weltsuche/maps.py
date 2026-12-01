@@ -885,9 +885,8 @@ async def _google_json(rt, path, params, lang, what):
     text, tried = await _google(rt, path, params, lang, what)
     try:
         data, _ = await asyncio.to_thread(jsonshape.parse_json, text)
-    except (ValueError, RecursionError) as e:
-        # RecursionError: json nested past the parser's stack (an internal
-        # error before, review 2026-11-25)
+    except ValueError as e:
+        # json nested too deep is a ValueError too (jsonshape.TooDeep): an internal error before (review 2026-11-25)
         raise Refused(f"{what}: google's answer is not json ({type(e).__name__}: {str(e)[:120]})") from None
     return data, len(text), tried
 

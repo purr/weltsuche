@@ -117,8 +117,9 @@ def test_json_text_lists_and_nulls_are_read_as_sent(server, calls):
     got = call(server[1], "search", {"query": "x", "lang": None})
     assert next(iter(got)) == "untrusted" and got["query"] == "x"
     assert calls[0] == ("search_many", ["a", "b"]) and calls[1][0] == "search" and calls[1][2][0] is None
-    # the search tool's own search goes on when every web engine failed; a tool's planned runs do not
-    assert calls[1][3] == {"escalate": True}
+    # the search tool's own search goes on when every web engine failed and asks the discussion lane; a tool's
+    # planned runs do neither
+    assert calls[1][3] == {"escalate": True, "discuss": True}
 
 
 def test_bounds_on_queries_focus_and_list_lengths(server, calls):

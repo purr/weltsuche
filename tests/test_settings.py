@@ -48,6 +48,7 @@ def test_the_suggest_deadlines_and_the_pacing_are_settings_with_the_old_defaults
     ({"SEARCH_QUEUE_GRACE_S": -1}, "SEARCH_QUEUE_GRACE_S must be >= 0"),
     ({"DECOY_STRIKES": 0}, "DECOY_STRIKES must be a whole number >= 1"),
     ({"DECOY_STRIKES": 2.5}, "DECOY_STRIKES must be a whole number >= 1"),
+    ({"DISCUSSION_ENGINES": {"*": ["redit"], "de": []}}, "DISCUSSION_ENGINES: 'redit' not an engine"),
 ])
 def test_a_deadline_or_budget_out_of_range_is_refused(over, fault):
     assert settings.config_faults(config(**over)) == [fault]
@@ -68,7 +69,9 @@ def test_a_budget_of_the_wrong_shape_is_refused(tmp_path):
                                        ("FETCH_RESCUE = ['wayback', 'carrier pigeon']", "FETCH_RESCUE"),
                                        ("SEARCH_ESCALATION_GLOBAL_INDEX = 'no'",
                                         "SEARCH_ESCALATION_GLOBAL_INDEX has the wrong shape"),
-                                       ("MEMORY_CAP_MB = 4096.0", "MEMORY_CAP_MB must be a whole number")])
+                                       ("MEMORY_CAP_MB = 4096.0", "MEMORY_CAP_MB must be a whole number"),
+                                       ("DISCUSSION_ENGINES = {'en': ['reddit']}",
+                                        r'DISCUSSION_ENGINES needs a "\*" entry')])
 def test_load_refuses_values_the_tools_cannot_run_with(tmp_path, line, key):
     (tmp_path / "config.py").write_text(line + "\n", encoding="utf-8")
     with pytest.raises(settings.ConfigError, match=key):

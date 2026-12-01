@@ -33,6 +33,13 @@ profiles are a login wall; company and job pages read.
 
 ## finding
 
+- people write about a product, supplement, tool or health topic under its
+  category, not its brand names: search the category phrase too, with
+  "best", "review", "experience" or "reddit" ("peptide nasal sprays
+  reddit" beside "semax oxytocin nasal spray"). a search of the default
+  engines asks reddit by itself and keeps 2 threads among its results, and
+  `research` adds the category and "experience" angles for an english query
+  (see "stretch the query" in the weltsuche skill).
 - `engines: ["forums"]` asks reddit and hacker news. `["reddit"]` alone is
   reddit's own search of posts (recent posts first, `time` day to year);
   `sites: ["reddit.com"]` on the web engines finds a thread famous on the

@@ -468,12 +468,16 @@ def rendered(**over):
 
 
 class OpenBreakers:
-    def __init__(self, open_=None):
+    def __init__(self, open_=None, paced=()):
         self.open_ = dict(open_ or {})
+        self.paced = set(paced)
         self.opened = []
 
     async def status(self, name):
         return (True, self.open_[name], 500) if name in self.open_ else (False, "", 0)
+
+    async def paces(self):
+        return dict.fromkeys(self.paced)
 
     async def reserve(self, name, gap, limit=None):
         return 0.0

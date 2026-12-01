@@ -1,10 +1,10 @@
 """tiktok: the data its pages carry, and its oembed."""
 
 import asyncio
-import json
 import re
 from urllib.parse import quote, urlsplit
 
+from .. import jsonshape
 from .common import ApiError, _html, _iso, _json, _n, api_page, data_page
 
 
@@ -20,8 +20,8 @@ def tiktok_scope(html):
     """the __DEFAULT_SCOPE__ of a tiktok page's own data, {} when it has none."""
     m = re.search(r'<script[^>]*id="__UNIVERSAL_DATA_FOR_REHYDRATION__"[^>]*>(.*?)</script>', html, re.S)
     try:
-        data = json.loads(m.group(1)) if m else {}
-    except (ValueError, RecursionError):
+        data = jsonshape.read(m.group(1)) if m else {}
+    except ValueError:
         return {}
     # a json list there raised AttributeError (review 2026-11-25)
     scope = data.get("__DEFAULT_SCOPE__") if isinstance(data, dict) else None

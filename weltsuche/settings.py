@@ -98,7 +98,7 @@ def _faults(own, defaults):
     for key, value in own.items():
         if key in defaults and not _fits(value, defaults[key]):
             yield key, f"has the wrong shape; the default is {defaults[key]!r}"
-    tables = [("ENGINES_BY_LANG", own.get("ENGINES_BY_LANG"))]
+    tables = [("ENGINES_BY_LANG", own.get("ENGINES_BY_LANG")), ("DISCUSSION_ENGINES", own.get("DISCUSSION_ENGINES"))]
     if isinstance(own.get("ENGINE_SETS"), dict):
         tables += [(f"ENGINE_SETS[{name!r}]", table) for name, table in own["ENGINE_SETS"].items()]
     for key, table in tables:
@@ -164,6 +164,9 @@ def config_faults(config):
             faults.append(f"ENGINE_GAPS: {name!r} is not a web engine")
         elif gap < 0:
             faults.append(f"ENGINE_GAPS[{name!r}] must be >= 0")
+    bad = [n for names in config.DISCUSSION_ENGINES.values() for n in names if n not in engines.MODULES]
+    if bad:
+        faults.append(f"DISCUSSION_ENGINES: {', '.join(map(repr, dict.fromkeys(bad)))} not an engine")
     # a misspelt engine kept the budget of 1 every unnamed engine gets, unsaid
     for name, budget in config.FILES_ENGINE_BUDGET.items():
         if name not in engines.MODULES:

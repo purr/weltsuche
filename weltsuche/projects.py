@@ -1830,8 +1830,8 @@ def alternativeto_items(html):
     out = []
     for script in tree.css('script[type="application/ld+json"]'):
         try:
-            data = json.loads(script.text())
-        except (ValueError, RecursionError):
+            data = jsonshape.read(script.text())
+        except ValueError:
             continue
         for d in data if isinstance(data, list) else [data]:
             if not isinstance(d, dict) or d.get("@type") != "ItemList":

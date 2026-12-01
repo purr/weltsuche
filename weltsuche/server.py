@@ -15,6 +15,7 @@ import asyncio
 import copy
 import faulthandler
 import functools
+import importlib
 import json
 import logging
 import re
@@ -50,7 +51,7 @@ from . import sitesearch as sitesearch_mod
 from . import suggest as suggest_mod
 from .engines.common import describe_params
 from .jsonshape import MAX_JSON_PATH
-from .models import (FOCUS_MAX_CHARS, LINE_MAX_CHARS, MAX_PAGES, MAX_QUERIES, QUERY_MAX_CHARS, UNTRUSTED,
+from .models import (FOCUS_MAX_CHARS, LINE_MAX_CHARS, MAX_PAGES, MAX_QUERIES, MAX_RESULTS_CAP, QUERY_MAX_CHARS, UNTRUSTED,
                      URL_MAX_CHARS, WORD_MAX_CHARS, WORDS_MAX, FetchToolRequest, Line, Paced, Query, Rest, RestKind,
                      ResearchReply, StatusReply, Word, reply_json)
 
@@ -385,7 +386,8 @@ def build(rt):
             # 10 results here read otherwise than research did (review 2026-11-25)
             return await answer("search", research_mod.research(_within_call(rt), [q], read, focus))
         return await answer("search", search_mod.search(_within_call(rt), query, lang, region, engines, max_results, params,
-                                                          sites, exclude_sites, filetype, time, escalate=True))
+                                                          sites, exclude_sites, filetype, time, escalate=True,
+                                                          discuss=True))
 
     @tool(description=f"""run up to {MAX_QUERIES} searches in parallel, typically the same question in
         different languages, or one question through different engine sets
@@ -416,7 +418,7 @@ def build(rt):
         # ge=1 as on FetchRequest: research builds one per page, and -1 came back as an internal error (2026-11-24)
         max_chars: int | None = Field(None, ge=1, description="characters per page (default: a share of the reply budget, at most 6000, less the more pages are read; a chinese or japanese page gets about a quarter of that in characters and a korean one about a third, at the same token cost. a max_chars given here is not resized)"),
         per_site: int = Field(research_mod.PER_SITE, ge=1, le=10, description="at most this many pages from one site"),
-        results: int = Field(research_mod.RESULTS, ge=1, le=30, description="results shown per search"),
+        results: int = Field(research_mod.RESULTS, ge=1, le=MAX_RESULTS_CAP, description="results shown per search"),
     ) -> str:
         return await answer("research", research_mod.research(_within_call(rt), queries, read, focus, max_chars, per_site, results))
 
@@ -958,6 +960,26 @@ async def _heartbeat(log_path, stall_s=STALL_S, every_s=HEARTBEAT_S):
             faulthandler.cancel_dump_traceback_later()
 
 
+# the c extensions a browser start, an ocr and a pdf read load, imported once
+# at the start in a thread of their own: loaded on the event loop by the
+# first browser start, numpy's stood the process still for 27 to 30 minutes
+# (2026-12-01). an import that fails is logged; the tool that needs it says so
+_WARM = ("numpy", "camoufox.pkgman", "camoufox.async_api", "playwright.async_api", "pypdfium2")
+
+
+def _warm_imports():
+    for name in _WARM:
+        started = time.monotonic()
+        try:
+            importlib.import_module(name)
+        except Exception as e:  # noqa: BLE001 - logged; the tool that needs the module names the failure itself
+            log.warning("server: warm import of %s failed: %s: %s", name, type(e).__name__, e)
+            continue
+        took = time.monotonic() - started
+        if took > 5:
+            log.warning("server: importing %s took %.1fs", name, took)
+
+
 async def serve(rt):
     real_stdout = sys.stdout
     sys.stdout = sys.stderr
@@ -968,11 +990,13 @@ async def serve(rt):
     server = mcp._mcp_server  # run_stdio_async() offers no way to pass our own stdout
     log.info("weltsuche mcp on stdio, engines: %s", ", ".join(engines_mod.names(rt.config)))
     beat = asyncio.ensure_future(_heartbeat(rt.data_dir / "weltsuche.log"))
+    warm = asyncio.ensure_future(asyncio.to_thread(_warm_imports))
     try:
         async with stdio_server(stdout=stdout) as (read_stream, write_stream):
             await server.run(read_stream, write_stream, server.create_initialization_options())
     finally:
         beat.cancel()
+        warm.cancel()
         await asyncio.gather(beat, return_exceptions=True)
         try:
             await rt.close()

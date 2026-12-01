@@ -46,6 +46,7 @@ import base64
 import collections
 import dataclasses
 import functools
+import importlib
 import inspect
 import ipaddress
 import json
@@ -781,7 +782,10 @@ async def ensure_installed(wait_s=DOWNLOAD_WAIT_S):
     s = _shared()
     if s["ready"]:
         return ""
-    if s["download"] is None and _installed() and _elsewhere(*_download_files()) is None:
+    # off the event loop: its first import of camoufox loads numpy's c extension, and that load stood the
+    # whole process still for 27 to 30 minutes twice, a search_many answering after 1,610 s (stacks in
+    # weltsuche.log, 2026-12-01)
+    if s["download"] is None and await asyncio.to_thread(_installed) and _elsewhere(*_download_files()) is None:
         s["ready"] = True
         return ""
     if s["download"] is None or (s["download"].done() and s["download"].exception()):
@@ -887,7 +891,9 @@ async def _browser(rt, deadline):
         if failed and time.monotonic() - failed[0] < START_RETRY_S:
             raise BrowserError(failed[1])
         if s["starting"] is None:
-            from camoufox.async_api import AsyncCamoufox  # lazy: start-up time
+            # imported off the event loop, as _installed is (ensure_installed)
+            camoufox_api = await asyncio.to_thread(importlib.import_module, "camoufox.async_api")
+            AsyncCamoufox = camoufox_api.AsyncCamoufox
             await asyncio.to_thread(_cache_gpu_probe, Path(rt.http.cookie_dir).parent / "browser-gpu.json")
             cm = AsyncCamoufox(headless=True, humanize=False, block_webrtc=True, i_know_what_im_doing=True,
                                os=_host_os(), enable_cache=True, firefox_user_prefs=PREFS)

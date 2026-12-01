@@ -377,14 +377,14 @@ def test_a_referer_and_the_final_url_show_no_secret_parameter(tmp_path, monkeypa
 
 
 def test_json_nested_deeper_than_a_walk_goes_is_neither_shown_nor_replayed():
-    # python's json reads 2,000 levels that a recursive walk of them does not
-    deep = "[" * 2000 + '"' + JWT + '"' + "]" * 2000
+    # json deeper than a reply can carry (pydantic's serializer stops near 98 levels)
+    deep = "[" * 120 + '"' + JWT + '"' + "]" * 120
     entry = _entry("https://e.org/api", {"content-type": "application/json"}, body=deep, answer=deep.encode(),
                    ctype="application/json")
     call = inspect_tool._call(1, entry, [], "s", "", inspect_tool._Vault())
     assert (call.request_body, call.json_keys, call.json_excerpt) == ("(a body nested too deep to look through)",
                                                                       ["[1 items]"], "")
-    assert "body" not in call.replay and "json_body" not in call.replay
+    assert "body" not in call.replay and "json_body" not in call.replay and JWT not in call.model_dump_json()
     assert call.withheld == ["request body: nested too deep to look through for secrets; not shown and not in the "
                              "replay", "json answer: nested too deep to look through for secrets; no excerpt"]
     # past python's json reader (100,000 levels) the body is read as text, its token taken out

@@ -44,7 +44,7 @@ from xml.etree import ElementTree
 
 from selectolax.lexbor import LexborHTMLParser
 
-from . import ocr
+from . import jsonshape, ocr
 from .text import decode_html, visible_text
 
 # sitemaps.org caps one sitemap at 50 mib uncompressed; feeds get the same
@@ -450,8 +450,8 @@ def _loads(text):
     JSON.parse("...") string) or one nested past the parser's recursion
     limit costs that block only, never the rest of the page's data."""
     try:
-        return json.loads(text, strict=False)
-    except (ValueError, RecursionError):
+        return jsonshape.read(text, strict=False)
+    except ValueError:
         return _MISS
 
 
@@ -514,10 +514,10 @@ def structured(html, part_chars=20000, json_chars=None):
                 if m.start() < end or m.group(1) in embedded:
                     continue
                 try:
-                    embedded[m.group(1)], end = _DECODER.raw_decode(body, m.end())
+                    embedded[m.group(1)], end = jsonshape.raw_read(body, m.end(), _DECODER)
                 except json.JSONDecodeError as e:
                     end = e.pos  # a javascript value, not json: see _loads
-                except (ValueError, RecursionError):
+                except ValueError:
                     continue
     title = tree.css_first("title")
     if title is not None and title.text().strip():
@@ -2986,8 +2986,8 @@ def _ipynb(data, out, notes, content_type):
     with the kernel's language, each output after its cell (text, results,
     errors), cut at NOTEBOOK_OUTPUT_CHARS."""
     try:
-        nb = json.loads(data)
-    except (ValueError, RecursionError) as e:
+        nb = jsonshape.read(data)
+    except ValueError as e:
         raise DocumentError(f"not a notebook: its json does not parse ({e})") from e
     if not isinstance(nb, dict):
         raise DocumentError("not a notebook: no json object")

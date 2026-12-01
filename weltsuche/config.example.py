@@ -279,6 +279,16 @@ ENGINE_SETS = {
                  "fr": ["amazon", "ebay", "idealo"], "it": ["amazon", "ebay", "idealo"], "es": ["amazon", "ebay", "idealo"]},
 }
 
+# the discussion lane: engines a search of the default engines (no `engines`
+# named, no sites or file type) asks too, with the same query and within the
+# same deadlines, per language ("*" is the fallback). its first results keep
+# 2 discussions (reddit, hacker news, stack exchange, forum threads) when the
+# lane found any. the default engines gave shops and vendor guides for
+# "semax oxytocin nasal spray", and reddit's own search had the thread that
+# tested ten peptide nasal sprays 4th (2026-12-01). research's "experience"
+# angle asks these engines too. [] for a language, or {"*": []}, turns it off.
+DISCUSSION_ENGINES = {"*": ["reddit"]}
+
 # site engines: one site, or a group of sites, searched through a web
 # engine's index with site: restrictions, for sites whose own search is
 # closed to plain clients. name -> (carrying engine, [domains]). a group is

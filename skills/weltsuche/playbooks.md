@@ -63,6 +63,10 @@ to a plain client. measured 2026-11-24; sites change.
 - amazon `price_asc` lists accessories first: give `price_min`.
 - kleinanzeigen's paid top ads come first in every order: skip them when
   sorting by price or date.
+- reviews and reports of a product, supplement or tool: its names find
+  shops; search the category too ("best <category> <year>", "<category>
+  review", "<category> reddit") in the same call. see "stretch the query"
+  in SKILL.md.
 
 ## science and medicine
 

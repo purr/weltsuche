@@ -55,7 +55,7 @@ from curl_cffi.requests.exceptions import RequestException
 from pydantic import BaseModel, Field
 from selectolax.parser import HTMLParser
 
-from . import fetch, net, search
+from . import fetch, jsonshape, net, search
 from .engines.common import answer_shape, plain, query_tokens
 from .engines.openalex import LIMITS as OPENALEX_LIMITS
 from .engines.openalex import NAME as OPENALEX
@@ -369,8 +369,8 @@ def page_meta(html):
                             if scheme == "doi" or doi_in(c)), "")
     for script in tree.css('script[type="application/ld+json"]'):
         try:
-            data = json.loads(script.text() or "")
-        except (ValueError, RecursionError):
+            data = jsonshape.read(script.text() or "")
+        except ValueError:
             continue
         for art in _scholarly(data):
             authors = art.get("author") or []

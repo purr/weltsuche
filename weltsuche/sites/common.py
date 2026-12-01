@@ -1,7 +1,6 @@
 """what the site modules share: requests, answers, the data a page carries for its scripts, route types."""
 
 import html as htmllib
-import json
 import math
 import re
 import time
@@ -13,7 +12,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 from curl_cffi.requests.exceptions import RequestException
 from selectolax.parser import HTMLParser
 
-from .. import net
+from .. import jsonshape, net
 from ..models import Page
 from ..text import decode_html
 
@@ -234,10 +233,10 @@ async def _vetted_json(rt, url, lang, *, spaced=True, listing=False):
     if cut:
         raise ApiError(f"the answer is incomplete ({cut})")
     try:
-        out = json.loads(body)
-    # RecursionError: json nested past python's reader (200,000 [ in a row),
-    # which failed as a weltsuche bug (review 2026-11-25)
-    except (ValueError, RecursionError) as e:
+        out = jsonshape.read(body)
+    # TooDeep: json nested past the reader (200,000 [ in a row), which
+    # failed as a weltsuche bug (review 2026-11-25)
+    except ValueError as e:
         raise ApiError(f"http 200 but not json ({resp.headers.get('content-type') or 'no content type'})") from e
     if listing:
         if not isinstance(out, (dict, list)):
@@ -286,8 +285,8 @@ def json_scripts(html):
             break  # no script after this one is closed either
         at = end + len("</script>")
         try:
-            out.append(json.loads(html[m.end():end]))
-        except (ValueError, RecursionError):
+            out.append(jsonshape.read(html[m.end():end]))
+        except ValueError:
             continue  # a script of that type holding something else (or nested past the reader): not data
     return out
 
@@ -322,9 +321,9 @@ def _js_value(html, marker):
     if start < 0:
         return None
     try:
-        value, _ = json.JSONDecoder().raw_decode(html, start)
-    except (ValueError, RecursionError):
-        return None  # RecursionError: nested past python's json reader, as in json_scripts
+        value, _ = jsonshape.raw_read(html, start)
+    except ValueError:
+        return None  # TooDeep: nested past the json reader, as in json_scripts
     return value
 
 

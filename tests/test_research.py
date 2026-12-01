@@ -24,11 +24,11 @@ def _reply(q, urls):
 
 
 @pytest.fixture(autouse=True)
-def no_widening(request, monkeypatch):
-    """the searches of these tests are thin on purpose; widening (its own
-    tests below) would ask their stand-in searches a second time."""
-    if "widen" not in request.node.name:
-        monkeypatch.setattr(research_mod, "WIDEN_BELOW", 0)
+def no_angles(request, monkeypatch):
+    """the searches of these tests are thin on purpose; the angles (their own
+    tests below) would ask the engines past their stand-in searches."""
+    if "widen" not in request.node.name and "angle" not in request.node.name:
+        monkeypatch.setattr(research_mod, "ANGLE_SEARCHES", 0)
 
 
 def test_research_pick_round_robin_and_caps():
@@ -1153,22 +1153,26 @@ def test_research_widens_a_thin_search_with_the_deep_set(monkeypatch):
     asked = []
 
     async def searches(rt, queries, concurrency=8, deadline=None):
-        asked.append([(q.query, q.engines) for q in queries])
-        if queries[0].engines == ["deep"]:
-            return [SearchReply(query=q.query, lang="en", region="", engines=[], summary="2 results",
-                                results=[Hit(title="a", url="https://a.org/1"), Hit(title="c", url="https://c.org/3")])
-                    for q in queries]
-        return [SearchReply(query=q.query, lang="en", region="", engines=[], summary="1 results",
+        return [SearchReply(query=q.query, lang="ja", region="", engines=[], summary="1 results",
                             results=[Hit(title="a", url="https://a.org/1")] if q.query == "thin" else
                             [Hit(title=f"h{n}", url=f"https://h.org/{n}") for n in range(5)])
                 for q in queries]
 
+    async def one(rt, query, lang=None, region=None, engines_arg=None, *args, **kwargs):
+        asked.append((query, engines_arg))
+        return SearchReply(query=query, lang="ja", region="", engines=[], summary="2 results",
+                           results=[Hit(title="a", url="https://a.org/1"), Hit(title="c", url="https://c.org/3")])
+
     monkeypatch.setattr(search, "search_many", searches)
+    monkeypatch.setattr(search, "search", one)
     rt = SimpleNamespace(config=config())
     r = run(research_mod.research(rt, [Query(query="thin"), Query(query="full"), Query(query="named", engines=["code"])],
                                   read=0))
-    # only the thin search of the default engines is widened, by what the deep set adds
-    assert asked[1] == [("thin", ["deep"])]
+    # only the thin search of the default engines is widened, by what the deep set adds; japanese has no angle
+    # words, so the deep set is its only angle
+    assert asked == [("thin", ["deep"])]
     assert [h.url for h in r.searches[0].results] == ["https://a.org/1", "https://c.org/3"]
-    assert r.searches[0].summary.endswith("widened: 1 results were few, so the deep set was asked too and gave 1 more")
-    assert len(r.searches[1].results) == 5 and "widened" not in r.searches[2].summary
+    assert r.searches[0].summary.endswith(
+        "angles: 'thin' (the deep set, as 1 results were few): 2 results; 1 of the first 2 results came from them "
+        "(reciprocal rank fusion, this search's own first)")
+    assert len(r.searches[1].results) == 5 and "angles" not in r.searches[1].summary + r.searches[2].summary
