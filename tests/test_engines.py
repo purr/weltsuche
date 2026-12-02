@@ -86,7 +86,7 @@ def test_a_carrier_that_ignores_site_hands_the_query_on(monkeypatch):
 def paced(floor):
     """the turns of an engine whose searches go `floor` seconds apart before
     any strike, as the example config paces them."""
-    return state.Pacing(floor, 300.0, 10)
+    return state.Pacing(floor, 300.0, 10, 100)
 
 
 def test_site_queries_and_every_search_take_their_own_turns(monkeypatch):
@@ -671,7 +671,8 @@ def test_a_rate_limit_rests_the_engine_and_paces_its_next_searches(monkeypatch, 
     assert len(calls) == 1 and not status.ok
     assert status.note.startswith("not sent: the searches of fake go out 4s apart (paced up from 2s after 1 rate "
                                   "limit or block), and the queue has no turn within the 3s left")
-    assert run(store.paces()) == {"fake": state.Pace(4.0, 2.0, 1, 0, "rate limited: http 429 from https://fake.org/s")}
+    assert run(store.paces()) == {"fake": state.Pace(4.0, 2.0, 1, 0, "rate limited: http 429 from https://fake.org/s",
+                                                       2.0)}
     # the rest itself is the server's number, named as a rate limit
     run(store.open("fake", 60, engines_mod._limit_reason(net.RateLimited("http 429 from https://fake.org/s", 60))))
     assert run(store.status("fake"))[:2] == (True, "rate limited: http 429 from https://fake.org/s")
@@ -682,7 +683,7 @@ def test_a_server_error_rests_the_engine_but_leaves_its_pace(monkeypatch, store)
     cfg = config(ENGINE_GAP_S=2.0, SEARCH_ENGINE_DEADLINE_S=3)
     _, status = run(engines_mod.run("fake", None, store, NullCache(), cfg, "tokio runtime", "en", "us", 5))
     assert not status.ok and status.note.startswith("server error, resting 0s")
-    assert run(store.pace("fake searches")) == state.Pace(2.0, 2.0, 0, 0, "")
+    assert run(store.pace("fake searches")) == state.Pace(2.0, 2.0, 0, 1, "", 2.0)
     assert run(store.paces()) == {}
 
 

@@ -605,7 +605,7 @@ async def _refocused(rt, request, page, query, title, wait=REFOCUS_WAIT_S):
 
 
 # the engines that serve another engine's index (their modules' docstrings)
-SERVES_INDEX_OF = {"startpage": "google", "duckduckgo": "bing", "yahoo": "bing"}
+SERVES_INDEX_OF = {"startpage": "google", "ecosia": "google", "duckduckgo": "bing", "yahoo": "bing"}
 
 
 async def _fast_engines(rt, lang, region):

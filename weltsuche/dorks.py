@@ -584,9 +584,12 @@ DIALECTS = {
                                       "measured 2026-11-24"}),
 }
 DIALECTS["naver_blog"] = DIALECTS["naver"]
+# google's results through ecosia: filetype: and quotes held, site: and -site: answered http 403 (2026-12-01)
+DIALECTS["ecosia"] = Dialect(ops={"filetype": "filetype"}, minus_site=False,
+                             why={"site": "measured 2026-12-01: site: and -site: answered http 403"})
 
 # the web engines explain() reports on, in this order
-WEB_ENGINES = ("startpage", "google", "duckduckgo", "brave", "bing", "yahoo", "yandex", "baidu", "so360", "naver",
+WEB_ENGINES = ("startpage", "google", "ecosia", "duckduckgo", "brave", "bing", "yahoo", "yandex", "baidu", "so360", "naver",
                "daum", "seznam", "marginalia", "wikipedia")
 
 

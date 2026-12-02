@@ -327,10 +327,12 @@ class Rest(BaseModel):
 class Paced(BaseModel):
     """an engine whose searches go wider apart than their floor after rate
     limits or blocks (state.py's pacing): the gap now, the floor it came up
-    from, the strikes since it stood there, the last one's reason."""
+    from, the gap easing stops at (learned from the last strike), the
+    strikes since it stood at its floor, the last one's reason."""
     name: str
     gap_s: int
     floor_s: int
+    learned_s: int
     strikes: int
     reason: str = ""
 

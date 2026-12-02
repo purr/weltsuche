@@ -53,8 +53,9 @@ else:
 
 log = logging.getLogger("weltsuche.state")
 
-# 1 was state.json; a state.db of another version is discarded on open
-STATE_VERSION = 2
+# 1 was state.json; a state.db of another version is discarded on open. 3 added
+# buckets.learned
+STATE_VERSION = 3
 CACHE_VERSION = 1
 
 # page fetches space requests per host, which adds a bucket per site ever
@@ -99,6 +100,7 @@ _BUCKETS = """create table if not exists buckets(
     doublings integer not null default 0,
     streak integer not null default 0,
     strikes integer not null default 0,
+    learned integer not null default 0,
     strike text not null default '')"""
 
 
@@ -117,23 +119,28 @@ def turns(name):
 class Pacing(NamedTuple):
     """how the turns of a bucket go (engines._spaced passes it to reserve as
     the gap): `floor` seconds apart while no strike came, twice as far for
-    each strike, at most `ceiling` (never under `floor`); `ease_after` turns
-    in a row without a strike halve the gap again."""
+    each strike, at most `ceiling` (never under `floor`); every
+    `ease_after` turns since the last strike halve the gap again, down to the
+    learned gap (buckets.learned: twice the gap a strike came at after turns
+    had gone out at it), and every `settle_after` turns since the last strike
+    at that gap halve it and the learned gap once more."""
     floor: float
     ceiling: float
     ease_after: int
+    settle_after: int
 
 
 class Pace(NamedTuple):
     """a paced bucket as status shows it: the gap its turns keep now, the
     floor it came up from, the strikes since it stood at its floor, the
-    turns claimed since its last strike or ease, and the last strike's
-    reason."""
+    turns claimed since its last strike, the last strike's reason, and the
+    learned gap easing stops at."""
     gap_s: float
     floor_s: float
     strikes: int
     streak: int
     reason: str
+    learned_s: float
 
 
 def _top(floor, ceiling):
@@ -143,6 +150,11 @@ def _top(floor, ceiling):
 
 def _paced(floor, ceiling, doublings):
     return max(floor, min(ceiling, floor * 2 ** doublings))
+
+
+def _pace_of(floor, ceiling, doublings, strikes, streak, strike, learned):
+    """the Pace of a bucket's row."""
+    return Pace(_paced(floor, ceiling, doublings), floor, strikes, streak, strike, _paced(floor, ceiling, learned))
 
 
 def _retry_sharing(action, path):
@@ -328,6 +340,11 @@ class Breakers:
             except (sqlite3.DatabaseError, OSError) as e:
                 if getattr(e, "sqlite_errorname", "") in ("SQLITE_NOTADB", "SQLITE_CORRUPT"):
                     self._set_aside(e)
+                elif isinstance(e, sqlite3.OperationalError) and self._db is not None:
+                    # a process of another STATE_VERSION may have rebuilt the file under this connection (no such
+                    # column): the next use connects again and checks the version anew
+                    self._db.close()
+                    self._db = None
                 log.warning("state: %s: could not use it for %s (%s: %s); going ahead without it", self.path.name,
                             what, type(e).__name__, e)
             return fallback
@@ -387,15 +404,22 @@ class Breakers:
         """double the gap of `bucket`'s turns: its engine met a rate limit or
         a block. a bucket that takes no paced turns (a host fetch reads, a
         frontend instance) has no floor and is left as it is."""
-        row = db.execute("select floor, ceiling, doublings, strikes from buckets where name = ? and floor > 0",
-                         (bucket,)).fetchone()
+        row = db.execute("select floor, ceiling, doublings, strikes, streak, learned from buckets "
+                         "where name = ? and floor > 0", (bucket,)).fetchone()
         if row is None:
             return
-        floor, ceiling, doublings, strikes = row
-        db.execute("update buckets set doublings = ?, streak = 0, strikes = ?, strike = ? where name = ?",
-                   (min(doublings + 1, _top(floor, ceiling)), strikes + 1, reason[:300], bucket))
-        log.info("pace: %s now %.0fs apart after %d strikes (%s)", bucket,
-                 _paced(floor, ceiling, min(doublings + 1, _top(floor, ceiling))), strikes + 1, reason[:120])
+        floor, ceiling, doublings, strikes, streak, learned = row
+        doubled = min(doublings + 1, _top(floor, ceiling))
+        # a strike after other turns went out since the last one: this gap is too short for the address, and
+        # easing stops one doubling above it. google refused a vpn address 80 minutes long, then took 37 searches
+        # in 8 minutes while ten in a row halved the gap from 16 s to 2 s each time, and struck again
+        # (2026-12-01). a strike on the first turn after one says the address is refused, whatever the gap
+        if streak > 1:
+            learned = doubled
+        db.execute("update buckets set doublings = ?, learned = ?, streak = 0, strikes = ?, strike = ? "
+                   "where name = ?", (doubled, learned, strikes + 1, reason[:300], bucket))
+        log.info("pace: %s now %.0fs apart after %d strikes (%s)", bucket, _paced(floor, ceiling, doubled),
+                 strikes + 1, reason[:120])
 
     def _reserve(self, name, gap, limit=None):
         """claim the next request slot of `name`, at least `gap` seconds after
@@ -408,16 +432,16 @@ class Breakers:
 
         `gap` may be a Pacing (engines._spaced's turns): the gap is then its
         floor doubled once for each strike the bucket's breaker recorded, and
-        each turn claimed counts toward the run of `ease_after` that halves
-        it again."""
+        each turn claimed counts toward the `ease_after` and `settle_after`
+        turns that halve it again."""
         pacing = gap if isinstance(gap, Pacing) else None
 
         def change(db):
             now = time.time()
             with _transaction(db):
-                row = db.execute("select last_request, doublings, streak, strikes from buckets where name = ?",
-                                 (name,)).fetchone()
-                last, doublings, streak, strikes = row or (0.0, 0, 0, 0)
+                row = db.execute("select last_request, doublings, streak, strikes, learned from buckets "
+                                 "where name = ?", (name,)).fetchone()
+                last, doublings, streak, strikes, learned = row or (0.0, 0, 0, 0, 0)
                 step = gap if pacing is None else _paced(pacing.floor, pacing.ceiling, doublings)
                 slot = max(now, last + step)
                 if limit is not None and slot - now > limit:
@@ -426,19 +450,23 @@ class Breakers:
                     db.execute("insert into buckets(name, last_request) values(?, ?) on conflict(name) do update "
                                "set last_request = excluded.last_request", (name, slot))
                 else:
-                    doublings = min(doublings, _top(pacing.floor, pacing.ceiling))
-                    streak = streak + 1 if doublings else 0
-                    if doublings and streak >= pacing.ease_after:
-                        doublings, streak = doublings - 1, 0
+                    top = _top(pacing.floor, pacing.ceiling)
+                    doublings, learned = min(doublings, top), min(learned, top)
+                    streak += 1
+                    if doublings > learned and streak % pacing.ease_after == 0:
+                        doublings -= 1
+                    elif 0 < doublings == learned and streak % pacing.settle_after == 0:
+                        # a long run at the learned gap: the address may have changed (a new vpn exit)
+                        doublings, learned = doublings - 1, learned - 1
                     if not doublings:
                         strikes = 0
-                    db.execute("insert into buckets(name, last_request, floor, ceiling, doublings, streak, strikes) "
-                               "values(?, ?, ?, ?, ?, ?, ?) on conflict(name) do update set "
+                    db.execute("insert into buckets(name, last_request, floor, ceiling, doublings, streak, strikes, "
+                               "learned) values(?, ?, ?, ?, ?, ?, ?, ?) on conflict(name) do update set "
                                "last_request = excluded.last_request, floor = excluded.floor, "
                                "ceiling = excluded.ceiling, doublings = excluded.doublings, streak = excluded.streak, "
-                               "strikes = excluded.strikes, strike = case when excluded.strikes = 0 then '' "
-                               "else buckets.strike end",
-                               (name, slot, pacing.floor, pacing.ceiling, doublings, streak, strikes))
+                               "strikes = excluded.strikes, learned = excluded.learned, "
+                               "strike = case when excluded.strikes = 0 then '' else buckets.strike end",
+                               (name, slot, pacing.floor, pacing.ceiling, doublings, streak, strikes, learned))
                 db.execute("delete from buckets where name != ? and open_until <= ? and last_request < ?",
                            (name, now, now - BUCKET_IDLE_S))
             return slot
@@ -462,7 +490,9 @@ class Breakers:
                 if row is None or abs(row[0] - slot) > SLOT_MATCH_S:
                     return
                 step = gap if pacing is None else _paced(pacing.floor, pacing.ceiling, row[1])
-                db.execute("update buckets set last_request = ? where name = ?", (row[0] - step, name))
+                # the turn never went out: it counts toward no ease and teaches no strike
+                db.execute("update buckets set last_request = ?, streak = max(0, streak - 1) where name = ?",
+                           (row[0] - step, name))
 
         self._use(change, f"giving back a request slot of {name}", None)
 
@@ -483,22 +513,18 @@ class Breakers:
 
     def _pace(self, name):
         """the Pace of the turns bucket `name`; None when it takes no paced turns."""
-        row = self._use(lambda db: db.execute("select floor, ceiling, doublings, strikes, streak, strike from buckets "
-                                              "where name = ? and floor > 0", (name,)).fetchone(),
+        row = self._use(lambda db: db.execute("select floor, ceiling, doublings, strikes, streak, strike, learned "
+                                              "from buckets where name = ? and floor > 0", (name,)).fetchone(),
                         f"the pace of {name}", None)
-        if row is None:
-            return None
-        floor, ceiling, doublings, strikes, streak, strike = row
-        return Pace(_paced(floor, ceiling, doublings), floor, strikes, streak, strike)
+        return None if row is None else _pace_of(*row)
 
     def _paces(self):
         """{breaker: Pace} of the breakers whose turns go wider than their
         floor after strikes."""
-        rows = self._use(lambda db: db.execute("select name, floor, ceiling, doublings, strikes, streak, strike "
-                                               "from buckets where floor > 0 and doublings > 0").fetchall(),
+        rows = self._use(lambda db: db.execute("select name, floor, ceiling, doublings, strikes, streak, strike, "
+                                               "learned from buckets where floor > 0 and doublings > 0").fetchall(),
                          "the paces", [])
-        return {name.removesuffix(TURNS): Pace(_paced(floor, ceiling, doublings), floor, strikes, streak, strike)
-                for name, floor, ceiling, doublings, strikes, streak, strike in rows}
+        return {name.removesuffix(TURNS): _pace_of(*row) for name, *row in rows}
 
 
 class Cache:

@@ -143,7 +143,7 @@ def test_state_of_another_version_is_discarded(tmp_path):
     finally:
         run(b.close())
     check = sqlite3.connect(tmp_path / "state.db")
-    assert check.execute("pragma user_version").fetchone()[0] == state.STATE_VERSION == 2
+    assert check.execute("pragma user_version").fetchone()[0] == state.STATE_VERSION == 3
     check.close()
 
 
@@ -169,7 +169,7 @@ def test_a_site_query_slot_past_the_deadline_is_not_claimed(breakers):
 
 # -- pacing ------------------------------------------------------------------------------
 
-BRAVE = state.Pacing(15.0, 300.0, 3)
+BRAVE = state.Pacing(15.0, 300.0, 3, 6)
 LIMIT = "rate limited: http 429 from https://search.brave.com/search"
 
 
@@ -183,14 +183,30 @@ def _turns(b, clock, gaps, pacing=BRAVE, name="brave"):
 
 
 def test_each_strike_doubles_the_gap_and_a_run_of_turns_halves_it(breakers, clock):
-    assert _turns(breakers, clock, [0, 0]) == [0.0, 15.0]
-    clock[0] += 15  # the second turn's moment
+    assert _turns(breakers, clock, [0]) == [0.0]
     breakers._open("brave", 600, LIMIT)
-    assert breakers._pace("brave searches") == state.Pace(30.0, 15.0, 1, 0, LIMIT)
+    # the first turn struck: the address was refused, the gap says nothing, nothing is learned
+    assert breakers._pace("brave searches") == state.Pace(30.0, 15.0, 1, 0, LIMIT, 15.0)
     # after the rest, the searches go 30 s apart; three turns without a strike halve it
     assert _turns(breakers, clock, [600, 0, 30, 30]) == [0.0, 30.0, 30.0, 15.0]
     assert breakers._paces() == {}
-    assert breakers._pace("brave searches") == state.Pace(15.0, 15.0, 0, 0, "")
+    assert breakers._pace("brave searches") == state.Pace(15.0, 15.0, 0, 4, "", 15.0)
+
+
+def test_a_strike_after_turns_went_out_holds_the_gap_above_it_until_a_long_run(breakers, clock):
+    assert _turns(breakers, clock, [0, 15]) == [0.0, 0.0]
+    breakers._open("brave", 0, LIMIT)
+    # 15 s struck after a turn had gone out at it: 30 s now and learned
+    assert breakers._pace("brave searches")[::5] == (30.0, 30.0)
+    breakers._open("brave", 0, LIMIT)
+    # a strike on no turn since the last one teaches nothing new
+    assert breakers._pace("brave searches")[::5] == (60.0, 30.0)
+    # three turns halve 60 s down to the learned 30 s, and the gap holds there
+    _turns(breakers, clock, [100, 100, 100, 100, 100])
+    assert breakers._pace("brave searches")[::5] == (30.0, 30.0)
+    # the sixth turn since the strike halves it and the learned gap once more
+    _turns(breakers, clock, [100])
+    assert breakers._pace("brave searches")[::5] == (15.0, 15.0)
 
 
 def test_a_block_strikes_a_server_error_or_a_network_fault_does_not(breakers, clock):
@@ -214,7 +230,7 @@ def test_the_gap_stops_at_the_ceiling_and_one_ease_brings_it_under(breakers, clo
 
 
 def test_the_floor_holds_under_a_lower_ceiling(breakers, clock):
-    pacing = state.Pacing(600.0, 300.0, 3)
+    pacing = state.Pacing(600.0, 300.0, 3, 6)
     assert _turns(breakers, clock, [0, 0], pacing) == [0.0, 600.0]
     clock[0] += 600
     breakers._open("brave", 0, LIMIT)
@@ -274,10 +290,35 @@ def test_a_slot_given_back_is_claimed_again_unless_a_later_one_was(breakers, clo
 
 
 def test_a_paced_slot_given_back_steps_back_by_its_paced_gap(breakers, clock):
-    pacing = state.Pacing(5.0, 300.0, 10)
+    pacing = state.Pacing(5.0, 300.0, 10, 100)
     run(breakers.reserve(state.turns("e"), pacing))
     run(breakers.open("e", 60, "rate limited: http 429"))
     # one strike: the turns go 10 s apart
     assert run(breakers.reserve(state.turns("e"), pacing)) == 10.0
     run(breakers.release(state.turns("e"), clock[0] + 10.0, pacing))
     assert run(breakers.reserve(state.turns("e"), pacing)) == 10.0
+
+
+def test_a_slot_given_back_teaches_a_strike_nothing(breakers, clock):
+    assert _turns(breakers, clock, [0]) == [0.0]
+    assert _turns(breakers, clock, [0]) == [15.0]
+    # the second turn waited past its search's end and was given back: only one went out
+    breakers._release(state.turns("brave"), clock[0] + 15.0, BRAVE)
+    breakers._open("brave", 0, LIMIT)
+    assert breakers._pace("brave searches")[::5] == (30.0, 15.0)
+
+
+def test_a_store_rebuilt_by_another_version_is_connected_again(tmp_path, breakers, clock):
+    assert _turns(breakers, clock, [0]) == [0.0]
+    # a process of the version before rebuilds the file without buckets.learned under this connection
+    old = sqlite3.connect(tmp_path / "state.db", isolation_level=None)
+    old.execute("drop table buckets")
+    old.execute("create table buckets(name text primary key, open_until real not null default 0, "
+                "reason text not null default '', last_request real not null default 0)")
+    old.execute("pragma user_version = 2")
+    old.close()
+    # the use that meets it goes ahead without the store; the next one rebuilds it and paces again
+    assert _turns(breakers, clock, [0]) == [0.0]
+    assert _turns(breakers, clock, [0, 0]) == [0.0, 15.0]
+    breakers._open("brave", 600, LIMIT)
+    assert run(breakers.status("brave"))[:2] == (True, LIMIT)

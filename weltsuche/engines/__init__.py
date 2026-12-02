@@ -77,7 +77,7 @@ from .. import browser, net, onion, state, tor
 from ..models import EngineStatus, Hit
 from ..text import excerpt, visible_text
 from . import (ahmia, airbnb, amazon, arxiv, baidu, bing, brave, codeberg, crates, crossref, csdn, darksearch, daum,
-               duckduckgo, ebay, geizhals, github, github_code, gitlab, google, grepapp, hackernews, habr, idealo,
+               duckduckgo, ebay, ecosia, geizhals, github, github_code, gitlab, google, grepapp, hackernews, habr, idealo,
                juejin, kleinanzeigen,
                marginalia, naver, naver_blog, notevil, npm, openalex, pubmed, qiita, reddit, semanticscholar, seznam,
                so360, stackexchange, startpage, v2ex, velog, wikipedia, yahoo, yandex, zenn)
@@ -93,7 +93,7 @@ log = logging.getLogger("weltsuche.engines")
 
 # every engine module by its NAME
 MODULES = {m.NAME: m for m in (
-    duckduckgo, bing, brave, startpage, google, yahoo, marginalia, baidu, so360, yandex, naver, naver_blog, daum,
+    duckduckgo, bing, brave, startpage, google, ecosia, yahoo, marginalia, baidu, so360, yandex, naver, naver_blog, daum,
     seznam, wikipedia,
     github, github_code, grepapp, codeberg, gitlab, gitflic, npm, crates,
     hackernews, reddit, stackexchange, qiita, zenn, juejin, csdn, v2ex, habr, velog,
@@ -252,7 +252,8 @@ def _pacing(config, mod, breaker, engine):
         return None
     floor = max(config.ENGINE_GAPS.get(breaker) or config.ENGINE_GAPS.get(engine) or 0.0,
                 float(config.ENGINE_GAP_S if own is None else own))
-    return state.Pacing(floor, float(config.PACING_MAX_GAP_S), int(config.PACING_EASE_AFTER))
+    return state.Pacing(floor, float(config.PACING_MAX_GAP_S), int(config.PACING_EASE_AFTER),
+                        int(config.PACING_SETTLE_AFTER))
 
 
 async def _spaced(breakers, config, mod, breaker, site_query, end, engine=None):

@@ -221,14 +221,19 @@ def test_the_web_angles_fall_back_to_a_slower_engine_and_say_when_every_one_rest
 
     monkeypatch.setattr(search, "search_many", searches)
     monkeypatch.setattr(search, "search", one)
-    # google, startpage and yahoo rest, duckduckgo is paced up: duckduckgo and brave (wider apart) still serve
+    # google, startpage and yahoo rest, duckduckgo is paced up: ecosia carries google's index, then duckduckgo
     resting = {"google": "429", "startpage": "captcha", "yahoo": "reset"}
     rt = SimpleNamespace(config=config(), breakers=OpenBreakers(resting, paced={"duckduckgo"}))
+    run(research_mod.research(rt, [Query(query=query)], read=0))
+    assert asked[0][1] == ["ecosia", "duckduckgo"]
+    asked.clear()
+    # ecosia rests too: duckduckgo and brave (wider apart) still serve
+    rt = SimpleNamespace(config=config(), breakers=OpenBreakers({**resting, "ecosia": "x"}, paced={"duckduckgo"}))
     run(research_mod.research(rt, [Query(query=query)], read=0))
     assert asked[0][1] == ["duckduckgo", "brave"]
     asked.clear()
     rt = SimpleNamespace(config=config(), breakers=OpenBreakers(
-        {**resting, "duckduckgo": "x", "brave": "x"}))
+        {**resting, "ecosia": "x", "duckduckgo": "x", "brave": "x"}))
     r = run(research_mod.research(rt, [Query(query=query)], read=0))
     assert [e for _, e in asked] == [["reddit"]]
     assert f"'best peptide nasal sprays {datetime.date.today().year}' (no engine): not asked: every engine for it " \

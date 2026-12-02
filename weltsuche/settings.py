@@ -193,8 +193,9 @@ def config_faults(config):
     if not isinstance(config.SEARXNG_MAX_INSTANCES, int) or config.SEARXNG_MAX_INSTANCES < 1:
         faults.append("SEARXNG_MAX_INSTANCES must be a whole number >= 1")
     # a count of searches: 2.5 would ease after the third, unsaid
-    if not isinstance(config.PACING_EASE_AFTER, int) or config.PACING_EASE_AFTER < 1:
-        faults.append("PACING_EASE_AFTER must be a whole number >= 1")
+    for key in ("PACING_EASE_AFTER", "PACING_SETTLE_AFTER"):
+        if not isinstance(getattr(config, key), int) or getattr(config, key) < 1:
+            faults.append(f"{key} must be a whole number >= 1")
     if tor.setup_fault(config.TOR):
         faults.append(tor.setup_fault(config.TOR))
     if config.SAFE_SEARCH not in SAFE_SEARCH:

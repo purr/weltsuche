@@ -192,12 +192,13 @@ def test_check_names_the_ocr_engine(tmp_path, monkeypatch, capsys):
 def test_status_names_an_engine_paced_wider_than_its_floor(tmp_path, bare_root, no_cap, capsys):
     bare_root()
     b = state.Breakers(tmp_path / "state.json")
-    b._reserve(state.turns("brave"), state.Pacing(15.0, 300.0, 10))
+    b._reserve(state.turns("brave"), state.Pacing(15.0, 300.0, 10, 100))
     b._open("brave", 0, "rate limited: http 429 from https://search.brave.com/search")
     b._close()
     assert app.run(["--data", str(tmp_path), "status"]) == app.OK
     line = next(line for line in capsys.readouterr().out.splitlines() if "brave paced" in line)
-    assert line.split(None, 3)[3] == ("searches 30s apart, up from 15s after 1 rate limit or block (0 searches "
+    assert line.split(None, 3)[3] == ("searches 30s apart (at least 15s for now), up from 15s after 1 rate limit or "
+                                      "block (0 searches "
                                       "since); last: rate limited: http 429 from https://search.brave.com/search")
 
 

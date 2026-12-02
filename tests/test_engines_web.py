@@ -19,7 +19,7 @@ import pytest
 from curl_cffi.requests.exceptions import DNSError
 
 from tests.helpers import GN_ID, GN_LINK, PAGES, Http, JsonResp, QueueHttp, config, resp, run
-from weltsuche import anubis, net
+from weltsuche import anubis, dorks, net
 from weltsuche import engines as engines_mod
 from weltsuche.engines import (
     baidu,
@@ -31,6 +31,7 @@ from weltsuche.engines import (
     common,
     daum,
     duckduckgo,
+    ecosia,
     google_news,
     marginalia,
     naver,
@@ -411,6 +412,31 @@ def test_ddg_reads_its_results_page():
     assert hits[0]["title"] == "Erdafitinib or Chemotherapy in Advanced or Metastatic Urothelial ..."
     # the query's words come in <b> elements: "<b>phase</b> <b>3</b>" keeps its spaces
     assert hits[0]["snippet"].startswith("We conducted a global phase 3 trial of erdafitinib as compared with")
+
+
+# -- ecosia ------------------------------------------------------------------------------
+
+def test_ecosia_reads_its_results_page():
+    # "peptide nasal spray forum" (2026-12-01): three of its ten google results, icons and element ids taken out
+    hits = ecosia.parse(page("ecosia/results.html"))
+    assert [h["url"] for h in hits] == ["https://cetaf.org/oxytocin-peptide-forum-spot/",
+                                        "https://pmc.ncbi.nlm.nih.gov/articles/PMC9502087/",
+                                        "https://cetaf.org/stg-peptide-forum-page/"]
+    assert hits[0]["title"] == "oxytocin peptide forum - CETAF"
+    assert hits[0]["snippet"].startswith("Oct 14, 2026 ... ... nasal sprays and subcutaneous injections.")
+    # a page without results keeps its mainline; a full page without one is drift
+    assert ecosia.parse('<div data-test-id="mainline"></div>' + " " * 6000) == []
+    with pytest.raises(ParseError):
+        ecosia.parse("<html><body>" + "<p>a cloudflare page</p>" * 400 + "</body></html>")
+
+
+def test_ecosia_is_sent_no_site_operator_and_its_hits_are_filtered():
+    # site: and -site: answered http 403 (2026-12-01)
+    sent = dorks.rewrite("peptide spray site:reddit.com -site:x.org filetype:pdf", "ecosia")
+    assert sent.query == "peptide spray filetype:pdf" and sent.sites == ["reddit.com"] and sent.exclude_sites == ["x.org"]
+    http = Http(resp(200, page("ecosia/results.html"), ecosia.URL))
+    assert len(run(ecosia.search(http, sent.query, "en", "us", 2))) == 2
+    assert http.sent[0][1]["params"] == {"method": "index", "q": "peptide spray filetype:pdf"}
 
 
 @pytest.mark.parametrize("query, sent", [

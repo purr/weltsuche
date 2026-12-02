@@ -467,7 +467,7 @@ def test_only_the_search_tools_escalate(monkeypatch):
     assert asked == ["startpage"] and "escalation" not in r.summary
     asked.clear()
     (r,) = run(search.search_many(rt, [Query(query="tokio runtime", lang="en", engines=["startpage"])]))
-    assert asked == ["startpage", "google", "duckduckgo", "brave", "yahoo", "bing", "wikipedia"]
+    assert asked == ["startpage", "google", "ecosia", "duckduckgo", "brave", "yahoo", "bing", "wikipedia"]
     assert [h.url for h in r.results] == ["https://bing.org/a"]
 
 
@@ -476,7 +476,7 @@ def test_every_web_engine_failed_asks_the_deep_set(monkeypatch):
     _engines(monkeypatch, answer={"bing"}, asked=asked)
     rt = SimpleNamespace(config=config(SEARCH_ESCALATION=["deep"]), http=None, breakers=OpenBreakers(), cache=None)
     r = asyncio.run(search.search(rt, "tokio runtime", "en", None, None, 5, escalate=True))
-    assert asked == ["google", "startpage", "duckduckgo", "brave", "yahoo", "wikipedia", "bing"]
+    assert asked == ["google", "startpage", "ecosia", "duckduckgo", "brave", "yahoo", "wikipedia", "bing"]
     assert [h.url for h in r.results] == ["https://bing.org/a"] and r.results[0].engines == ["bing"]
     assert r.summary.endswith("; escalation: every web engine asked failed; escalation deep: the deep set's bing were "
                               "asked: 1 results")
@@ -489,12 +489,12 @@ _TOO_LONG = "query too long: it finds only pages holding every word; name it wit
 @pytest.mark.parametrize("engines, sent, wikipedia, step", [
     # the defaults and the deep set leave wikipedia out themselves; a search
     # of startpage alone never had it among its engines
-    (None, ["google", "startpage", "duckduckgo", "brave", "yahoo", "bing"], [_TOO_LONG],
+    (None, ["google", "startpage", "ecosia", "duckduckgo", "brave", "yahoo", "bing"], [_TOO_LONG],
      "the deep set's bing were asked: 0 results"),
-    (["deep"], ["startpage", "google", "duckduckgo", "brave", "yahoo", "bing"], [_TOO_LONG],
+    (["deep"], ["startpage", "google", "ecosia", "duckduckgo", "brave", "yahoo", "bing"], [_TOO_LONG],
      "every engine of the deep set was asked already"),
-    (["startpage"], ["startpage", "google", "duckduckgo", "brave", "yahoo", "bing"], [],
-     "the deep set's google, duckduckgo, brave, yahoo, bing were asked: 0 results")])
+    (["startpage"], ["startpage", "google", "ecosia", "duckduckgo", "brave", "yahoo", "bing"], [],
+     "the deep set's google, ecosia, duckduckgo, brave, yahoo, bing were asked: 0 results")])
 def test_the_deep_step_leaves_wikipedia_out_of_a_long_query_as_the_deep_set_does(monkeypatch, engines, sent,
                                                                                   wikipedia, step):
     asked = []
@@ -578,8 +578,8 @@ def test_an_engine_of_the_global_index_that_kept_no_hit_is_no_answer(monkeypatch
 
 
 @pytest.mark.parametrize("engines, lists, first", [
-    (None, {"google": [], "startpage": [], "duckduckgo": [], "brave": [], "yahoo": [], "wikipedia": []},
-     ["google", "startpage", "duckduckgo", "brave", "yahoo", "wikipedia"]),
+    (None, {"google": [], "startpage": [], "ecosia": [], "duckduckgo": [], "brave": [], "yahoo": [], "wikipedia": []},
+     ["google", "startpage", "ecosia", "duckduckgo", "brave", "yahoo", "wikipedia"]),
     (["github", "startpage"], {"github": ["https://github.com/o/r"], "startpage": []}, ["github", "startpage"])])
 def test_a_search_whose_web_engines_answered_with_nothing_does_not_escalate(monkeypatch, engines, lists, first):
     # no web engine kept a hit: the global index answered, empty, and that is no failure
@@ -592,7 +592,7 @@ def test_a_search_whose_web_engines_answered_with_nothing_does_not_escalate(monk
 
 _STATS = "https://stats.example.org/2019.pdf"
 _OFF = ["https://tax.example.net/form.pdf", "https://news.example.com/salt"]
-_DEEP_EN = "startpage, duckduckgo, brave, yahoo, bing, wikipedia"
+_DEEP_EN = "startpage, ecosia, duckduckgo, brave, yahoo, bing, wikipedia"
 
 
 @pytest.mark.parametrize("engine, filters, listed, results, ops", [
@@ -607,7 +607,7 @@ def test_an_engine_that_ignored_the_site_operators_on_every_hit_counts_as_failed
     _listing(monkeypatch, {engine: listed, "bing": [_STATS]}, asked)
     rt = SimpleNamespace(config=config(SEARCH_ESCALATION=["deep"]), http=None, breakers=OpenBreakers(), cache=None)
     r = run(search.search(rt, "salt intake survey", "en", None, [engine], 5, escalate=True, **filters))
-    deep = [e for e in ["startpage", "google", "duckduckgo", "brave", "yahoo", "bing", "wikipedia"] if e != engine]
+    deep = [e for e in ["startpage", "google", "ecosia", "duckduckgo", "brave", "yahoo", "bing", "wikipedia"] if e != engine]
     assert asked == [engine, *deep]
     assert [h.url for h in r.results] == results
     assert (f"; {ops} ignored by {engine}; escalation: every web engine asked failed or ignored the site operators "
@@ -620,7 +620,7 @@ def test_a_search_only_an_engine_that_ignored_site_answered_does_not_name_the_de
     r = run(search.search(rt, "salt intake survey", "en", None, ["google"], 5, sites=["stats.example.org"],
                           escalate=True))
     assert r.results == []
-    assert r.summary == ("0 results from no engine; nothing found by google; no answer from startpage, duckduckgo, brave, "
+    assert r.summary == ("0 results from no engine; nothing found by google; no answer from startpage, ecosia, duckduckgo, brave, "
                          "yahoo, bing, wikipedia (see engines); searched as 'salt intake survey "
                          "site:stats.example.org' on the web engines; 2 hits left out by the site and file type filters "
                          "(see engines); site: ignored by google; escalation: every web engine asked failed or ignored "
@@ -651,7 +651,7 @@ def test_the_summary_counts_the_hits_the_deep_step_left_out_and_who_ignored_site
     rt = SimpleNamespace(config=config(SEARCH_ESCALATION=["deep"]), http=None, breakers=OpenBreakers(), cache=None)
     r = run(search.search(rt, "salt intake survey", "en", None, None, 5, sites=["stats.example.org"], escalate=True))
     assert [h.url for h in r.results] == [_STATS]
-    assert r.summary == ("1 results from bing; no answer from google, startpage, duckduckgo, brave, yahoo, wikipedia "
+    assert r.summary == ("1 results from bing; no answer from google, startpage, ecosia, duckduckgo, brave, yahoo, wikipedia "
                          "(see engines); searched as 'salt intake survey site:stats.example.org' on the web engines; 1 hits "
                          "left out by the site and file type filters (see engines); site: ignored by bing; escalation: "
                          "every web engine asked failed; escalation deep: the deep set's bing were asked: 1 results")
@@ -728,12 +728,13 @@ def test_the_steps_run_in_order_until_searxng_answers(monkeypatch):
     # the browser first: it answered in 82 to 88% of its runs, the deep step in 5% (2026-11-27 to 11-30)
     assert order == [("browser", "startpage"), ("searxng", "tokio runtime")]
     assert [h.url for h in r.results] == ["https://docs.rs/tokio"] and r.results[0].engines == ["searxng:s.example"]
-    assert [s.engine for s in r.engines] == ["startpage", "browser:startpage", "google", "duckduckgo", "brave", "yahoo",
+    assert [s.engine for s in r.engines] == ["startpage", "browser:startpage", "google", "ecosia", "duckduckgo", "brave",
+                                             "yahoo",
                                              "bing", "wikipedia", "searxng:s.example"]
     assert r.summary.startswith("1 results from searxng:s.example; no answer from startpage, browser:startpage, "
-                                "google, duckduckgo")
+                                "google, ecosia, duckduckgo")
     assert ("; escalation browser: startpage's results page in the real browser: 0 results; escalation deep: the "
-            "deep set's google, duckduckgo, brave, yahoo, bing, wikipedia were asked: 0 results") in r.summary
+            "deep set's google, ecosia, duckduckgo, brave, yahoo, bing, wikipedia were asked: 0 results") in r.summary
     assert r.summary.endswith("; escalation searxng: 1 results from searxng:s.example")
 
 
@@ -846,12 +847,13 @@ def test_the_browser_step_passes_over_a_resting_page_and_one_another_search_rend
         return [Hit(title="tokio", url="https://tokio.rs/")], EngineStatus(engine=f"browser:{name}", ok=True, count=1)
 
     monkeypatch.setattr(engines_mod, "browser_run", fake_browser)
-    rt = _escalating_rt(config(SEARCH_ESCALATION=["browser"]), busy={"browser:duckduckgo"},
+    rt = _escalating_rt(config(SEARCH_ESCALATION=["browser"]), busy={"browser:ecosia", "browser:duckduckgo"},
                         resting={"browser:startpage": "blocked: the browser met captcha"})
     r = run(search.search(rt, "tokio", "en", None, ["startpage"], 5, escalate=True))
     assert sent == ["brave"] and [h.url for h in r.results] == ["https://tokio.rs/"]
     assert r.summary.endswith("; escalation browser: brave's results page in the real browser: 1 results; passed "
-                              "over: startpage (resting 500s), duckduckgo (rendered for another search now)")
+                              "over: startpage (resting 500s), ecosia (rendered for another search now), duckduckgo "
+                              "(rendered for another search now)")
 
 
 def test_weak_matches_are_an_answer_that_found_nothing_not_a_wall(monkeypatch):
@@ -1343,19 +1345,20 @@ def test_an_engine_asked_alone_is_waited_for_in_its_queue(queued):
 def test_the_deep_step_is_passed_over_when_its_engines_all_rest(monkeypatch):
     asked = []
     _engines(monkeypatch, answer=set(), asked=asked)
-    resting = {e: "rate limited: http 429" for e in ("google", "duckduckgo", "brave", "yahoo", "bing", "wikipedia")}
+    resting = {e: "rate limited: http 429" for e in ("google", "ecosia", "duckduckgo", "brave", "yahoo", "bing",
+                                                     "wikipedia")}
     rt = SimpleNamespace(config=config(SEARCH_ESCALATION=["deep"]), http=None, breakers=OpenBreakers(resting),
                          cache=None)
     r = run(search.search(rt, "tokio runtime", "en", None, ["startpage"], 5, escalate=True))
     assert asked == ["startpage"]
     assert r.summary.endswith("; escalation deep: passed over, every engine of the deep set not asked yet rests "
-                              "(google 500s, duckduckgo 500s, brave 500s, yahoo 500s, bing 500s, wikipedia 500s)")
+                              "(google 500s, ecosia 500s, duckduckgo 500s, brave 500s, yahoo 500s, bing 500s, wikipedia 500s)")
     # one of them up: the step asks them all
     del resting["bing"]
     rt.breakers = OpenBreakers(resting)
     asked.clear()
     run(search.search(rt, "tokio runtime", "en", None, ["startpage"], 5, escalate=True))
-    assert asked == ["startpage", "google", "duckduckgo", "brave", "yahoo", "bing", "wikipedia"]
+    assert asked == ["startpage", "google", "ecosia", "duckduckgo", "brave", "yahoo", "bing", "wikipedia"]
 
 
 # -- the discussion lane ------------------------------------------------------------------
@@ -1441,7 +1444,7 @@ def test_a_search_of_the_default_engines_asks_the_discussion_lane_and_keeps_two_
     _shops_and_threads(monkeypatch, asked)
     rt = SimpleNamespace(config=config(), http=None, breakers=OpenBreakers(), cache=None)
     r = run(search.search(rt, "semax oxytocin nasal spray", "en", None, None, 5, discuss=True))
-    assert asked == ["google", "startpage", "duckduckgo", "brave", "yahoo", "wikipedia", "reddit"]
+    assert asked == ["google", "startpage", "ecosia", "duckduckgo", "brave", "yahoo", "wikipedia", "reddit"]
     assert [h.url for h in r.results] == ["https://shop0.example/", "https://shop1.example/",
                                           "https://shop2.example/", *_THREADS]
     assert r.summary.endswith("; discussion lane: reddit asked too; 2 of the results are discussions, 2 of them "
@@ -1484,7 +1487,7 @@ def test_a_deep_pool_asks_the_paged_engines_for_all_the_results_and_cuts_late_sn
     rt = SimpleNamespace(config=config(), http=None, breakers=OpenBreakers(), cache=None)
     r = run(search.search(rt, "semax nasal spray", "en", None, None, 60, discuss=True))
     # google and reddit page on; the scraped engines stay on their first page
-    assert wanted == {"google": 60, "startpage": 10, "duckduckgo": 10, "brave": 10, "yahoo": 10, "wikipedia": 10,
+    assert wanted == {"google": 60, "startpage": 10, "ecosia": 10, "duckduckgo": 10, "brave": 10, "yahoo": 10, "wikipedia": 10,
                       "reddit": 60}
     assert len(r.results) == 60
     assert [len(h.snippet) for h in r.results[29:31]] == [300, 160]

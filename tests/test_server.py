@@ -256,13 +256,13 @@ def test_engines_status_lists_open_buckets_and_the_catalog_on_request(server):
         await rt.breakers.open("bing", 300, "captcha")
         await rt.breakers.open("amazon:amazon.de", 300, "blocked: aws waf")
         await rt.breakers.reserve("duckduckgo", 1)
-        await rt.breakers.reserve(state.turns("brave"), state.Pacing(15.0, 300.0, 10))
+        await rt.breakers.reserve(state.turns("brave"), state.Pacing(15.0, 300.0, 10, 100))
         await rt.breakers.open("brave", 0, "rate limited: http 429 from https://search.brave.com/search")
 
     asyncio.run(rest())
     got = call(mcp, "engines_status", {})
     assert "untrusted" not in got and "params" not in got and "engines" not in got
-    assert got["paced"] == [{"name": "brave", "gap_s": 30, "floor_s": 15, "strikes": 1,
+    assert got["paced"] == [{"name": "brave", "gap_s": 30, "floor_s": 15, "learned_s": 15, "strikes": 1,
                              "reason": "rate limited: http 429 from https://search.brave.com/search"}]
     by_name = {r["name"]: r for r in got["resting"]}
     assert set(by_name) == {"e.org", "bing", "amazon:amazon.de"}

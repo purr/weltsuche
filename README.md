@@ -13,7 +13,7 @@ claude plugin install weltsuche@weltsuche
 
 ## what it does
 
-- **search** google, duckduckgo, brave, bing, yahoo, startpage, wikipedia and
+- **search** google, ecosia, duckduckgo, brave, bing, yahoo, startpage, wikipedia and
   each language's own engines (baidu, so.com, yandex, naver, daum, seznam),
   merged and ranked. sets for science, medicine, pharmacology, law, news,
   video, books, code, packages and shops are one word away

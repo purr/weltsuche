@@ -534,7 +534,7 @@ def _lane_note(lane, per_engine, merged, moved, max_results):
 # engines whose query language takes google-style operators (site:,
 # -site:, filetype:, quotes, OR); the others get the bare query and their
 # results are filtered here instead
-DORK_ENGINES = {"startpage", "google", "duckduckgo", "brave", "bing", "yahoo", "yandex", "so360", "marginalia",
+DORK_ENGINES = {"startpage", "google", "ecosia", "duckduckgo", "brave", "bing", "yahoo", "yandex", "so360", "marginalia",
                 "naver", "seznam", "daum", "baidu"}
 TIMES = ("day", "week", "month", "year")
 

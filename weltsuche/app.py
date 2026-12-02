@@ -302,7 +302,8 @@ async def _command(args, config, data_dir):
         for name, b in (await rt.engine_breakers()).items():
             (ui.warn if b.open else ui.ok)(name, f"resting {b.seconds_left}s: {b.reason}" if b.open else f"ok, last request {b.last_request_ago_s}s ago")
         for name, pace in (await rt.breakers.paces()).items():
-            ui.warn(f"{name} paced", f"searches {pace.gap_s:.0f}s apart, up from {pace.floor_s:.0f}s after "
+            ui.warn(f"{name} paced", f"searches {pace.gap_s:.0f}s apart (at least {pace.learned_s:.0f}s for now), up "
+                                     f"from {pace.floor_s:.0f}s after "
                                      f"{engines.strikes(pace.strikes)} ({pace.streak} searches since); last: "
                                      f"{pace.reason}")
         c = await rt.cache.stats()

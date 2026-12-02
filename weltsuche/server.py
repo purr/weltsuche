@@ -915,8 +915,8 @@ def build(rt):
         the size of the result cache."""
         async def status():
             ready = browser_mod.summary()
-            paced = [Paced(name=name, gap_s=round(p.gap_s), floor_s=round(p.floor_s), strikes=p.strikes,
-                           reason=p.reason) for name, p in (await rt.breakers.paces()).items()]
+            paced = [Paced(name=name, gap_s=round(p.gap_s), floor_s=round(p.floor_s), learned_s=round(p.learned_s),
+                           strikes=p.strikes, reason=p.reason) for name, p in (await rt.breakers.paces()).items()]
             reply = StatusReply(resting=[_rest(name, b) for name, b in (await rt.breakers.all()).items() if b.open],
                                 paced=paced, cache=await rt.cache.stats(), browser=ready, tor=await rt.onion.status())
             reply.left_out = engines_mod.left_out()

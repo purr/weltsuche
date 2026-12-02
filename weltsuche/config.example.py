@@ -26,6 +26,10 @@ SEMANTICSCHOLAR_API_KEY, OPENALEX_API_KEY, near the end).
 #   google      google index through its custom search element, the json a
 #               site's embedded google search box loads (fast, plain target
 #               urls; honours site:, filetype:, a date range and a region)
+#   ecosia      google's results through ecosia's results page: answered from
+#               a vpn address google, startpage, duckduckgo and brave all
+#               refused (2026-12-01); filetype: and quotes, no site: (403),
+#               no region or time filter
 #   duckduckgo  bing index, html.duckduckgo.com, honours a region code
 #   brave       own index, honours a country
 #   yahoo       bing index ranked yahoo's way, regional sites per country;
@@ -48,7 +52,7 @@ SEMANTICSCHOLAR_API_KEY, OPENALEX_API_KEY, near the end).
 #               anyway)
 #   bing       bing index directly. NOT a default: serves decoy results to
 #               clients it distrusts; the decoy check drops them
-# checked and left out (2026-11-24): mojeek, ecosia, qwant, presearch
+# checked and left out (2026-11-24): mojeek, qwant, presearch
 # (javascript challenges or captchas for every plain client), sogou (captcha),
 # mullvad leta (gone), metager (key needed), yep (api moved), coc coc (only
 # obfuscated redirect links). public searxng instances are asked only as the
@@ -167,7 +171,7 @@ SEMANTICSCHOLAR_API_KEY, OPENALEX_API_KEY, near the end).
 #   airbnb       stays; the query is the place
 # plus the site engines of SITE_ENGINES.
 ENGINES_BY_LANG = {
-    "*": ["google", "startpage", "duckduckgo", "brave", "yahoo", "wikipedia"],
+    "*": ["google", "startpage", "ecosia", "duckduckgo", "brave", "yahoo", "wikipedia"],
     "zh": ["baidu", "so360", "google", "startpage", "duckduckgo", "wikipedia"],
     "ru": ["yandex", "google", "startpage", "duckduckgo", "yahoo", "wikipedia"],
     "ko": ["naver", "naver_blog", "daum", "google", "startpage", "wikipedia"],
@@ -249,7 +253,7 @@ ENGINE_SETS = {
     # 2026-11-30: 1% useful answers from this client over 2026-11-27 to 11-30
     # (see its line above); name it to ask it
     "deep": {
-        "*": ["startpage", "google", "duckduckgo", "brave", "yahoo", "bing", "wikipedia"],
+        "*": ["startpage", "google", "ecosia", "duckduckgo", "brave", "yahoo", "bing", "wikipedia"],
         "zh": ["baidu", "so360", "startpage", "google", "duckduckgo", "yahoo", "bing", "wikipedia"],
         "ru": ["yandex", "startpage", "google", "duckduckgo", "brave", "yahoo", "bing", "wikipedia"],
         "ko": ["naver", "naver_blog", "daum", "startpage", "google", "duckduckgo", "yahoo", "wikipedia"],
@@ -459,15 +463,23 @@ ENGINE_GAPS = {"brave": 15.0, "google_news": 15.0, "gdelt": 30.0}
 # (else its own api gap, else ENGINE_GAP_S), and every rate limit (a 429,
 # duckduckgo's anomaly page) or block (a captcha, a challenge) doubles that
 # gap, up to PACING_MAX_GAP_S seconds, shared by every weltsuche process
-# through state.db. PACING_EASE_AFTER searches in a row without one halve it
-# again. the rest after a rate limit is still the server's Retry-After, else
-# BREAKER_RATE_LIMIT_S; pacing sets how far apart the searches go after it.
+# through state.db. every PACING_EASE_AFTER searches without one halve it
+# again, but not below twice a gap that struck after searches had gone
+# through at it: that gap was too short for this address. google refused a
+# vpn address 80 minutes long, then took 37 searches in 8 minutes while ten
+# in a row halved its gap from 16 s to 2 s, and struck again (2026-12-01). a
+# strike on the first search after a rest teaches nothing: the address was
+# refused, whatever the gap. every PACING_SETTLE_AFTER searches without a
+# strike at that learned gap halve it once more, for an address that changed
+# (a new vpn exit). the rest after a rate limit is still the server's
+# Retry-After, else BREAKER_RATE_LIMIT_S; pacing sets how far apart the searches go after it.
 # `python -m weltsuche status` lists the engines paced wider than their
 # floor. github is not paced: its api sends the quota left with every
 # answer, and an engine or host whose quota headers say it is spent rests
 # until their reset, before the 429 comes
 PACING_MAX_GAP_S = 300
 PACING_EASE_AFTER = 10
+PACING_SETTLE_AFTER = 100
 
 # random extra wait before every request, seconds (min, max). a person does not
 # fire requests at exact intervals.
