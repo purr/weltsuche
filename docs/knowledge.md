@@ -924,19 +924,37 @@ facts of 2026-11-29 about reading documents:
 - extraction against sharp-search's 61 walled pages (github.com/Belluxx/sharp-search,
   tests/bots.py; now the `walls` eval category), 2026-12-03 from a vpn exit:
   59 of 61 read, 52 with the page's own phrase in the text before these
-  fixes. the misses were extraction, not walls:
+  fixes, 55 after them (checked by `page_text`; the four read without it
+  are quora, idealista, linkedin and bing, real pages whose text lacks the
+  phrase as written). the misses were extraction, not walls:
   - vinted item pages came back as 13,816 characters of cookie consent:
     trafilatura took the consent dialog for the main text. a main text that
-    holds no word of the page's title, while the visible text holds two,
-    gives way to the visible text (`fetch._misses_title`; 34 cached vinted
-    pages checked).
+    holds no word of the page's title, while the visible text holds two and
+    does not show it below them, gives way to the visible text
+    (`fetch._misses_title`). over the 195 cached html pages it fires on 38:
+    34 vinted items, rlsnet's "are you a health professional" modal (2) and
+    fda.gov's front page (2). without the "below them" condition it also
+    swapped an article under an `<h1>` outside it, whose text inflects the
+    title's words or never repeats them, for the menus (2026-12-03).
   - lesswrong streams its post through react: the body sits in
     `<div hidden id="S:n">` and an inline `$RC("B:n","S:n")` moves it into
     place in the browser. `fetch._streamed_in_place` does that move before
-    trafilatura reads the tree; `trafilatura.load_html` already dropped the
-    `<!--/$-->` comment that ends the fallback, so the placeholder goes whole.
+    trafilatura reads the tree (`$RC`, `$RR` and `$RS`, as react's
+    ReactFizzConfigDOM.js writes them; a pair whose spot is no `<template>`
+    is left alone). `trafilatura.load_html` already dropped the `<!--/$-->`
+    comment that ends the fallback, so the fallback ("loading", a skeleton)
+    stays in the text after the part.
   - jstor answered a 321-character fastly client challenge whose text sits
-    in `<noscript>`; its scripts load from `/_fs-ch-<id>/`, now a wall marker.
+    in `<noscript>`; its scripts load from `/_fs-ch-<id>/`, now a wall marker
+    as the source quotes it (`"/_fs-ch-`), so a post that names the path is
+    no wall.
+  - pokemoncenter.com answered imperva's "pardon our interruption" page (616
+    characters), read as the page until "made us think you were a bot"
+    became a wall phrase.
+  - the eval's first check (`all`) passed on every walls case whatever came
+    back: fetch echoes the url and the `focus`, and 25 of the 61 phrases sit
+    in their url. the cases now check `page_text`, the title and text of the
+    pages read.
   - etsy's `<template>` tags are style-only shadow dom: reading them gains
     nothing (checked, dropped).
   - sharp-search sends a bot user agent to some sites; weltsuche sends a
@@ -1093,7 +1111,7 @@ facts of 2026-11-29 about reading documents:
     specific tool"). the key is claude code's own; what another mcp client
     does with a long reply was not checked.
   - `claude mcp get NAME` and `claude mcp list` start the servers to check
-    their health; the readme's install steps use `claude mcp list` to build
+    their health; the install steps (readme, docs/install.md) use `claude mcp list` to build
     the plugin's environment once. `alwaysLoad` makes session start wait at
     most 5 seconds for a server, less than a first environment build.
   - a plugin from a local-directory marketplace runs its mcp server from the

@@ -1990,9 +1990,19 @@ def test_a_tiny_page_that_runs_scripts_is_built_by_javascript():
     "JavaScript to proceed.</p></noscript><div id='loading-error' role='alert'>A required part of this site "
     "couldn't load. This may be due to a browser extension, network issues, or browser settings.</div>"
     "<script>loadScript('/_fs-ch-1T1wmsGaOgGaSxcX/errors.js')</script></body></html>",
+    # imperva's, as pokemoncenter.com showed it
+    "<html><head><title>Pardon Our Interruption</title></head><body><h1>Pardon Our Interruption</h1><p>As you were "
+    "browsing something about your browser made us think you were a bot. There are a few reasons this might happen: "
+    "You're a power user moving through this website with super-human speed.</p></body></html>",
 ])
 def test_walls_the_battery_met_are_walls(html):
     assert doc(html).error.startswith("blocked: the page is a bot wall")
+
+
+def test_a_short_post_about_fastlys_challenge_path_is_no_wall():
+    page = doc("<html><body><h1>Why does my site load /_fs-ch-xyz/ scripts?</h1><p>fastly's client challenge "
+               "serves its assets from a path like /_fs-ch-1T1w/assets/styles.css on the site itself.</p></body></html>")
+    assert page.error == "" and "/_fs-ch-1T1w/assets" in page.text
 
 
 _RUNNING_TEXT = "<p>" + "the scaffold of a long article holds sentences of its own about the subject at hand. " * 12 + "</p>"
@@ -2004,15 +2014,27 @@ def test_a_main_text_without_a_word_of_the_title_gives_way_to_the_visible_text()
                + "</p></div>")
     item = "<main><h1>Sheepskin coat lined winter warm</h1><p>brown leather coat, size XXL, barely worn</p></main>"
     text, _, notes, _, _ = fetch_mod._extract(
-        f"<html><head><title>Sheepskin coat lined winter warm | Shop</title></head><body>{item}{consent}</body></html>",
+        f"<html><head><title>Sheepskin coat lined winter warm | Shop</title></head><body>{consent}{item}</body></html>",
         "https://shop.example.com/items/1")
     assert "Sheepskin coat lined winter warm" in text and notes == [
-        f"{fetch_mod._WHOLE_TEXT} (what looked like the main text held no word of the page's title)"]
-    # an article that names its subject keeps the extractor's text
-    text, _, notes, _, _ = fetch_mod._extract(
-        f"<html><head><title>The article scaffold | Blog</title></head><body><nav>Home Blog About</nav>"
-        f"<article>{_RUNNING_TEXT}</article></body></html>", "https://blog.example.com/a")
-    assert notes == [] and "Home Blog About" not in text
+        "no main text found: this is the page's whole visible text, menus included (what looked like the main text "
+        "held no word of the page's title)"]
+
+
+@pytest.mark.parametrize("title, page", [
+    # an article that names its subject
+    ("The article scaffold | Blog", f"<nav>Home Blog About</nav><article>{_RUNNING_TEXT}</article>"),
+    # one of the title's words is enough
+    ("Scaffold quarterly figures | Blog", f"<h1>Scaffold quarterly figures</h1><article>{_RUNNING_TEXT}</article>"),
+    # the heading outside the article, whose text never repeats the title's words (or inflects them)
+    ("Quarterly results announced | Corp",
+     "<nav>Home News</nav><h1>Quarterly results announced</h1><article>" + "<p>" + "revenue rose five percent to "
+     "two billion dollars, driven by cloud sales in europe and asia. " * 10 + "</p></article>"),
+])
+def test_an_article_under_its_heading_keeps_the_extractors_text(title, page):
+    text, _, notes, _, _ = fetch_mod._extract(f"<html><head><title>{title}</title></head><body>{page}</body></html>",
+                                              "https://blog.example.com/a")
+    assert notes == [] and "Home" not in text
 
 
 def test_a_part_react_streamed_last_is_read_where_its_script_puts_it():
@@ -2024,6 +2046,26 @@ def test_a_part_react_streamed_last_is_read_where_its_script_puts_it():
     main = tree.find(".//main")
     assert [el.tag for el in main] == ["h1", "p", "p"] and "extending human lifespans" in main[1].text_content()
     assert tree.find(".//div[@hidden]") is None and tree.find(".//template") is None
+
+
+@pytest.mark.parametrize("script", ['$RS("S:0","P:0")', '$RR("P:0","S:0",[["/a.css","default"]])'])
+def test_a_streamed_segment_and_its_leading_text_land_on_the_placeholder(script):
+    html = ("<html><body><main><h1>Title</h1><template id='P:0'></template></main><p>the end of the page</p>"
+            f"<div hidden id='S:0'>lead text <b>bold part</b> tail</div><script>{script}</script></body></html>")
+    main = fetch_mod._streamed_in_place(fetch_mod.trafilatura.load_html(html)).find(".//main")
+    assert " ".join(" ".join(main.itertext()).split()) == "Title lead text bold part tail"
+
+
+@pytest.mark.parametrize("body", [
+    "<div id='B:0'><p>kept text</p></div><script>$RC(\"B:0\",\"B:0\")</script>",
+    "<div hidden id='S:0'><section><template id='B:0'></template></section><p>kept text</p></div>"
+    "<script>$RC(\"B:0\",\"S:0\")</script>",
+    "<div hidden id='S:0'><template id='B:0'></template><p>kept text</p></div><script>$RC(\"B:0\",\"S:0\")</script>",
+    "<div id='B:0'><div hidden id='S:0'><p>kept text</p></div></div><script>$RC(\"B:0\",\"S:0\")</script>",
+])
+def test_streamed_ids_that_are_not_reacts_leave_the_page_as_it_is(body):
+    tree = fetch_mod._streamed_in_place(fetch_mod.trafilatura.load_html(f"<html><body>{body}</body></html>"))
+    assert "kept text" in tree.find(".//body").text_content()
 
 
 def test_bilibilis_missing_video_page_is_gone():

@@ -64,7 +64,7 @@ RESULTS_DIR = HERE / "results"
 DIFFICULTIES = ("easy", "medium", "hard", "obscure")
 CASE_KEYS = ("id", "category", "task", "lang", "difficulty", "calls", "expect", "evidence_url", "notes")
 REQUIRED_KEYS = ("id", "category", "task", "lang", "difficulty", "calls", "expect", "evidence_url")
-EXPECT_KEYS = ("any", "all", "hosts", "regex", "min_ok_pages")
+EXPECT_KEYS = ("any", "all", "page_text", "hosts", "regex", "min_ok_pages")
 MAX_CALLS = 3
 MAX_READ = 8
 # tools whose replies carry read pages, for min_ok_pages
@@ -253,7 +253,7 @@ def static_problems(case, seen):
     extra = sorted(k for k in expect if k not in EXPECT_KEYS)
     if extra:
         p.append(f"expect: unknown keys {', '.join(extra)} (known: {', '.join(EXPECT_KEYS)})")
-    for key in ("any", "all", "hosts"):
+    for key in ("any", "all", "page_text", "hosts"):
         v = expect.get(key)
         if key in expect and (not isinstance(v, list) or not v or not all(isinstance(s, str) and s.strip() for s in v)):
             p.append(f"expect.{key}: a non-empty list of non-empty strings")
@@ -267,12 +267,15 @@ def static_problems(case, seen):
                 re.compile(expect["regex"])
             except re.error as e:
                 p.append(f"expect.regex does not compile: {e}")
+    reads = any(isinstance(c, dict) and c.get("tool") in PAGE_TOOLS for c in calls)
     if "min_ok_pages" in expect:
         v = expect["min_ok_pages"]
         if not isinstance(v, int) or isinstance(v, bool) or v < 0:
             p.append("expect.min_ok_pages: an integer >= 0")
-        elif not any(isinstance(c, dict) and c.get("tool") in PAGE_TOOLS for c in calls):
+        elif not reads:
             p.append("expect.min_ok_pages needs a research, search (read > 0), fetch or fetch_many call")
+    if "page_text" in expect and not reads:
+        p.append("expect.page_text needs a research, search (read > 0), fetch or fetch_many call")
     if not str(case.get("evidence_url", "")).startswith(("http://", "https://")):
         p.append("evidence_url: the http(s) page where the expected answer was seen")
     return p
@@ -512,8 +515,9 @@ def context(hay, needle, width=70):
 
 def evaluate(expect, texts, url_list, pages):
     """each expectation of a case against the combined replies: any/all as
-    case-insensitive substrings, hosts against every url field, regex as
-    written (python re.search), min_ok_pages over the pages read."""
+    case-insensitive substrings, page_text the same over the title and text
+    of the pages read, hosts against every url field, regex as written
+    (python re.search), min_ok_pages over the pages read."""
     hay = "\n".join(texts)
     folded = hay.casefold()
     checks = []
@@ -524,6 +528,11 @@ def evaluate(expect, texts, url_list, pages):
     if "all" in expect:
         missing = [s for s in expect["all"] if s.casefold() not in folded]
         checks.append({"check": "all", "ok": not missing, "missing": missing})
+    if "page_text" in expect:
+        # the title and text of the pages read, without the echoed url, focus or notes
+        read = "\n".join(f"{p.get('title') or ''}\n{p.get('text') or ''}" for p in pages if not p.get("error")).casefold()
+        missing = [s for s in expect["page_text"] if s.casefold() not in read]
+        checks.append({"check": "page_text", "ok": not missing, "missing": missing})
     if "hosts" in expect:
         wanted = [h.lower().removeprefix("www.") for h in expect["hosts"]]
         matching = sorted({u for u in url_list if on_hosts(u, wanted)})
@@ -546,6 +555,8 @@ def describe_check(c, expect):
         return f"any: found {c['found'][0]!r}" if c["ok"] else f"any: none of {len(expect['any'])} found ({cut(', '.join(map(repr, expect['any'])), 160)})"
     if c["check"] == "all":
         return "all: every one found" if c["ok"] else f"all: missing {', '.join(map(repr, c['missing']))}"
+    if c["check"] == "page_text":
+        return "page_text: every one in a page read" if c["ok"] else f"page_text: no page read holds {', '.join(map(repr, c['missing']))}"
     if c["check"] == "hosts":
         if c["ok"]:
             return f"hosts: {c['matching'][0]}"

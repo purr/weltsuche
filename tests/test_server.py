@@ -317,6 +317,20 @@ def test_eval_runner_reads_wrapped_replies():
     assert run.reply_data("dorks", {"query": "x"}) == {"query": "x"}
 
 
+def test_page_text_counts_only_what_a_page_read_holds():
+    spec = importlib.util.spec_from_file_location("evals_run", ROOT / "evals" / "run.py")
+    run = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(run)
+    wall = {"url": "https://shop.example.com/s?q=lego", "title": "Pardon Our Interruption", "text": "you are a bot",
+            "notes": ["focus: no passage mentions 'LEGO'"]}
+    texts = run.strings(wall, [])
+    # the url and the echoed focus hold the phrase; "all" finds it, page_text does not
+    assert [c["ok"] for c in run.evaluate({"all": ["lego"], "page_text": ["lego"]}, texts, [], [wall])] == [True, False]
+    shop = {**wall, "title": "Lego sets", "text": "LEGO City fire station"}
+    assert run.evaluate({"page_text": ["lego city"]}, [], [], [shop])[0]["ok"] is True
+    assert run.evaluate({"page_text": ["lego city"]}, [], [], [{**shop, "error": "blocked"}])[0]["ok"] is False
+
+
 # -- the version and the tools' arguments ------------------------------------------------
 
 def test_versions_match():

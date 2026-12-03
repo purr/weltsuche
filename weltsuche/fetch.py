@@ -185,8 +185,11 @@ _WALL_PHRASES = (
     # people, and its own hidden text calls them honeypots
     "requires a quick verification", "<title>verification required", "/.within.website/api/register-bot",
     # fastly's client challenge: its assets under /_fs-ch-<id>/, its text in <noscript>, which the visible text
-    # drops; jstor's came back as a 321-character article (2026-12-03)
-    "/_fs-ch-",
+    # drops; jstor's came back as a 321-character article (2026-12-03). the path as the source quotes it, so a
+    # short post that names it is no wall
+    '"/_fs-ch-', "'/_fs-ch-",
+    # imperva's "pardon our interruption" page: pokemoncenter.com's came back as 616 characters of text (2026-12-03)
+    "made us think you were a bot",
 )
 # walls that count only in a short page's visible text, never in its
 # source: an embed's script may carry the phrase for its own fallback.
@@ -608,9 +611,10 @@ def _inline_links_unwrapped(tree):
 
 
 # react's streaming render sends a suspended part last, hidden in <div hidden id="S:n">, with a script that puts it
-# where <template id="B:n"> stands ($RC("B:n","S:n")) or a segment over its placeholder ($RS("S:n","P:n")). the
-# extractor saw the part at the page's end: lesswrong's tag pages came back without the tag's text (2026-12-03)
-_STREAMED = re.compile(r'\$(RC|RS)\("([^"]+)","([^"]+)"\)')
+# where <template id="B:n"> stands ($RC("B:n","S:n"), or $RR("B:n","S:n",[styles]) when it brings stylesheets) or
+# a segment over its placeholder ($RS("S:n","P:n")); react's ReactFizzConfigDOM.js. the extractor saw the part at
+# the page's end: lesswrong's tag pages came back without the tag's text (2026-12-03)
+_STREAMED = re.compile(r'\$(RC|RR|RS)\("([^"]+)","([^"]+)"')
 
 
 def _streamed_in_place(tree):
@@ -622,7 +626,10 @@ def _streamed_in_place(tree):
     ids = {el.get("id"): el for el in tree.iter() if isinstance(el.tag, str) and el.get("id")}
     for call, first, second in calls:
         part, spot = (ids.get(first), ids.get(second)) if call == "RS" else (ids.get(second), ids.get(first))
-        if part is None or spot is None or part.getparent() is None or spot.getparent() is None:
+        # react's spot is always a <template>; any other pair (one id twice, a spot inside its part) is not
+        # react's, and moving it raised or emptied the part (2026-12-03)
+        if (part is None or spot is None or spot.tag != "template" or part is spot or part.getparent() is None
+                or spot.getparent() is None or any(a is part for a in spot.iterancestors())):
             continue
         if part.text and part.text.strip():
             previous = spot.getprevious()
@@ -642,24 +649,35 @@ def _streamed_in_place(tree):
 # the words of a page's title that name its subject: letters only, the part
 # after its last separator (the site's name) left out
 _TITLE_WORD = re.compile(r"[^\W\d_]{4,}")
+_WORD = re.compile(r"\w+")
 _TITLE_SEPARATOR = re.compile(r"\s[|\-–—·:]\s")
 # scripts written without spaces between words have no words to look for
-_UNSPACED = re.compile("[぀-ヿ㐀-䶿一-鿿가-힯]")
+_UNSPACED = re.compile("[฀-໿က-႟ក-៿぀-ヿ㐀-䶿一-鿿]")
 
 
 def _misses_title(article, visible, title):
-    """whether the extractor's main text holds none of the title's words
-    while the visible text holds at least two: it took the wrong block.
-    vinted's item pages came back as their 13,816 characters of cookie
-    consent, the same for every item (34 cached pages, 2026-12-03)."""
+    """whether the extractor took a block that is not the page's: its main
+    text holds none of the title's words while the visible text holds at
+    least two, and it is not shown below them. vinted's item pages came back
+    as 13,816 characters of a cookie dialog that is not below the item's
+    title (34 cached pages), rlsnet's search pages as the "are you a health professional"
+    modal shown above the heading (2026-12-03)."""
     if not title or _UNSPACED.search(title):
         return False
     parts = _TITLE_SEPARATOR.split(title)
     words = {w.lower() for w in _TITLE_WORD.findall(" ".join(parts[:-1]) if len(parts) > 1 else title)}
-    if len(words) < 2:
+    # words alone: the extractor and the visible text space and punctuate the same block differently
+    article = " ".join(_WORD.findall(article.lower()))
+    if len(words) < 2 or any(w in article for w in words):
         return False
-    article, visible = article.lower(), visible.lower()
-    return not any(w in article for w in words) and sum(w in visible for w in words) >= 2
+    visible = " ".join(_WORD.findall(visible.lower()))
+    found = [visible.find(w) for w in words if w in visible]
+    if len(found) < 2:
+        return False
+    # a text under the heading is the page's even when it inflects the title's words or the title is the site's
+    # name: an article after an <h1> outside it was swapped for the menus (2026-12-03)
+    start = visible.find(article[:80])
+    return start < 0 or start < min(found)
 
 
 def _extract(html, url, main_text=True):

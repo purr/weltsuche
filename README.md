@@ -8,6 +8,7 @@ one plugin with no api key.
 git clone https://github.com/purr/weltsuche
 claude plugin marketplace add ./weltsuche
 claude plugin install weltsuche@weltsuche
+claude mcp list   # builds its environment once, about 15 s
 ```
 
 needs claude code, [uv](https://docs.astral.sh/uv/) and git. the details,
@@ -37,28 +38,29 @@ translates.
 
 the 61 pages of [sharp-search's benchmark](https://github.com/Belluxx/sharp-search/blob/main/tests/bots.py),
 each behind a commercial bot check, read once on 2026-12-03 from a vpn exit
-address. a page counts when `fetch` returned its text with a phrase from the
-page's own content, which a block page lacks. sites judge the address too, so
-another network gets other numbers. the run is the eval category `walls`
-([evals/README.md](evals/README.md)).
+address. sites judge the address too, so another network gets other numbers.
+the run is the eval category `walls` ([evals/README.md](evals/README.md)).
 
-| bot check | read |
-|---|--:|
-| cloudflare | 15/16 |
-| akamai | 8/8 |
-| datadome | 11/11 |
-| perimeterx | 6/6 |
-| kasada | 3/3 |
-| aws waf | 3/3 |
-| imperva | 2/2 |
-| anubis | 3/3 |
-| fastly | 0/1 |
-| in-house (reddit, linkedin, amazon, google, bing, ...) | 8/8 |
-| **all** | **59/61** |
+| bot check | page read | its text holds the page's own phrase |
+|---|--:|--:|
+| cloudflare | 15/16 | 13/16 |
+| akamai | 8/8 | 8/8 |
+| datadome | 11/11 | 11/11 |
+| perimeterx | 6/6 | 6/6 |
+| kasada | 3/3 | 3/3 |
+| aws waf | 3/3 | 3/3 |
+| imperva | 2/2 | 2/2 |
+| anubis | 3/3 | 3/3 |
+| fastly | 0/1 | 0/1 |
+| in-house (reddit, linkedin, amazon, google, bing, ...) | 8/8 | 6/8 |
+| **all** | **59/61** | **55/61** |
 
-the two misses come back as errors that name the wall: scrapingcourse.com's
-cloudflare challenge held off every route, and jstor answered with a fastly
-challenge (its real browser and the jina reader both got http 404 behind it).
+the two pages not read come back as errors that name the wall:
+scrapingcourse.com's cloudflare challenge held off every route, and jstor
+answered with a fastly challenge (its real browser and the jina reader both
+got http 404 behind it). four pages were read without the benchmark's
+phrase in their text: quora, idealista, linkedin's logged-out company page
+and bing, whose text holds results but not the phrase as written.
 
 ## the tools
 

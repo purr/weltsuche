@@ -92,6 +92,10 @@ be studied from that file, by a person or a model, without running it again.
   case-insensitive substrings of the decoded text of every reply of the case:
   every string in the reply json, so titles, snippets, page text, notes,
   errors, `tried` lists, and also the echoed queries and urls.
+- `page_text`: every one of the strings, case-insensitive, in the title or
+  text of a page read without `error` (by the tools `min_ok_pages` counts).
+  the echoed url, `focus` and notes do not count, so a wall that came back
+  as a page fails it.
 - `hosts`: at least one url field of the replies (a search result, a page
   read, a link) is on one of these hosts or below it; `www.` is ignored.
 - `regex`: python `re.search` over the same text, as written: put `(?i)` or
@@ -134,8 +138,9 @@ shape instead: a price pattern, an airline from a set, a listing url.
 the `walls` cases are sharp-search's list of pages behind commercial bot
 checks (cloudflare, akamai, datadome, perimeterx, kasada, aws waf, imperva,
 anubis, fastly and sites' own), each with a phrase from the page's own
-content that a block page lacks. sites judge the client's address too, so
-their score moves with the network: compare runs from the same one.
+content that a block page lacks, checked by `page_text`. sites judge the
+client's address too, so their score moves with the network: compare runs
+from the same one.
 
 ```powershell
 uv run --frozen python evals/run.py --category walls --fresh --min-pass 0
