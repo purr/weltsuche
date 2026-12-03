@@ -65,7 +65,7 @@ when a number here and the code disagree, the code is newer.
 | code and developer sources are json apis, grouped in engine sets (`code`, `codesearch`, `dev`) per language, none a default | a web question must not pay for github; `site:` dorks through web engines get captcha-blocked in bursts | 2026-09-29 |
 | the github engines borrow the github cli's login (`gh auth token`), in memory only, sent to api.github.com only | code search needs a login, and a developer who uses the github cli is already signed in; no token in config | 2026-09-29 |
 | deep github work (files, history, issues) goes to the `gh` cli, not to weltsuche | the cli reads a repository directly; a search engine only finds it | 2026-09-29 |
-| the mcp server sets `alwaysLoad: true`, and the server instructions are short (the skill carries the method) | with tool search, weltsuche's tools were deferred: headless sessions spent one or two extra turns in ToolSearch before the first search. the four tool schemas cost about 1.5k tokens up front; the instructions went from about 600 to 330 | 2026-09-29 |
+| the mcp server sets `alwaysLoad: true`, and the server instructions are short (the skill carries the method) | with tool search, weltsuche's tools were deferred: headless sessions spent one or two extra turns in ToolSearch before the first search. the four tool schemas cost about 1.5k tokens up front; the instructions went from about 600 to 330. weighed again 2026-12-03 at 23 tools: their definitions are 59,634 characters (about 15k tokens) once pydantic's schema titles are stripped (63,697 with them); kept, since a deferred tool costs a research session a ToolSearch turn before its first search, and cutting the descriptions has no tool-choice eval to show it does no harm | 2026-09-29 |
 | tools answer with text content only (`structured_output=False`) | fastmcp gives a tool returning `str` the output schema `{"result": string}` and sends the reply again as structured content, which claude code shows the model: the compact json arrived as a string inside json, every quote escaped | 2026-10-03 |
 | `fetch_many(requests)`, a list-shaped fetch, next to `fetch`; a request without its own `max_chars` gets a share of a 48,000-character budget | the first decision was no batch tool: several `fetch` calls in one turn already run at once, a batch would save only each call's envelope. measured usage (2026-10-05, 35 sessions) overturned the premise: 204 fetch calls, every one alone in its turn, none sent together, with the skill saying "in one batch" all along; `search_many`, which takes a list, was used as a list every time. a tool shaped as a list gets batched, an instruction does not. the share is capped at `FETCH_MAX_CHARS`, so a short list costs what the same pages cost one by one. the budget counts text only, and the limit that cut the reply was not `MAX_MCP_OUTPUT_TOKENS` (25,000) but claude code's 50,000 characters, so the tool declares `anthropic/maxResultSizeChars` (`FETCH_MANY_REPLY_MAX_CHARS`, 64,000) | 2026-10-05 |
 | a language without a `REGION_BY_LANG` entry is searched without a region | it fell back to `us`: a vietnamese query searched brave as if from the us and gave duckduckgo the invalid region `us-vi` | 2026-10-03 |
@@ -921,6 +921,26 @@ facts of 2026-11-29 about reading documents:
 - courts.go.jp's ms-mincho pdfs in 90msp-RKSJ-H are drawn blank by pdfium
   (0 dark pixels), and pypdf cannot decode them ("Advanced encoding
   /90msp-RKSJ-H not implemented").
+- extraction against sharp-search's 61 walled pages (github.com/Belluxx/sharp-search,
+  tests/bots.py; now the `walls` eval category), 2026-12-03 from a vpn exit:
+  59 of 61 read, 52 with the page's own phrase in the text before these
+  fixes. the misses were extraction, not walls:
+  - vinted item pages came back as 13,816 characters of cookie consent:
+    trafilatura took the consent dialog for the main text. a main text that
+    holds no word of the page's title, while the visible text holds two,
+    gives way to the visible text (`fetch._misses_title`; 34 cached vinted
+    pages checked).
+  - lesswrong streams its post through react: the body sits in
+    `<div hidden id="S:n">` and an inline `$RC("B:n","S:n")` moves it into
+    place in the browser. `fetch._streamed_in_place` does that move before
+    trafilatura reads the tree; `trafilatura.load_html` already dropped the
+    `<!--/$-->` comment that ends the fallback, so the placeholder goes whole.
+  - jstor answered a 321-character fastly client challenge whose text sits
+    in `<noscript>`; its scripts load from `/_fs-ch-<id>/`, now a wall marker.
+  - etsy's `<template>` tags are style-only shadow dom: reading them gains
+    nothing (checked, dropped).
+  - sharp-search sends a bot user agent to some sites; weltsuche sends a
+    browser's on every request, so that route was not taken.
 
 ## 6. environment and platform gotchas
 

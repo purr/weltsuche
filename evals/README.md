@@ -6,9 +6,9 @@ servers (datasheets, catalogues, which nozzle belongs to which injector),
 reddit and x threads, youtube transcripts, shops, flights, stays, code and
 error messages? this suite answers that with cases whose answers are known.
 
-- `cases.jsonl`: verified cases, one json object per line, in seven
-  categories (science, obscure, files, social, shops-travel, dev, general)
-  and four difficulties (easy, medium, hard, obscure). each case is a request
+- `cases.jsonl`: verified cases, one json object per line, in eight
+  categories (science, obscure, files, social, shops-travel, dev, general,
+  walls) and four difficulties (easy, medium, hard, obscure). each case is a request
   as a person would ask it, the one to three tool calls a good model would
   make, and what a correct reply must contain.
 - `run.py`: runs the cases against the real mcp tool layer, built in-process
@@ -130,6 +130,16 @@ real page, and put that page in `evidence_url`. prefer facts that stay:
 numbers in papers, part numbers, historical facts, quotes in old posts, file
 names on servers. for things that move (prices, flights, listings) check the
 shape instead: a price pattern, an airline from a set, a listing url.
+
+the `walls` cases are sharp-search's list of pages behind commercial bot
+checks (cloudflare, akamai, datadome, perimeterx, kasada, aws waf, imperva,
+anubis, fastly and sites' own), each with a phrase from the page's own
+content that a block page lacks. sites judge the client's address too, so
+their score moves with the network: compare runs from the same one.
+
+```powershell
+uv run --frozen python evals/run.py --category walls --fresh --min-pass 0
+```
 
 a failing case is information. do not change a case so that weltsuche
 passes; change it only when its ground truth was wrong or has changed, and

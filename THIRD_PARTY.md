@@ -69,4 +69,4 @@ the map files themselves carry `Copyright (c) 2006 SIL International`
 
 what the engines and pages return at run time stays under its sources' own
 terms. the rxnorm and rxclass engines carry the national library of
-medicine's notice, quoted in the [readme](README.md#more).
+medicine's notice, quoted in the [readme](README.md#licence).

@@ -184,6 +184,9 @@ _WALL_PHRASES = (
     # box", 2026-11-24). its forms are not filled: the check is meant for
     # people, and its own hidden text calls them honeypots
     "requires a quick verification", "<title>verification required", "/.within.website/api/register-bot",
+    # fastly's client challenge: its assets under /_fs-ch-<id>/, its text in <noscript>, which the visible text
+    # drops; jstor's came back as a 321-character article (2026-12-03)
+    "/_fs-ch-",
 )
 # walls that count only in a short page's visible text, never in its
 # source: an embed's script may carry the phrase for its own fallback.
@@ -604,6 +607,61 @@ def _inline_links_unwrapped(tree):
     return tree
 
 
+# react's streaming render sends a suspended part last, hidden in <div hidden id="S:n">, with a script that puts it
+# where <template id="B:n"> stands ($RC("B:n","S:n")) or a segment over its placeholder ($RS("S:n","P:n")). the
+# extractor saw the part at the page's end: lesswrong's tag pages came back without the tag's text (2026-12-03)
+_STREAMED = re.compile(r'\$(RC|RS)\("([^"]+)","([^"]+)"\)')
+
+
+def _streamed_in_place(tree):
+    """`tree` (from trafilatura.load_html) with react's streamed parts moved
+    to where the page's own script puts them (_STREAMED)."""
+    calls = [call for script in tree.iter("script") for call in _STREAMED.findall(script.text or "")]
+    if not calls:
+        return tree
+    ids = {el.get("id"): el for el in tree.iter() if isinstance(el.tag, str) and el.get("id")}
+    for call, first, second in calls:
+        part, spot = (ids.get(first), ids.get(second)) if call == "RS" else (ids.get(second), ids.get(first))
+        if part is None or spot is None or part.getparent() is None or spot.getparent() is None:
+            continue
+        if part.text and part.text.strip():
+            previous = spot.getprevious()
+            if previous is None:
+                spot.getparent().text = (spot.getparent().text or "") + part.text
+            else:
+                previous.tail = (previous.tail or "") + part.text
+        for child in list(part):
+            spot.addprevious(child)
+        part.drop_tree()
+        # load_html drops comments, so an $RC fallback's end (<!--/$-->) is gone: the fallback, a skeleton or
+        # "loading", stays behind the part
+        spot.drop_tree()
+    return tree
+
+
+# the words of a page's title that name its subject: letters only, the part
+# after its last separator (the site's name) left out
+_TITLE_WORD = re.compile(r"[^\W\d_]{4,}")
+_TITLE_SEPARATOR = re.compile(r"\s[|\-–—·:]\s")
+# scripts written without spaces between words have no words to look for
+_UNSPACED = re.compile("[぀-ヿ㐀-䶿一-鿿가-힯]")
+
+
+def _misses_title(article, visible, title):
+    """whether the extractor's main text holds none of the title's words
+    while the visible text holds at least two: it took the wrong block.
+    vinted's item pages came back as their 13,816 characters of cookie
+    consent, the same for every item (34 cached pages, 2026-12-03)."""
+    if not title or _UNSPACED.search(title):
+        return False
+    parts = _TITLE_SEPARATOR.split(title)
+    words = {w.lower() for w in _TITLE_WORD.findall(" ".join(parts[:-1]) if len(parts) > 1 else title)}
+    if len(words) < 2:
+        return False
+    article, visible = article.lower(), visible.lower()
+    return not any(w in article for w in words) and sum(w in visible for w in words) >= 2
+
+
 def _extract(html, url, main_text=True):
     """(text, meta, notes, visible, kind): a forum thread post by post when
     its software is known (forums.py, kind "thread"), else the article when
@@ -632,7 +690,8 @@ def _extract(html, url, main_text=True):
     if tree is not None:
         # the metadata before the unwrap, which drops a byline's <a rel="author"> and the author with it
         found = trafilatura.extract_metadata(tree, default_url=url, date_config=_DATES)
-        doc = trafilatura.bare_extraction(_inline_links_unwrapped(tree), url=url, include_comments=False,
+        doc = trafilatura.bare_extraction(_inline_links_unwrapped(_streamed_in_place(tree)), url=url,
+                                          include_comments=False,
                                           include_tables=True, include_links=False, favor_recall=True)
     # isinstance, not "is not None": bare_extraction may answer with no Document at all
     article = tidy(doc.text or "") if isinstance(doc, Document) else ""
@@ -644,6 +703,9 @@ def _extract(html, url, main_text=True):
         if declared:
             return declared, meta, ["(body from page metadata)"], visible, "article"
         return visible, meta, ["no article body found; this is the page's visible text"], visible, "article"
+    if _misses_title(article, visible, meta.get("title")):
+        note = f"{_WHOLE_TEXT} (what looked like the main text held no word of the page's title)"
+        return visible, meta, [note], visible, "article"
     if len(visible) > FULLTEXT_MIN_CHARS and len(article) < FULLTEXT_RATIO * len(visible):
         note = (f"{_WHOLE_TEXT} (what looked like the main text was only {len(article):,} of its "
                 f"{len(visible):,} characters)")

@@ -1984,9 +1984,46 @@ def test_a_tiny_page_that_runs_scripts_is_built_by_javascript():
     "<html><head><title>Verification Required</title></head><body><h1>Quick Verification</h1><p>Viewing this "
     "content requires a quick verification. Please type <b>banana</b> in the box below to continue:</p>"
     "<form method='get'><input type='text' name='anubis_answer'><button>Continue</button></form></body></html>",
+    # fastly's client challenge: its words sit in <noscript>, its assets under /_fs-ch-
+    "<html><head><title>Client Challenge</title><link href='/_fs-ch-1T1wmsGaOgGaSxcX/assets/styles.css' "
+    "rel='stylesheet'></head><body><noscript><span>JavaScript is disabled in your browser.</span><p>Please enable "
+    "JavaScript to proceed.</p></noscript><div id='loading-error' role='alert'>A required part of this site "
+    "couldn't load. This may be due to a browser extension, network issues, or browser settings.</div>"
+    "<script>loadScript('/_fs-ch-1T1wmsGaOgGaSxcX/errors.js')</script></body></html>",
 ])
 def test_walls_the_battery_met_are_walls(html):
     assert doc(html).error.startswith("blocked: the page is a bot wall")
+
+
+_RUNNING_TEXT = "<p>" + "the scaffold of a long article holds sentences of its own about the subject at hand. " * 12 + "</p>"
+
+
+def test_a_main_text_without_a_word_of_the_title_gives_way_to_the_visible_text():
+    consent = ("<div id='consent'><h2>Your privacy settings</h2>" + "<p>We and our 778 partners store and access "
+               "information on a device, such as unique identifiers in cookies, to process personal data. " * 8
+               + "</p></div>")
+    item = "<main><h1>Sheepskin coat lined winter warm</h1><p>brown leather coat, size XXL, barely worn</p></main>"
+    text, _, notes, _, _ = fetch_mod._extract(
+        f"<html><head><title>Sheepskin coat lined winter warm | Shop</title></head><body>{item}{consent}</body></html>",
+        "https://shop.example.com/items/1")
+    assert "Sheepskin coat lined winter warm" in text and notes == [
+        f"{fetch_mod._WHOLE_TEXT} (what looked like the main text held no word of the page's title)"]
+    # an article that names its subject keeps the extractor's text
+    text, _, notes, _, _ = fetch_mod._extract(
+        f"<html><head><title>The article scaffold | Blog</title></head><body><nav>Home Blog About</nav>"
+        f"<article>{_RUNNING_TEXT}</article></body></html>", "https://blog.example.com/a")
+    assert notes == [] and "Home Blog About" not in text
+
+
+def test_a_part_react_streamed_last_is_read_where_its_script_puts_it():
+    html = ("<html><head><title>Life extension</title></head><body><main><h1>Life extension</h1>"
+            "<template id='B:0'></template><p>Loading...</p></main>" + _RUNNING_TEXT.replace("<p>", "<p id='x'>") +
+            "<div hidden id='S:0'><p>Life extension is the practice of extending human lifespans by decades.</p></div>"
+            "<script>$RC(\"B:0\",\"S:0\")</script></body></html>")
+    tree = fetch_mod._streamed_in_place(fetch_mod.trafilatura.load_html(html))
+    main = tree.find(".//main")
+    assert [el.tag for el in main] == ["h1", "p", "p"] and "extending human lifespans" in main[1].text_content()
+    assert tree.find(".//div[@hidden]") is None and tree.find(".//template") is None
 
 
 def test_bilibilis_missing_video_page_is_gone():

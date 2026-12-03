@@ -100,6 +100,15 @@ def test_every_tool_declares_the_reply_size_and_its_annotations(server):
     assert (tools["http_request"].annotations.readOnlyHint, tools["http_request"].annotations.openWorldHint) == (False, True)
 
 
+def test_tool_schemas_carry_no_titles_and_keep_their_descriptions(server):
+    tools = {t.name: t for t in asyncio.run(server[1].list_tools())}
+    schemas = json.dumps([t.inputSchema for t in tools.values()])
+    assert '"title":' not in schemas
+    fetch = tools["fetch_many"].inputSchema
+    assert fetch["$defs"]["FetchToolRequest"]["properties"]["focus"]["description"].startswith("a few words")
+    assert tools["search"].inputSchema["properties"]["query"]["maxLength"] == 400
+
+
 def test_an_unknown_argument_is_refused_naming_it_and_the_fields(server, calls):
     got = call(server[1], "search", {"query": "x", "engine": "github"})
     assert got["error"].startswith("rejected: the arguments do not fit: engine: no such field; the fields are query, lang,")

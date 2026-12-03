@@ -293,6 +293,23 @@ class _Server(FastMCP):
             return [TextContent(type="text", text=json.dumps({"error": refused}))]
         return await super().call_tool(name, arguments)
 
+    async def list_tools(self):
+        # pydantic titles every schema and property after its name ("title": "Max Results"): 3,868 of the 63,697
+        # characters of tool definitions a session loads (2026-12-03), and nothing the name does not say
+        tools = await super().list_tools()
+        for tool in tools:
+            tool.inputSchema = _untitled(tool.inputSchema)
+        return tools
+
+
+def _untitled(schema: Any) -> Any:
+    """a json schema without its "title" strings; a property named title keeps its schema."""
+    if isinstance(schema, list):
+        return [_untitled(v) for v in schema]
+    if not isinstance(schema, dict):
+        return schema
+    return {k: _untitled(v) for k, v in schema.items() if not (k == "title" and isinstance(v, str))}
+
 
 # a state.db bucket name's prefix, by what rests there; an engine rests
 # under its own name, any other bucket is spacing
