@@ -15,10 +15,19 @@ were ported on 2026-11-25. not taken:
   the replies stay compact json, which claude code reads and evals/run.py
   parses. its safety parts were ported.
 
+## picked after the audit of 2026-12-08
+
+- whether switching "torrents and onion" in /config restarts the server
+  with the new value. checked 2026-12-09: claude code passes the option as
+  `TORRENTS_AND_ONION=true` (pluginConfigs `weltsuche@inline` in a `--settings`
+  file, a `claude -p --plugin-dir` run), and with it engines_status (detail
+  engines) lists no "off: " entry, 7 without it. how: switch it in /config
+  in an interactive session, then engines_status with detail engines.
+
 ## search and reading
 
 - the stalls (2026-11-29 to 11-30, 14 to 34 minutes, the last one 22:44 to
-  23:13 on 11-30 in a research call): two replays of that call's pages ran
+  23:13 on 11-30 in a research (now search with read) call): two replays of that call's pages ran
   through in 46 and 55 s. since 2026-11-30 a call answers at its deadline
   whatever its work does, and the heartbeat writes every thread's stack to
   weltsuche.log after 30 s of standstill. next: read those stacks after the
@@ -35,7 +44,7 @@ were ported on 2026-11-25. not taken:
   the evals (`evals/run.py`) and read the `call <tool>: Ns` lines in
   weltsuche.log: research's p50 and p90 against 84 s and 134 s, how often
   a profile rescue still wins, how often the early reader wins.
-- pages of one host in fetch_many and research wait for each other (17 s
+- pages of one host in fetch and in search with read wait for each other (17 s
   median against 3.7 s mixed, 2026-11-30). research could read a spare of
   another host while one host's queue is long, without less spacing.
 
@@ -143,6 +152,17 @@ were ported on 2026-11-25. not taken:
 
 ## tools
 
+- aria2c's own requests are vetted once, before they start: the http
+  address by `net.vet_url`, a magnet's trackers (`tr=`) by
+  `downloads._vetted_trackers`. not vetted (review 2026-12-05): a redirect
+  aria2c follows, a name that resolves to a local address when aria2c asks
+  (dns rebinding), the trackers inside a .torrent file and the peers a
+  tracker or the dht names. the fix is a local http proxy in weltsuche that
+  vets every connect as fetch's hops do (`--all-proxy`, which http and
+  https trackers take too; a udp tracker cannot go through it), plus
+  `--bt-exclude-tracker=*` and the vetted announce list of a .torrent read
+  by weltsuche itself. peers stay out of reach: bittorrent connects to
+  whatever the swarm names, which is why torrents never go through tor.
 - camoufox's first download is about 1.3 gb and takes 2,587,913,401 bytes
   on disk (under `%LOCALAPPDATA%\camoufox`, measured 2026-11-27). since
   2026-11-28 a read that needs the browser waits only while the download's
@@ -248,6 +268,11 @@ were ported on 2026-11-25. not taken:
 
 ## tests and evals
 
+- evals/model.py records each query a model writes but not how its
+  retries differ: whether a retry after a thin round changed one thing, as
+  the search description asks (2026-12-09). how: per search call, diff each
+  query against the closest query of the call before (words added and
+  dropped, quotes, engines, lang) and count the retries that changed one.
 - the parser tests of bing (its results page), yandex, marginalia and
   startpage read markup written in the test or a toll's page, since their
   pages walled the captures of 2026-11-28 (yandex's showcaptchafast,
@@ -286,6 +311,45 @@ were ported on 2026-11-25. not taken:
   worker, which end by their own deadline or when their stdin closes
   (2026-11-28). how: the kqueue NOTE_EXIT watcher that proc.py's shortcut
   comment names, once weltsuche runs on macos.
+
+- disk use, what is left (2026-12-12). built, reviewed and tested on
+  windows: the driver's own temp folder per process (tempdirs.py, also
+  checked live: a killed server's profile was gone after the restart), the
+  daily sweep of old camoufox profiles in the system temp, the shared log
+  rotation, the free-space guard (`DISK_KEEP_FREE_MB`), and the sweeps of
+  browse screenshots, cache .tmp files, old aria2 and tor versions, ocr
+  .part files and the v1 state.json. open:
+  - the cookie folder: swept at start since 2026-12-12
+    (`net.sweep_cookies`). open: lock files stay on linux and macos. how:
+    make `state.file_lock` check after flock that the file it locked is
+    still the one at the path (fstat against stat, retry when not); then
+    the sweep can delete a lock it holds. http_request's jars
+    (`request*.json`, `request-browse-<id>` among them) stay until their
+    last cookie expires, often a year. how, if they pile up: an age rule
+    for the browse and inspect hand-offs that carry no hand-made login. a
+    jar read on every request but never changed goes after 30 days and
+    costs one toll page again. `state.file_lock` does not retry its open:
+    when the windows sweep deletes a jar's lock in the instant a server
+    opens it, that read or save is skipped with a warning, and a
+    `fresh_session` that saw the jar a moment before fails with an error
+    reply (reasoned, not seen). how: wrap the open in
+    `state._retry_sharing`.
+  - the legacy profile sweep proves profiles only from the log of its own
+    data folder, and only launches that ended before that folder's
+    `browser-tmp` was made. a profile from a launch logged in another data
+    folder (a checkout, an inline plugin), or from a launch whose claim
+    failed after browser-tmp existed, stays and shows in the "kept N"
+    line. why: nothing else ties a temp profile to weltsuche. how, if it
+    matters: read the other known data folders' logs the same way.
+  - linux and macos are not run. macos lets a running program's file open
+    for writing, so `pinned._busy` may take an older tor folder while that
+    tor runs; the legacy profile sweep is windows only (`shortcut:` in
+    tempdirs.sweep). how: run the tempdirs and pinned tests on a mac, and
+    record which server uses which pin folder if that fails.
+  - the live plugin copy (no tempdirs.py) still puts its profiles in
+    the system temp: 6 profiles, about 710 mb, from 2026-12-11, all
+    matched to its log. how: update it with the tested tree; the next
+    sweeps then remove those 6 once they are a day idle.
 
 ## docs and release
 

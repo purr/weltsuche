@@ -72,7 +72,7 @@ copy's notes); not remeasured here. duckduckgo gave no hit for `asyncio
 taskgroup (site:docs.python.org OR site:stackoverflow.com) -site:reddit.com`
 and seven on-site hits for the same without brackets (2026-10-30); a
 recheck on 2026-11-24 drew its anomaly page, so its dialect keeps the
-brackets and `dorks` notes the finding.
+brackets and notes the finding.
 
 ## blocks met while measuring
 
@@ -89,18 +89,19 @@ brackets and `dorks` notes the finding.
 | marginalia | its wait page for 35 minutes (the pause it asks for did not lift it); then seven queries 60 s apart passed |
 
 so: one or two operator queries per engine per minute. spread a dork set over
-the engines rather than sending it all to one: search_many sends every query
+the engines rather than sending it all to one: search sends every query
 of a set to every engine it names (a files set is 7 queries), and
 `dorks.dork_search` does the spreading.
 
 ## presets
 
-`dorks.preset(name, query, lang=, types=, limit=)` builds the queries of one
-research purpose, best first; `dorks.plan` is the same as a reply with notes.
-`dorks.dork_search(rt, name, query, ...)` runs a set: each query on one engine
-(`per_query`), the least asked first and among those the one whose dialect
-keeps most of it, wikipedia and resting engines left out, everything within
-100 s, with what did not answer by then listed as such. one live run (german
+`dork_search` with `preset`, `query` and `lang` (and `types` for files,
+`limit` for the first N queries, `engines` to spread over, `time`) runs one
+set built for a purpose, best query first: each query on one engine, the
+least asked first and among those the one whose dialect keeps most of it,
+wikipedia and resting engines left out, everything within 100 s. `runs` says
+what each engine was sent and did, and what did not answer by then is listed
+as such. one live run (german
 `docs` for `Siemens iQ500 Waschmaschine`, 3 queries on startpage, duckduckgo
 and brave, 2026-11-24): 6.6 s, 29 distinct hits, 14 of the best 20 pdfs.
 

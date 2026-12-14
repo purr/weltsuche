@@ -7,10 +7,12 @@ import collections
 import email.utils
 import json
 import logging
+import os
 import socket
 import threading
 import time
 from http.cookiejar import Cookie, CookieJar
+from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import quote, urlsplit
 
@@ -1395,3 +1397,162 @@ def test_doh_takes_no_proxy_and_leaves_out_an_answer_that_is_no_address(monkeypa
     monkeypatch.setattr(net, "_doh_cache", {})
     found, _ = asyncio.run(net._doh_addresses("www.example.org"))
     assert found == ["192.0.2.8", "2001:db8::2"] and made[0]["trust_env"] is False
+
+
+def test_a_referer_with_non_ascii_characters_goes_out_as_a_browser_sends_it():
+    # curl_cffi encodes header values as latin-1: a cyrillic referer raised UnicodeEncodeError (eval 2026-12-06)
+    h = net.Http.headers(None, "ru", "https://user:pw@www.reddit.com/r/x/comments/1/как_и%20где/?q=ж#frag")
+    Headers(h)
+    assert h["Referer"] == "https://www.reddit.com/r/x/comments/1/%D0%BA%D0%B0%D0%BA_%D0%B8%20%D0%B3%D0%B4%D0%B5/?q=%D0%B6"
+    assert net.ascii_url("https://bücher.example:8443/ä") == "https://xn--bcher-kva.example:8443/%C3%A4"
+    assert net.ascii_url("https://example.com/a?b=c#d") == "https://example.com/a?b=c#d"
+
+
+def _jar(directory, name, cookies, age_days=0, version=1):
+    path = directory / name
+    path.write_text(json.dumps({"version": version, "cookies": cookies}), encoding="utf-8")
+    Path(f"{path}.lock").touch()
+    when = time.time() - age_days * 86400
+    os.utime(path, (when, when))
+    return path
+
+
+def test_the_cookie_sweep_removes_dead_jars_and_keeps_logins_and_the_browser_identity(tmp_path):
+    d = tmp_path / "cookies"
+    d.mkdir()
+    now = time.time()
+    past, future = int(now - 3600), int(now + 86400)
+    _jar(d, "google.json", [{"name": "a", "value": "1", "domain": ".google.com", "expires": past}])
+    _jar(d, "fetch@safari.json", [{"name": "b", "value": "1", "domain": "example.com", "expires": future}], 40)
+    _jar(d, "bing.json", [{"name": "c", "value": "1", "domain": "bing.com", "expires": future}], 29)
+    _jar(d, "request-shop.json", [{"name": "sid", "value": "1", "domain": "shop.example", "expires": future}], 400)
+    _jar(d, "request-old@firefox.json", [{"name": "sid", "value": "1", "domain": "x.example", "expires": past}])
+    _jar(d, "browser-a.example.json", [{"name": "s", "value": "1", "domain": "a.example", "expires": -1}], 31)
+    _jar(d, "browser-b.example.json", [{"name": "s", "value": "1", "domain": "b.example", "expires": -1}], 2)
+    _jar(d, "empty.json", [])
+    _jar(d, "junk.json", ["x", 3])
+    _jar(d, "browser-identity.json", [], 400)
+    _jar(d, "other.json", [], 400, version=2)
+    (d / "broken.json").write_text("{not json", encoding="utf-8")
+    (d / "notes.txt").write_text("x", encoding="utf-8")
+    (d / "gone.json.lock").touch()
+    (d / "gone.lock").touch()
+    for name, age in ((".tmp-killed.json", 7200), (".tmp-writing.json", 10)):
+        (d / name).write_text("{", encoding="utf-8")
+        os.utime(d / name, (now - age, now - age))
+    out = net.sweep_cookies(d)
+    kept = sorted(p.name for p in d.iterdir())
+    common = ["bing.json", "bing.json.lock", "broken.json", "browser-b.example.json", "browser-b.example.json.lock",
+              "browser-identity.json", "browser-identity.json.lock", "gone.lock", "notes.txt", "other.json",
+              "other.json.lock", "request-shop.json", "request-shop.json.lock", ".tmp-writing.json"]
+    if os.name == "nt":
+        assert (out["expired"], out["idle"], out["temp"], out["locks"]) == (4, 2, 1, 7)
+        assert kept == sorted(common)
+    else:
+        # posix keeps lock files: a waiter on an unlinked one would share "the same" lock with a newcomer
+        assert (out["expired"], out["idle"], out["temp"], out["locks"]) == (4, 2, 1, 0)
+        assert kept == sorted([*common, "empty.json.lock", "fetch@safari.json.lock", "gone.json.lock",
+                               "google.json.lock", "junk.json.lock", "request-old@firefox.json.lock", "browser-a.example.json.lock"])
+    assert out["bytes"] > 0
+
+
+def test_the_cookie_sweep_leaves_a_jar_whose_lock_another_writer_holds(tmp_path):
+    d = tmp_path / "cookies"
+    d.mkdir()
+    jar = _jar(d, "google.json", [{"name": "a", "value": "1", "domain": ".google.com", "expires": 1}])
+    with state.file_lock(jar):
+        out = net.sweep_cookies(d)
+    assert jar.exists() and Path(f"{jar}.lock").exists() and out["expired"] == 0
+    assert net.sweep_cookies(d)["expired"] == 1 and not jar.exists()
+
+
+def test_the_cookie_sweep_reads_the_browsers_float_expiries(tmp_path):
+    # playwright stores expiries as floats: read as session cookies, expired browser jars stayed a month (2026-12-12)
+    d = tmp_path / "cookies"
+    d.mkdir()
+    now = float(int(time.time()))
+    _jar(d, "browser-old.example.json", [{"name": "s", "value": "1", "domain": "old.example", "expires": now - 3600.5}])
+    _jar(d, "browser-new.example.json", [{"name": "s", "value": "1", "domain": "new.example", "expires": now + 3600.5}])
+    _jar(d, "request-old.json", [{"name": "sid", "value": "1", "domain": "x.example", "expires": now - 0.5}])
+    out = net.sweep_cookies(d, now=now)
+    assert (out["expired"], out["idle"]) == (2, 0)
+    assert sorted(p.name for p in d.iterdir() if p.suffix == ".json") == ["browser-new.example.json"]
+
+
+def test_the_cookie_sweep_keeps_a_jar_another_server_renewed_before_it_took_the_lock(tmp_path, monkeypatch):
+    # judged again under the lock: the verdict of the listing would delete a login renewed meanwhile (2026-12-12)
+    d = tmp_path / "cookies"
+    d.mkdir()
+    jar = _jar(d, "request-shop.json", [{"name": "sid", "value": "1", "domain": "shop.example", "expires": 1}])
+    renewed = {"version": 1, "cookies": [{"name": "sid", "value": "2", "domain": "shop.example", "expires": 4_000_000_000}]}
+    take = net.tempdirs.Lock.take
+
+    def renew_then_take(self):
+        jar.write_text(json.dumps(renewed), encoding="utf-8")
+        return take(self)
+
+    monkeypatch.setattr(net.tempdirs.Lock, "take", renew_then_take)
+    out = net.sweep_cookies(d)
+    assert out["expired"] == 0 and json.loads(jar.read_text(encoding="utf-8")) == renewed
+
+
+def test_a_cookie_sweep_that_cannot_remove_a_jar_logs_it_and_goes_on(tmp_path, monkeypatch, caplog):
+    d = tmp_path / "cookies"
+    d.mkdir()
+    stuck = _jar(d, "a.json", [], 0)
+    _jar(d, "b.json", [], 0)
+    real = Path.unlink
+
+    def unlink(self, missing_ok=False):
+        if self == stuck:
+            raise PermissionError(13, "in use")
+        return real(self, missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    with caplog.at_level(logging.INFO, logger="weltsuche.net"):
+        out = net.sweep_cookies(d)
+    assert out["expired"] == 1 and stuck.exists() and not (d / "b.json").exists()
+    assert "could not remove a.json" in caplog.text
+
+
+def test_the_started_cookie_sweep_logs_what_it_freed_and_never_raises(tmp_path, monkeypatch, caplog):
+    d = tmp_path / "cookies"
+    d.mkdir()
+    (d / "empty.json").write_text('{"version": 1, "cookies": []}', encoding="utf-8")
+    with caplog.at_level(logging.INFO, logger="weltsuche.net"):
+        net._sweep_cookies_logged(d)
+        monkeypatch.setattr(net, "sweep_cookies", lambda directory: 1 / 0)
+        net._sweep_cookies_logged(d)
+    assert "removed 1 jars whose cookies had expired, 0 unused for 30 days, 0 temp files" in caplog.text
+    assert "0.00 mb" in caplog.text and "the sweep of" in caplog.text and not (d / "empty.json").exists()
+
+
+def test_the_cookie_sweep_never_follows_a_link_out_of_the_folder(tmp_path):
+    d, outside = tmp_path / "cookies", tmp_path / "elsewhere"
+    d.mkdir()
+    outside.mkdir()
+    target = _jar(outside, "expired.json", [], 400)
+    try:
+        (d / "google.json").symlink_to(target)
+    except OSError as e:
+        pytest.skip(f"no symlinks here ({e})")
+    out = net.sweep_cookies(d)
+    assert (out["expired"], out["idle"]) == (0, 0) and target.exists() and (d / "google.json").is_symlink()
+
+
+def test_on_posix_the_cookie_sweep_keeps_every_lock_file(tmp_path, monkeypatch):
+    # a waiter on an unlinked lock file and a newcomer on the new one would both hold "the same" lock
+    class Posix:
+        name = "posix"
+
+        def __getattr__(self, attr):
+            return getattr(os, attr)
+
+    monkeypatch.setattr(net, "os", Posix())
+    d = tmp_path / "cookies"
+    d.mkdir()
+    _jar(d, "google.json", [])
+    (d / "gone.json.lock").touch()
+    out = net.sweep_cookies(d)
+    assert (out["expired"], out["locks"]) == (1, 0)
+    assert sorted(p.name for p in d.iterdir()) == ["gone.json.lock", "google.json.lock"]

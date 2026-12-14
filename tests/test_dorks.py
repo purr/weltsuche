@@ -1,6 +1,6 @@
 """offline checks of weltsuche/dorks.py: the tokenizer's edge cases, the
 rewrite per engine (the dialects follow the live matrix of 2026-11-24), the
-filters, explain, and the presets: valid queries, none aimed at credentials,
+filters, and the presets: valid queries, none aimed at credentials,
 secrets, login or admin pages or vulnerable systems, and the file presets
 refuse queries that would be. the second half holds one regression test per
 bug the second pass found (2026-11-24), seeded property checks, and
@@ -124,7 +124,6 @@ def test_empty_and_odd_input_never_raises():
         dorks.tokenize(q)
         for engine in dorks.WEB_ENGINES:
             dorks.translate(q or "", engine)
-        dorks.explain(q or "")
         dorks.filters(q or "")
 
 
@@ -299,34 +298,6 @@ def test_filters():
     assert dorks.filters("rust async") == {"sites": [], "exclude_sites": [], "filetype": ""}
 
 
-# -- explain and describe -----------------------------------------------------------
-
-def test_explain():
-    assert dorks.explain("rust async runtime") == []
-    rows = {op: (value, meaning) for op, value, meaning in
-            dorks.explain('tokio site:docs.rs -site:reddit.com filetype:pdf "a b" -spam x OR y AROUND(2) 5..9')}
-    assert rows["site:"][0] == "docs.rs" and "baidu" in rows["site:"][1]
-    assert rows["-site:"][1].startswith("no pages from reddit.com")
-    assert "mime:pdf: yandex" in rows["filetype:"][1]
-    assert rows['"..."'][0] == "a b" and rows["-"][0] == "spam"
-    assert "first alternative only" in rows["OR"][1] and "sent as |" in rows["OR"][1]
-    assert "google only" in rows["AROUND"][1] and "google only" in rows[".."][1]
-    (row,) = dorks.explain("cache:docs.rs")
-    assert "retired" in row[2]
-
-
-def test_describe_never_raises():
-    reply = dorks.describe("lm358 filetype:pdf site:ti.com", ["yandex", "baidu", "github"])
-    assert not reply.error
-    assert [e.engine for e in reply.engines] == ["yandex", "baidu"]
-    assert reply.engines[0].query == "lm358 mime:pdf site:ti.com"
-    assert reply.engines[1].sites == ["ti.com"]
-    assert any("github" in n for n in reply.notes)
-    assert reply.filters == {"sites": ["ti.com"], "filetype": "pdf"}
-    assert dorks.describe("rust async").notes == ["no search operators in the query"]
-    assert dorks.describe(None).error == "" or dorks.describe(None).error
-
-
 # -- presets ------------------------------------------------------------------------
 
 LANGS = ["en", "de", "fr", "es", "it", "pt", "nl", "pl", "cs", "sv", "ru", "uk", "zh", "zh-TW", "ja", "ko", "tr",
@@ -417,25 +388,21 @@ def rw(q, engine):
 # -- never raises, whatever the caller passes ----------------------------------------------
 
 @pytest.mark.parametrize("call", [
-    lambda: dorks.describe(123), lambda: dorks.describe(None), lambda: dorks.describe(b"site:x.com y"),
-    lambda: dorks.describe("x site:a.com", [5, None]), lambda: dorks.plan(5, "x"), lambda: dorks.plan("files", 123),
+    lambda: dorks.plan(5, "x"), lambda: dorks.plan("files", 123),
     lambda: dorks.plan("files", "x", lang=["de"]), lambda: dorks.plan("files", "x", types=5),
     lambda: dorks.plan("files", "x", limit=[2]), lambda: dorks.plan(None, None, None, None, None),
     lambda: dorks.rewrite(123, "github"), lambda: dorks.rewrite("x", None), lambda: dorks.rewrite("x", 5),
     lambda: dorks.rewrite(b"site:a.com x", "baidu"), lambda: dorks.rewrite("x site:a.com", "baidu", today="today"),
-    lambda: dorks.explain(123), lambda: dorks.explain("site:a.com", engines="yandex"), lambda: dorks.support(["x"]),
+    lambda: dorks.support(["x"]),
     lambda: dorks.filters(5), lambda: dorks.translate(None, None),
 ])
 def test_wrong_types_never_raise(call):
-    # describe(123), plan(5, "x"), plan("files", 123) and rewrite(123, ...)
-    # raised from their own error replies; explain(123) and support([..])
-    # raised outright
+    # plan(5, "x"), plan("files", 123) and rewrite(123, ...) raised from
+    # their own error replies; support([..]) raised outright
     assert "weltsuche bug" not in repr(call())
 
 
 def test_wrong_types_get_a_reason():
-    assert dorks.describe(None).notes[0].startswith("empty query")
-    assert dorks.describe(123).query == "123"
     assert "lang is an iso 639-1 code" in dorks.plan("files", "x", lang=["de"]).error
     assert "types is a list" in dorks.plan("files", "x", types=5).error
     assert "limit is a number" in dorks.plan("files", "x", limit="abc").error
@@ -447,9 +414,8 @@ def test_wrong_types_get_a_reason():
 
 def test_engines_and_types_given_as_one_string():
     # engines="yandex" was read letter by letter: y, a, n, d, e, x
-    reply = dorks.describe("x site:a.com", "yandex")
-    assert [e.engine for e in reply.engines] == ["yandex"] and not reply.notes
-    assert [e.engine for e in dorks.describe("x", "baidu, yandex").engines] == ["baidu", "yandex"]
+    assert dorks._names("yandex") == ["yandex"]
+    assert dorks._names("baidu, yandex") == ["baidu", "yandex"]
     # types="pdf" was refused as the file type 'p'
     assert dorks.preset("files", "lm358", types="pdf") == dorks.preset("files", "lm358", types=["pdf"])
     assert "lm358 (filetype:xlsx OR filetype:csv)" in dorks.preset("files", "lm358", types="xlsx, csv")
@@ -628,18 +594,6 @@ def test_filters_read_bare_site_alternatives_and_negated_groups():
     assert dorks.filters("x filetype:pdf OR filetype:doc")["filetype"] == ""
     r = rw("x site:a.com OR site:b.com", "baidu")
     assert r.query == "x" and r.sites == ["a.com", "b.com"]
-
-
-def test_explain_shows_whole_terms_beside_an_or():
-    rows = dorks.explain("(a OR b) OR c")
-    assert [r[1] for r in rows if r[0] == "OR"] == ["a / b", "(a OR b) / c"]
-
-
-def test_describe_is_bounded():
-    reply = dorks.describe("x" * 5000)
-    assert reply.error.startswith("the query is 5000 characters long")
-    reply = dorks.describe(" ".join(f"-w{i}" for i in range(300)))
-    assert len(reply.operators) == dorks.MAX_EXPLAINED and "300 operators" in reply.notes[0]
 
 
 def test_presets_leave_no_type_out_and_speak_the_language():

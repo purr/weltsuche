@@ -18,9 +18,9 @@ def test_next_for_a_walled_page_skips_the_routes_tried():
                        "browser: still a wall", "not tried, the fetch ran out of time (FETCH_DEADLINE_S): wayback, "
                        "archive.today"])
     assert calls_of(nextcalls.for_page(page)) == [
-        ("fetch", {"url": "https://e.org/news/solar-panels-2026.html", "route": "wayback"}),
-        ("fetch", {"url": "https://e.org/news/solar-panels-2026.html", "route": "archive_today"}),
-        ("search", {"query": "e.org news solar panels"}),
+        ("fetch", {"requests": [{"url": "https://e.org/news/solar-panels-2026.html", "route": "wayback"}]}),
+        ("fetch", {"requests": [{"url": "https://e.org/news/solar-panels-2026.html", "route": "archive_today"}]}),
+        ("search", {"queries": [{"query": "e.org news solar panels"}]}),
     ]
 
 
@@ -28,7 +28,7 @@ def test_next_never_sends_a_secret_url_to_a_third_party():
     page = Page(url="https://e.org/doc?token=abc", status=403, error="http 403", tried=["direct (chrome): http 403"])
     assert fetch_mod.private_url(page.url)
     assert calls_of(nextcalls.for_page(page, private=True)) == [
-        ("fetch", {"url": "https://e.org/doc?token=abc", "route": "browser"})]
+        ("fetch", {"requests": [{"url": "https://e.org/doc?token=abc", "route": "browser"}]})]
 
 
 def test_next_for_an_onion_page_is_nothing():
@@ -47,10 +47,10 @@ def test_next_for_a_gone_page_read_without_rescues():
     # the title of a page that failed is the error page's own ("Not Found")
     page = Page(url="https://e.org/old", status=404, error="http 404", title="Not Found")
     assert calls_of(nextcalls.for_page(page, rescue=False)) == [
-        ("fetch", {"url": "https://e.org/old"}),
-        ("fetch", {"url": "https://e.org/old", "route": "wayback"}),
-        ("fetch", {"url": "https://e.org/old", "route": "archive_today"}),
-        ("search", {"query": "e.org old"}),
+        ("fetch", {"requests": [{"url": "https://e.org/old"}]}),
+        ("fetch", {"requests": [{"url": "https://e.org/old", "route": "wayback"}]}),
+        ("fetch", {"requests": [{"url": "https://e.org/old", "route": "archive_today"}]}),
+        ("search", {"queries": [{"query": "e.org old"}]}),
     ]
     assert nextcalls.for_page(Page(url="https://e.org/", text="fine")) == []
 
@@ -59,9 +59,9 @@ def test_next_for_an_empty_search():
     reply = SearchReply(query="solar panel efficiency", lang="de", region="de", results=[], engines=[], summary="")
     assert calls_of(nextcalls.for_search(reply, sites=["example.org"], time="week")) == [
         ("site_search", {"site": "example.org", "query": "solar panel efficiency"}),
-        ("search", {"query": "solar panel efficiency", "lang": "de"}),
-        ("search", {"query": "solar panel efficiency", "lang": "de", "engines": ["deep"]}),
-        ("search", {"query": "solar panel efficiency", "lang": "en"}),
+        ("search", {"queries": [{"query": "solar panel efficiency", "lang": "de"}]}),
+        ("search", {"queries": [{"query": "solar panel efficiency", "lang": "de", "engines": ["deep"]}]}),
+        ("search", {"queries": [{"query": "solar panel efficiency", "lang": "en"}]}),
     ]
     reply.results = [Hit(title="t", url="https://e.org/")]
     assert nextcalls.for_search(reply) == []
@@ -72,8 +72,8 @@ def test_next_for_a_search_every_engine_refused_is_nothing():
     reply = SearchReply(query="some query", lang="de", region="de", results=[], engines=refused, summary="")
     assert nextcalls.for_search(reply) == []
     reply.engines.append(EngineStatus(engine="bing", ok=False, count=0, note="blocked: http 403"))
-    assert calls_of(nextcalls.for_search(reply))[0] == ("search", {"query": "some query", "lang": "de",
-                                                                  "engines": ["deep"]})
+    assert calls_of(nextcalls.for_search(reply))[0] == ("search", {"queries": [{"query": "some query", "lang": "de",
+                                                                  "engines": ["deep"]}]})
 
 
 def test_next_for_a_wall_served_as_a_page_searches_its_address_not_the_walls_title():
@@ -81,8 +81,8 @@ def test_next_for_a_wall_served_as_a_page_searches_its_address_not_the_walls_tit
                 error="blocked: the page is a bot wall",
                 tried=["direct (chrome): blocked", "jina reader: blocked", "browser: still a wall", "wayback: http 404"])
     assert calls_of(nextcalls.for_page(page)) == [
-        ("fetch", {"url": "https://e.org/news/solar-panels-2026.html", "route": "archive_today"}),
-        ("search", {"query": "e.org news solar panels"}),
+        ("fetch", {"requests": [{"url": "https://e.org/news/solar-panels-2026.html", "route": "archive_today"}]}),
+        ("search", {"queries": [{"query": "e.org news solar panels"}]}),
     ]
 
 
@@ -90,8 +90,8 @@ def test_next_for_an_http_request_wall_and_not_for_a_post():
     reply = request_mod.HttpReply(status=403, url="https://e.org/api", method="GET", error="blocked by the site")
     assert calls_of(nextcalls.for_http(reply)) == [
         ("http_request", {"url": "https://e.org/api", "warmup": True}),
-        ("fetch", {"url": "https://e.org/api"}),
-        ("fetch", {"url": "https://e.org/api", "route": "browser"}),
+        ("fetch", {"requests": [{"url": "https://e.org/api"}]}),
+        ("fetch", {"requests": [{"url": "https://e.org/api", "route": "browser"}]}),
     ]
     assert nextcalls.for_http(reply, method="POST") == []
     assert nextcalls.for_http(request_mod.HttpReply(status=200, url="https://e.org/api")) == []
@@ -102,8 +102,8 @@ def test_next_for_an_http_request_keeps_its_session_and_gives_fetch_no_withheld_
                                   error="blocked by the site")
     assert calls_of(nextcalls.for_http(reply)) == [
         ("http_request", {"url": "https://e.org/api", "warmup": True, "session": "shop"}),
-        ("fetch", {"url": "https://e.org/api"}),
-        ("fetch", {"url": "https://e.org/api", "route": "browser"}),
+        ("fetch", {"requests": [{"url": "https://e.org/api"}]}),
+        ("fetch", {"requests": [{"url": "https://e.org/api", "route": "browser"}]}),
     ]
     # an inspect replay: http_request fills the value in for the session inspect kept it for, fetch never
     url = "https://a.example/1/indexes/items/query?x-algolia-api-key={withheld:query.x-algolia-api-key}&q=x"
@@ -117,8 +117,8 @@ def test_next_for_a_site_search_that_found_nothing():
                             error="no search of forum.e.org answered: the site's own search could not be used and the "
                                   "web engines found nothing (see tried)")
     assert calls_of(nextcalls.for_site_search(reply, "forum.e.org")) == [
-        ("search", {"query": "fan noise", "sites": ["forum.e.org"], "engines": ["deep"]}),
-        ("crawl", {"url": "https://forum.e.org/", "prefer": "fan noise"}),
+        ("search", {"queries": [{"query": "fan noise", "sites": ["forum.e.org"], "engines": ["deep"]}]}),
+        ("links", {"url": "https://forum.e.org/", "depth": 1, "prefer": "fan noise"}),
     ]
     assert nextcalls.for_site_search(SiteSearchReply(site="x", query="q", error="not searched: bad"), "") == []
 
@@ -128,7 +128,7 @@ def test_next_for_find_files_that_found_nothing():
     assert calls_of(nextcalls.for_files(reply)) == [
         ("find_files", {"query": "STM32F103 datasheet", "filetypes": ["pdf"], "langs": ["en", "ru", "zh"]}),
         ("dork_search", {"preset": "files", "query": "STM32F103 datasheet", "types": ["pdf"]}),
-        ("search", {"query": "STM32F103 datasheet", "filetype": "pdf", "engines": ["deep"]}),
+        ("search", {"queries": [{"query": "STM32F103 datasheet", "filetype": "pdf", "engines": ["deep"]}]}),
     ]
     # three asked (files.MAX_LANGS): the first and two new ones, never the call that found nothing
     reply = files_mod.FilesReply(query="STM32F103 datasheet", filetypes=["pdf"], langs=["de", "fr", "es"])
@@ -143,7 +143,7 @@ def test_next_of_research_takes_its_searches_and_pages_in_turn():
                    next=nextcalls.calls(("fetch", {"url": "https://e.org/", "route": "wayback"})))
     reply = ResearchReply(searches=[s], pages=[p], summary="")
     assert calls_of(nextcalls.for_research(reply)) == [
-        ("search", {"query": "q", "engines": ["deep"]}),
-        ("fetch", {"url": "https://e.org/", "route": "wayback"}),
+        ("search", {"queries": [{"query": "q", "engines": ["deep"]}]}),
+        ("fetch", {"requests": [{"url": "https://e.org/", "route": "wayback"}]}),
         ("suggest", {"query": "q"}),
     ]

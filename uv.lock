@@ -2112,6 +2112,7 @@ version = "0.3.0"
 source = { editable = "." }
 dependencies = [
     { name = "camoufox" },
+    { name = "certifi" },
     { name = "charset-normalizer" },
     { name = "cryptography" },
     { name = "curl-cffi" },
@@ -2140,6 +2141,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "camoufox", specifier = ">=0.4,<1" },
+    { name = "certifi", specifier = ">=2024.2.2,<2028" },
     { name = "charset-normalizer", specifier = ">=3.4,<4" },
     { name = "cryptography", specifier = ">=44,<52" },
     { name = "curl-cffi", specifier = ">=0.11,<1" },

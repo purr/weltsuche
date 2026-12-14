@@ -610,7 +610,7 @@ def test_fetch_many_shares_the_budget_and_says_where_it_cut(monkeypatch):
     assert len(reply_json(out)) <= fetch_mod.FETCH_MANY_REPLY_MAX_CHARS
     first = longs[0]
     assert first.truncated and first.next_offset == len(first.text)
-    assert any(n.startswith("cut at the budget of this fetch_many (42 pages") and f"offset={first.next_offset}" in n
+    assert any(n.startswith("cut at the budget of this fetch (42 pages") and f"offset={first.next_offset}" in n
                for n in first.notes)
 
 
@@ -702,7 +702,7 @@ def test_fetch_many_cuts_its_pages_own_sizes_in_proportion_to_fit_its_reply(monk
     # in proportion: a quarter of the size for the page asked a quarter of it
     sizes = [len(r.text) for r in out]
     assert all(abs(n / sizes[1] - 1) < 0.01 for n in sizes[1:9]) and abs(sizes[1] / sizes[0] - 4) < 0.05
-    note = (f"cut at FETCH_MANY_REPLY_MAX_CHARS (64,000 for the 10 pages of this fetch_many; their own max_chars cut "
+    note = (f"cut at FETCH_MANY_REPLY_MAX_CHARS (150,000 for the 10 pages of this fetch; their own max_chars cut "
             f"in proportion): 0-{sizes[1]} of 30000 characters; offset={sizes[1]} reads on")
     assert note in out[1].notes and out[1].next_offset == sizes[1]
     # a page shorter than its cut is whole, and says nothing of a cut
@@ -985,7 +985,7 @@ def test_an_onion_address_is_refused_before_anything_sees_it(monkeypatch):
         loads.append(url)
         raise onion.Refusal("tor is starting: bootstrapped 5% (conn); call again in 15 s")
 
-    rt = SimpleNamespace(config=config(), cache=cache, http=SimpleNamespace(navigate=navigate),
+    rt = SimpleNamespace(config=config(TORRENTS_AND_ONION=True), cache=cache, http=SimpleNamespace(navigate=navigate),
                          onion=SimpleNamespace(load=load))
     monkeypatch.setattr(fetch_mod, "_rescue", rescue)
     reply = run(fetch_mod.fetch(rt, ONION))
@@ -993,6 +993,10 @@ def test_an_onion_address_is_refused_before_anything_sees_it(monkeypatch):
     assert reply.error == "tor is starting: bootstrapped 5% (conn); call again in 15 s"
     assert loads == [ONION]
     assert cache.gets == [] and cache.puts == []
+    # switched off (the default), tor is never asked and no other route reads it
+    off = SimpleNamespace(**{**vars(rt), "config": config()})
+    assert run(fetch_mod.fetch(off, ONION)).error.startswith("refused: onion addresses are switched off")
+    assert loads == [ONION] and cache.gets == []
     # a forced route other than direct is refused without asking tor, and an onion host gets http://
     assert run(fetch_mod._forced(rt, ONION, "en", False, "wayback")).error == (
         "refused: an onion address is read through tor only, never by route='wayback': no archive, reader or "
@@ -1084,7 +1088,12 @@ def test_a_page_whose_extractor_runs_away_is_its_visible_text(monkeypatch):
     # its bound and a new one reads the page's visible text
     started, _ = _watched(monkeypatch)
     monkeypatch.setattr(fetch_mod, "EXTRACT_DEADLINE_S", 6)
-    pairs = "".join(f'<p><a href="/r/{i}">Reply</a> | <a href="/q/{i}">Quote</a></p>' for i in range(40_000))
+    # the worker's article extractor hangs, so the bound is met on any machine: 40,000 real pairs finished
+    # under it on a fast ci runner (2026-12-03)
+    monkeypatch.setattr(extractworker, "START", extractworker.START.replace(
+        "from weltsuche.extractworker", "import time, trafilatura; trafilatura.bare_extraction = lambda *a, **k: "
+        "time.sleep(600); from weltsuche.extractworker"))
+    pairs = "".join(f'<p><a href="/r/{i}">Reply</a> | <a href="/q/{i}">Quote</a></p>' for i in range(2_000))
     html = f"<html><head><title>Thread</title></head><body>{pairs}</body></html>".encode()
 
     async def read():
@@ -1667,6 +1676,20 @@ def test_focus_ranks_passages_with_as_many_words_by_page_order():
     assert len(pieces[2]) > len(pieces[1])
     piece, truncated, _ = fetch_mod._focus(text, "salt intake average", room)
     assert piece == f"{pieces[0]}\n\n{pieces[1]}" and truncated
+
+
+def test_focus_leaves_out_passages_naming_one_word_once_enough_name_more():
+    strong = [f"Spark plug {k}: set the gap to 0.7 mm." for k in range(3)]
+    weak = ["Fuel: unplug the hose first.", "Battery: mind the gap between the cells.", "Plug the charger in."]
+    blocks = [weak[0], strong[0], weak[1], strong[1], strong[2], weak[2]]
+    text = f"\n{'-' * 590}\n".join(blocks)
+    piece, truncated, note = fetch_mod._focus(text, "spark plug gap", 5000)
+    assert piece == "\n\n".join(f"[at {text.index(b)}] {b}" for b in strong) and truncated
+    assert note.startswith("focus 'spark plug gap': 3 of the 6 passages that mention it (3 that name only one of "
+                           "its words left out);")
+    # with two passages naming more, the ones naming a single word still fill the room
+    piece, _, _ = fetch_mod._focus(f"\n{'-' * 590}\n".join(blocks[:4]), "spark plug gap", 5000)
+    assert weak[1] in piece
 
 
 # a page whose title carries all of its query but "python" (TODO, research's refocus)
@@ -2809,8 +2832,8 @@ def test_fetch_puts_next_on_a_failed_reply(monkeypatch):
     rt = SimpleNamespace(config=config(FETCH_RESCUE=["profiles", "browser", "wayback", "archive_today"]))
     reply = asyncio.run(fetch_mod.fetch(rt, "https://e.org/report"))
     # jina is not in FETCH_RESCUE, so it is not suggested
-    assert calls_of(reply.next) == [("fetch", {"url": "https://e.org/report", "route": "browser"}),
-                                    ("search", {"query": "e.org report"})]
+    assert calls_of(reply.next) == [("fetch", {"requests": [{"url": "https://e.org/report", "route": "browser"}]}),
+                                    ("search", {"queries": [{"query": "e.org report"}]})]
 
 
 # -- the deadline and the forced jina route ----------------------------------------------
@@ -3462,3 +3485,143 @@ def test_a_token_in_the_path_goes_to_no_archive_or_reader(monkeypatch):
     routes = fetch_mod._rescue_routes(rt, "https://e.org/blog/getting-started-2024-guide", "en", False, False, first)
     asyncio.run(routes[0][1]())
     assert len(sent) == 1
+
+
+@pytest.mark.parametrize("url", [
+    "http://ftp.example.com/pub/manuals/0445110183-DLLA150P1566.pdf",
+    "http://example.com/datasheets/LM2596S-ADJ_datasheet_rev3.pdf",
+    "https://invensense.example/wp-content/uploads/2015/02/RM-MPU-6000A-00v4.2.pdf",
+    "http://example.com/uploads/2009/03/IMG_20090312_142355.jpg",
+    "http://example.com/wp-content/uploads/2011/05/Bedienungsanleitung_XR500_DE.pdf",
+    "https://example.com/catalog/6ES7214-1AG40-0XB0",
+    "https://www.reddit.com/r/x/comments/1w7hwco/asrock_pg_riptide_wifi_b650e_updated_to_443_bios/",
+    "https://github.com/u/r/blob/0123456789abcdef0123456789abcdef01234567/src/main.c",
+    "https://web.archive.org/web/20090312000000id_/http://example.com/a.pdf",
+    "https://www.sciencedirect.com/science/article/pii/S0022283609001234",
+    "https://doi.org/10.1056/nejm199707103370204",
+    "https://example.com/ssd-specs/hp-fx900-pro-2-tb",
+    "http://example.com.cn/zcfg/t20241017_23395744.htm",
+    "https://example.com/docs/%E6%95%B0%E6%8D%AE%E6%89%8B%E5%86%8C-v2.pdf",
+    "https://example.com/docs/Datenblatt%20f%C3%BCr%20XR500%20Revision%202.pdf",
+])
+def test_an_ordinary_document_address_is_no_token(url):
+    # part numbers, dated file names, percent-encoded titles, a git sha, a wayback stamp and a pii were taken
+    # for tokens: 909 of 943 logged addresses, so the archives were never asked for them (audit 2026-12-08)
+    assert not fetch_mod._token_path(url)
+
+
+@pytest.mark.parametrize("url", [
+    "https://e.example/files/QwErTyUiOpAsD-123456",
+    "https://e.example/files/abcd-1a2b3c4d5e6f7a8b",
+    "https://e.example/files/JBSWY3DPEHPK3PXPQ7",
+    "https://e.example/dl/0123456789abcdef0123456789abcdef01234567/report.pdf",
+    "https://e.example/activate/ABCD1-EFGH2-JKLM3-NPQR4",
+    "https://e.example/key/ABC12-DEF34-GHJ56/file.zip",
+    "https://e.example/share/550e8400-e29b-41d4-a716-446655440000",
+    "https://e.example/f/a1b2c3-d4e5f6-g7h8i9/doc.pdf",
+])
+def test_a_random_token_in_the_path_stays_a_token(url):
+    assert fetch_mod._token_path(url)
+
+
+def test_the_rescue_that_read_a_host_goes_first_there_until_it_fails(monkeypatch):
+    calls, reads = [], ["browser"]
+
+    def routes(rt, url, lang, raw, short, first, thin=False):
+        def route(label):
+            async def go(*_):
+                calls.append(label)
+                if label in reads:
+                    return fetch_mod.Page(url=url, text="the article's own text, long enough to count. " * 40)
+                return fetch_mod.Page(url=url, status=403, error="blocked: http 403")
+            return label, go
+        return [route(label) for label in ("profile safari", "jina reader", "browser", "wayback")]
+
+    class Cache(MemCache):
+        async def get(self, key, ttl):
+            asked.append(ttl)
+            return await super().get(key, ttl)
+
+    asked = []
+    monkeypatch.setattr(fetch_mod, "_rescue_routes", routes)
+    rt = SimpleNamespace(config=config(FETCH_LEARN_TTL_S=3600), cache=Cache(), http=type("Http", (), {})())
+
+    def rescue(url):
+        calls.clear()
+        first = fetch_mod.Page(url=url, status=403, error="blocked: http 403")
+        return run(fetch_mod._rescue(rt, url, None, False, False, first, []))
+
+    page = rescue("https://w.example/a")
+    assert calls == ["profile safari", "jina reader", "browser"] and not page.error
+    assert asked == [3600]
+    # the browser read w.example: it goes first there, and the page says why
+    page = rescue("https://w.example/b")
+    assert calls == ["browser"] and not page.error
+    assert page.notes[-1] == ("rescue: browser went first, as it read w.example before (FETCH_LEARN_TTL_S; route "
+                              "forces another)")
+    assert rescue("https://other.example/a") and calls == ["profile safari", "jina reader", "browser"]
+    # the site changed: the browser fails, an archive reads the page; an archive's copy is not learned
+    reads[:] = ["wayback"]
+    page = rescue("https://w.example/c")
+    assert calls == ["browser", "profile safari", "jina reader", "wayback"]
+    assert page.notes[-1] == "rescue: browser, which read w.example before, did not read it this time; forgotten"
+    rescue("https://w.example/d")
+    assert calls == ["profile safari", "jina reader", "browser", "wayback"]
+    # every rescue fails: nothing is learned; 0 learns nothing
+    reads[:] = ["jina reader"]
+    rescue("https://w.example/e")
+    assert rescue("https://w.example/f") and calls == ["jina reader"]
+    reads[:] = []
+    rescue("https://w.example/g")
+    assert calls[0] == "jina reader"
+    rescue("https://w.example/h")
+    assert calls == ["profile safari", "jina reader", "browser", "wayback"]
+    rt.config.FETCH_LEARN_TTL_S = 0
+    reads[:] = ["browser"]
+    rescue("https://n.example/a")
+    assert rescue("https://n.example/b").notes == [] and calls == ["profile safari", "jina reader", "browser"]
+
+
+def test_a_learned_rescue_is_kept_unless_it_ran_and_failed(monkeypatch):
+    calls, puts = [], []
+    kept_back = fetch_mod._kept_back("https://w.example/a", "the jina reader")
+
+    def routes(rt, url, lang, raw, short, first, thin=False):
+        async def go(label):
+            calls.append(label)
+            return fetch_mod.Page(url=url, text="the article's own text, long enough to count. " * 40)
+        out = [(label, lambda label=label: go(label)) for label in ("profile safari", "browser")]
+        return [*out, ("jina reader", kept_back)] if "secret" in url else out
+
+    class Cache(MemCache):
+        async def put(self, key, value):
+            puts.append(value)
+            await super().put(key, value)
+
+    monkeypatch.setattr(fetch_mod, "_rescue_routes", routes)
+    rt = SimpleNamespace(config=config(FETCH_LEARN_TTL_S=3600), cache=Cache({"rescue-route:w.example": "browser"}),
+                         http=type("Http", (), {})())
+
+    def rescue(url, status=403, deadline=False):
+        calls.clear()
+        puts.clear()
+
+        async def go():
+            if deadline:
+                fetch_mod._DEADLINE.set(asyncio.get_running_loop().time())
+            first = fetch_mod.Page(url=url, status=status, error=f"http {status}" if status >= 500 else f"blocked: http {status}")
+            return await fetch_mod._rescue(rt, url, None, False, False, first, [])
+        return run(go())
+
+    # a read of the learned rescue puts it again, so its age starts over
+    assert not rescue("https://w.example/a").error and calls == ["browser"] and puts == ["browser"]
+    # the deadline stopped every rescue before it began: that proves nothing, the browser stays learned
+    assert rescue("https://w.example/b", deadline=True).error and calls == [] and puts == []
+    # a failing origin (5xx) sends the archives first, so the learned order is not used
+    rescue("https://w.example/c", status=503)
+    assert calls == ["profile safari"]
+    assert rt.cache.data["rescue-route:w.example"] == "profile safari"
+    # a stand-in that sends nothing is never put first, though its label was learned
+    rt.cache.data["rescue-route:w.example"] = "jina reader"
+    page = rescue("https://w.example/secret")
+    assert calls == ["profile safari"] and not [n for n in page.notes if n.startswith("rescue:")]

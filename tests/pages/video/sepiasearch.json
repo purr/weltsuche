@@ -1,0 +1,248 @@
+{
+ "total": 10000,
+ "data": [
+  {
+   "id": 167978,
+   "uuid": "da5463ca-fbc7-4311-948a-356594d5c70a",
+   "shortUUID": "sXGnj113k5GYzdzzYmr4cY",
+   "score": 1,
+   "createdAt": "2025-05-11T20:36:00.942Z",
+   "updatedAt": "2026-12-04T07:03:38.463Z",
+   "publishedAt": "2025-05-11T20:43:40.247Z",
+   "originallyPublishedAt": null,
+   "category": {
+    "id": 15,
+    "label": "Science & Technology"
+   },
+   "licence": {
+    "id": null,
+    "label": "Unknown"
+   },
+   "language": {
+    "id": "en",
+    "label": "English"
+   },
+   "privacy": {
+    "id": 1,
+    "label": "Public"
+   },
+   "name": "Installing Linux Doesn't Need to Change. The Experience Does.",
+   "description": "People online complain that Linux is hard to install for new users. But who are these people and why do they levy these complaints? The biggest barrier for the new Linux user isn't the installer; it's the experience, the lack of empathy, and complacency of supposed Linux users.\r\n\r\nWebsite: https://trafotin.com\r\n\r\nDonate:\r\n✨ Patreon: https://patreon.com/trafotin\r\n▶️ YouTube Membership: https://www.youtube.com/channel/UC5U7mHlhP6s6478wd7ZvnhA/join\r\n\r\nLinks:\r\n▶️ YouTube: https://www.youtube.com/@trafotin?sub_confirmation=1\r\n🦑 Peertube: https://spectra.video/c/trafotin\r\n🐘 Mastodon: https://vt.social/@trafotin\r\n🦋 Bluesky: https://bsky.app/profile/trafotin.com\r\n𝕏 (Formerly Twitter): https://x.com/trafotin\r\n\r\n🪙 Crypto:\r\nXMR: 84ZpcYxjfkT7uFGXgmi2jH2wyhUBMx8hGBJ3sAp478rKSShMAJHR3DhVVPSwCAskReRBPifzpA5Vu7HPpzAxHUux3SFS4bh\r\n\r\n👇 Sauce:\r\nhttps://trafotin.com/v/linux-food-pantry-experience\r\n\r\nChapters:\r\n0:00 Installing Is “Fine”\r\n2:08 Installing Things is a Nightmare\r\n5:09 Linux “Users” Are Not Part of the Linux Community\r\n7:27 Linux Doesn't Need More Users\r\n9:30 Outro",
+   "truncatedDescription": "People online complain that Linux is hard to install for new users. But who are these people and why do they levy these complaints? The biggest barrier for the new Linux user isn't the installer; it's the experience, the lack of empathy, and compl...",
+   "duration": 639,
+   "tags": [
+    "linux"
+   ],
+   "thumbnailPath": "/lazy-static/thumbnails/e6b77993-5595-4ccd-a881-d836ee6e1204.jpg",
+   "thumbnailUrl": "https://sepiasearch.org/images-proxy/NTqpFEbcYrwbqLNs20Q-wA/c3BlY3RyYS52aWRlbw/aHR0cHM6Ly9zcGVjdHJhLnZpZGVvL2xhenktc3RhdGljL3RodW1ibmFpbHMvZTZiNzc5OTMtNTU5NS00Y2NkLWE4ODEtZDgzNmVlNmUxMjA0LmpwZw",
+   "previewPath": "/lazy-static/thumbnails/40ba43ed-0d51-4d36-8906-29a9fa9a2407.jpg",
+   "previewUrl": "https://sepiasearch.org/images-proxy/pzdNBZ78bcA0OTCt3fbLbw/c3BlY3RyYS52aWRlbw/aHR0cHM6Ly9zcGVjdHJhLnZpZGVvL2xhenktc3RhdGljL3RodW1ibmFpbHMvNDBiYTQzZWQtMGQ1MS00ZDM2LTg5MDYtMjlhOWZhOWEyNDA3LmpwZw",
+   "embedPath": "/videos/embed/sXGnj113k5GYzdzzYmr4cY",
+   "embedUrl": "https://spectra.video/videos/embed/sXGnj113k5GYzdzzYmr4cY",
+   "url": "https://spectra.video/videos/watch/da5463ca-fbc7-4311-948a-356594d5c70a",
+   "isLocal": false,
+   "views": 1086,
+   "viewers": 0,
+   "downloads": 6,
+   "likes": 6,
+   "dislikes": 0,
+   "comments": 3,
+   "isLive": false,
+   "nsfw": false,
+   "nsfwFlags": 0,
+   "nsfwSummary": null,
+   "aspectRatio": 1.7778,
+   "aiUsage": {
+    "id": 1,
+    "label": "Not specified"
+   },
+   "commercialContent": {
+    "id": 1,
+    "label": "None"
+   },
+   "recommendationScope": {
+    "id": 1,
+    "label": "All videos"
+   },
+   "captionLanguages": [],
+   "account": {
+    "id": 276396,
+    "name": "trafotin.com",
+    "displayName": "Trafotin",
+    "url": "https://spectra.video/accounts/trafotin.com",
+    "host": "spectra.video"
+   },
+   "channel": {
+    "id": 3940,
+    "name": "trafotin",
+    "displayName": "Trafotin",
+    "url": "https://spectra.video/video-channels/trafotin",
+    "host": "spectra.video"
+   },
+   "hotScore": 0.0011792201024709405,
+   "rawHotScore": 6863.979112883311
+  },
+  {
+   "id": 125138,
+   "uuid": "013473df-fed4-4d26-a429-81f361df6dee",
+   "shortUUID": "19CvNFGKB1fFP7mRH756bo",
+   "score": 1,
+   "createdAt": "2024-10-06T18:18:52.428Z",
+   "updatedAt": "2026-12-01T21:06:59.978Z",
+   "publishedAt": "2024-10-06T19:05:09.355Z",
+   "originallyPublishedAt": null,
+   "category": {
+    "id": 15,
+    "label": "Science & Technology"
+   },
+   "licence": {
+    "id": 9,
+    "label": "All Rights Reserved"
+   },
+   "language": {
+    "id": "en",
+    "label": "English"
+   },
+   "privacy": {
+    "id": 1,
+    "label": "Public"
+   },
+   "name": "We've Been Installing Apps on Linux WRONG!",
+   "description": "Did you know that developers have an intended way to install your programs? Turns out most distributions (and people) willfully ignore them. What can we do to install our programs the \"right\" way? Do I really need to use Vim as an AppImage??\r\n\r\nWe...",
+   "truncatedDescription": "Did you know that developers have an intended way to install your programs? Turns out most distributions (and people) willfully ignore them. What can we do to install our programs the \"right\" way? Do I really need to use Vim as an AppImage??\r\n\r\nWe...",
+   "duration": 840,
+   "tags": [
+    "linux"
+   ],
+   "thumbnailPath": "/lazy-static/thumbnails/deda302d-0048-4528-84fb-26510c48a093.jpg",
+   "thumbnailUrl": "https://sepiasearch.org/images-proxy/ymXOdoZ5uiRsoklmSvnJ-w/c3BlY3RyYS52aWRlbw/aHR0cHM6Ly9zcGVjdHJhLnZpZGVvL2xhenktc3RhdGljL3RodW1ibmFpbHMvZGVkYTMwMmQtMDA0OC00NTI4LTg0ZmItMjY1MTBjNDhhMDkzLmpwZw",
+   "previewPath": "/lazy-static/thumbnails/adfe403d-3d75-4a17-be8f-b24906368bbd.jpg",
+   "previewUrl": "https://sepiasearch.org/images-proxy/BaoDQbthEr3FpkazeIFD_w/c3BlY3RyYS52aWRlbw/aHR0cHM6Ly9zcGVjdHJhLnZpZGVvL2xhenktc3RhdGljL3RodW1ibmFpbHMvYWRmZTQwM2QtM2Q3NS00YTE3LWJlOGYtYjI0OTA2MzY4YmJkLmpwZw",
+   "embedPath": "/videos/embed/19CvNFGKB1fFP7mRH756bo",
+   "embedUrl": "https://spectra.video/videos/embed/19CvNFGKB1fFP7mRH756bo",
+   "url": "https://spectra.video/videos/watch/013473df-fed4-4d26-a429-81f361df6dee",
+   "isLocal": false,
+   "views": 781,
+   "viewers": 0,
+   "downloads": 1,
+   "likes": 8,
+   "dislikes": 0,
+   "comments": 0,
+   "isLive": false,
+   "nsfw": false,
+   "nsfwFlags": 0,
+   "nsfwSummary": null,
+   "aspectRatio": 1.7778,
+   "aiUsage": {
+    "id": 1,
+    "label": "Not specified"
+   },
+   "commercialContent": {
+    "id": 1,
+    "label": "None"
+   },
+   "recommendationScope": {
+    "id": 1,
+    "label": "All videos"
+   },
+   "captionLanguages": [],
+   "account": {
+    "id": 276396,
+    "name": "trafotin.com",
+    "displayName": "Trafotin",
+    "url": "https://spectra.video/accounts/trafotin.com",
+    "host": "spectra.video"
+   },
+   "channel": {
+    "id": 3940,
+    "name": "trafotin",
+    "displayName": "Trafotin",
+    "url": "https://spectra.video/video-channels/trafotin",
+    "host": "spectra.video"
+   },
+   "hotScore": 1.2089793076321527e-11,
+   "rawHotScore": 6400.283163207023
+  },
+  {
+   "id": 30113,
+   "uuid": "bfdf8099-5f3b-437a-9d90-a69488d11cdc",
+   "shortUUID": "pGdgJ8eTkP1aayAKapy2Uy",
+   "score": 1,
+   "createdAt": "2024-10-24T11:19:05.013Z",
+   "updatedAt": "2026-12-04T13:10:34.993Z",
+   "publishedAt": "2024-10-24T12:01:53.207Z",
+   "originallyPublishedAt": null,
+   "category": {
+    "id": 15,
+    "label": "Science & Technology"
+   },
+   "licence": {
+    "id": 5,
+    "label": "Attribution - Non Commercial - Share Alike"
+   },
+   "language": {
+    "id": "en",
+    "label": "English"
+   },
+   "privacy": {
+    "id": 1,
+    "label": "Public"
+   },
+   "name": "Best and worst Linux distros in a tier list - Freebooters",
+   "description": "Freebooters Discord:\r\nhttps://discord.gg/QEf7ANp9uV\r\n\r\nSpace Virgins (that's us):\r\nhttps://video.thepolarbear.co.uk/c/expanse\r\n\r\nSupport the Polar Bear Expanded Universe:\r\nhttps://ko-fi.com/hamishthepolarbear\r\n\r\nbefore and after you discover the subreddit for a hobby:\r\nhttps://www.youtube.com/watch?v=4ZK8Z8hulFg\r\n\r\nPhanpy Social:\r\nhttps://phanpy.social\r\n\r\nAI does not exist but it will ruin everything anyway:\r\nhttps://www.youtube.com/watch?v=EUrOxh_0leE\r\n\r\ncadence’s website:\r\nhttps://cadence.moe",
+   "truncatedDescription": "Freebooters Discord:\r\nhttps://discord.gg/QEf7ANp9uV\r\n\r\nSpace Virgins (that's us):\r\nhttps://video.thepolarbear.co.uk/c/expanse\r\n\r\nSupport the Polar Bear Expanded Universe:\r\nhttps://ko-fi.com/hamishthepolarbear\r\n\r\nbefore and after you discover the s...",
+   "duration": 12435,
+   "tags": [
+    "linux"
+   ],
+   "thumbnailPath": "/lazy-static/thumbnails/e3724b4d-fd55-4551-b475-fb7ecef60f48.jpg",
+   "thumbnailUrl": "https://sepiasearch.org/images-proxy/lI1V7DyPb3R9P0nmlbw3XA/dmlkZW8udGhlcG9sYXJiZWFyLmNvLnVr/aHR0cHM6Ly92aWRlby50aGVwb2xhcmJlYXIuY28udWsvbGF6eS1zdGF0aWMvdGh1bWJuYWlscy9lMzcyNGI0ZC1mZDU1LTQ1NTEtYjQ3NS1mYjdlY2VmNjBmNDguanBn",
+   "previewPath": "/lazy-static/thumbnails/62590545-4b5f-46e3-9435-c499b3745f72.jpg",
+   "previewUrl": "https://sepiasearch.org/images-proxy/cqfzQbiPgXYX7GQu-9o6IA/dmlkZW8udGhlcG9sYXJiZWFyLmNvLnVr/aHR0cHM6Ly92aWRlby50aGVwb2xhcmJlYXIuY28udWsvbGF6eS1zdGF0aWMvdGh1bWJuYWlscy82MjU5MDU0NS00YjVmLTQ2ZTMtOTQzNS1jNDk5YjM3NDVmNzIuanBn",
+   "embedPath": "/videos/embed/pGdgJ8eTkP1aayAKapy2Uy",
+   "embedUrl": "https://video.thepolarbear.co.uk/videos/embed/pGdgJ8eTkP1aayAKapy2Uy",
+   "url": "https://video.thepolarbear.co.uk/videos/watch/bfdf8099-5f3b-437a-9d90-a69488d11cdc",
+   "isLocal": false,
+   "views": 571,
+   "viewers": 0,
+   "downloads": 122,
+   "likes": 9,
+   "dislikes": 0,
+   "comments": 4,
+   "isLive": false,
+   "nsfw": false,
+   "nsfwFlags": 0,
+   "nsfwSummary": null,
+   "aspectRatio": 1.7778,
+   "aiUsage": {
+    "id": 1,
+    "label": "Not specified"
+   },
+   "commercialContent": {
+    "id": 1,
+    "label": "None"
+   },
+   "recommendationScope": {
+    "id": 1,
+    "label": "All videos"
+   },
+   "captionLanguages": [],
+   "account": {
+    "id": 155219,
+    "name": "chris",
+    "displayName": "Chrs56k",
+    "url": "https://video.thepolarbear.co.uk/accounts/chris",
+    "host": "video.thepolarbear.co.uk"
+   },
+   "channel": {
+    "id": 6097,
+    "name": "thefreebooters",
+    "displayName": "Freebooters",
+    "url": "https://video.thepolarbear.co.uk/video-channels/thefreebooters",
+    "host": "video.thepolarbear.co.uk"
+   },
+   "hotScore": 0.2762573243735324,
+   "rawHotScore": 6586.487874353701
+  }
+ ]
+}

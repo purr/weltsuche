@@ -1,0 +1,44 @@
+[
+ {
+  "channel": "@AlphaNerd",
+  "channel_claim_id": "8d497e7e96c789364c56aea7a35827d2dc1eea65",
+  "claimId": "3eaba2ceee58d11cd44b719e7e74c53e8a5f0c28",
+  "cq_created_at": "2026-11-23T18:14:39Z",
+  "description": "In this video I demonstrate the power and granular control of managing processes on Linux and compare it to the limited power that Windows 11 task manager and third party task managers like process explorer give you.\n\nMy merch is available at\nhttps://based.win/\n\nSubscribe to me on Odysee.com\nhttps://odysee.com/@AlphaNerd:8\n\n0:00 intro\n0:09 windows task manager\n0:43 tasklist in cmd\n2:05 process explorer on windows\n3:28 pkill on linux\n4:30 SIGKILL vs SIGTERM on linux\n7:55 SIGINT on linux\n9:09 htop on linux\n9:45 niceness on linux\n11:38 changing the scheduling policy of a process\n13:02 explaining tree, filter, search and setup in htop.\n\n₿💰💵💲Help Support the Channel by Donating Crypto💲💵💰₿\n\nMonero\n45F2bNHVcRzXVBsvZ5giyvKGAgm6LFhMsjUUVPTEtdgJJ5SNyxzSNUmFSBR5qCCWLpjiUjYMkmZoX9b3cChNjvxR7kvh436\n\nBitcoin\nbc1qdc32p8035ztyvtm8t97gdcyhc26jg6cte9qc8n\n\nEthereum\n0xeA4DA3F9BAb091Eb86921CA6E41712438f4E5079\n\nLitecoin\nMBfrxLJMuw26hbVi2MjCVDFkkExz8rYvUF\n...\nhttps://www.youtube.com/watch?v=QPLI-iWNTdw",
+  "duration": 884,
+  "effective_amount": 200000,
+  "name": "managing-processes-on-linux",
+  "release_time": "2026-11-21T00:00:00Z",
+  "thumbnail_url": "https://thumbnails.lbry.com/QPLI-iWNTdw",
+  "title": "Managing Processes On Linux",
+  "view_cnt": 550
+ },
+ {
+  "channel": "@Commonwealth_Snow",
+  "channel_claim_id": "362af4b9d3c8b2750119d988979fd6a9d00e964b",
+  "claimId": "0e42a2e410c83acccdd435b9ccb799c41857ce12",
+  "cq_created_at": "2026-12-04T16:19:49Z",
+  "description": "In this video, I talk about the recent news surrounding software development within the Linux kernel and AI. Linus Torvalds, the guy behind the existence of Linux, has flipped from being quite the AI skeptic to more of a stance of acceptance of it's ability to help in increasing productivity, as long as it is used as a tool, not as the main driver.\n\nSome maintainers however missed the memo, and a long standing maintainer who just so happens to be the developer behind the EXT4 file format submitted a 41,000 line long pull request during the exact time such a request would usually result in an immediate dismissal.\n\nThis did not happen, but it did reveal Linus' thoughts about following protocol when submitting pull requests to the Linux kernel.\n\nWhat do you think? Comment down below, like this Odysee video if you enjoyed it, follow the channel and thank you for watching!",
+  "duration": 403,
+  "effective_amount": 2500100000,
+  "name": "Linux-Founder-Drowns-in-AI-Coe",
+  "release_time": "2026-12-04T16:18:04Z",
+  "thumbnail_url": "https://thumbs.odycdn.com/be9ed87d2ca1295da74b78595f20c195.webp",
+  "title": "Linux Founder Drowns in AI Code Submissions",
+  "view_cnt": 30
+ },
+ {
+  "channel": "@libre-data",
+  "channel_claim_id": "6ae2f9f7095c4aed3cec36dbf5cd770679b6d0b2",
+  "claimId": "8511aef8d7251e1c3ad6e129c94f4726f6aa284e",
+  "cq_created_at": "2026-11-27T23:34:09Z",
+  "description": "There are hundreds of Linux distributions out there, and choosing one can be surprisingly difficult. Debian, Ubuntu, Arch, Fedora, Kali, Mint... what's the difference, and which one should you actually use?\n\nIn this video, we're taking a look at 20 popular Linux distributions, explaining what makes each one unique, what they're used for, and who should consider using them.\n\nFrom beginner-friendly distros like Linux Mint and Zorin OS to powerful and customizable systems like Arch Linux, Gentoo, and NixOS, we'll explore the Linux ecosystem one distribution at a time.\n\n* Get yourself a Raspberry Pi here: https://amzn.to/4ux11AW\n\n---\n\n### ⏰ Timestamps\n\n- 00:00 - Debian\n- 00:28 - Ubuntu\n- 01:01 - Linux Mint\n- 01:31 - Kali Linux\n- 01:55 - Red Hat Enterprise Linux (RHEL)\n- 02:33 - Fedora\n- 03:06 - Arch Linux\n- 03:36 - CachyOS\n- 04:03 - EndeavourOS\n- 04:29 - Manjaro\n- 04:59 - Zorin OS\n- 05:40 - Pop!_OS\n- 06:06 - openSUSE\n- 06:40 - NixOS\n- 07:08 - Gentoo\n- 07:33 - Alpine Linux\n- 07:46 - Tails\n- 08:14 - Raspberry Pi OS\n- 08:36 - elementary OS\n- 09:07 - Conclusion\n\n---\n\n### 🧰 My Setup & Recommended Gear\n\nThis is the hardware I use for my Linux setup and daily workflow:\n\n* Laptop (Linux daily driver): https://amzn.to/4uewJn7\n* Mouse: https://amzn.to/42zu6jI\n* Keyboard: https://amzn.to/4uR5PS6\n\n---\n\n### ⚙️ Awsome Videos\n\n* https://youtu.be/KGy5tC7bZn4\n* https://youtu.be/piBSgHsv9SQ\n\n---\n\n### 💬 Socials & Support\n\n* Get yourself a nice looking Linux T-Shirt here: https://shop.libre-data.com\n* https://ko-fi.com/libre_data\n* https://libre-data.com\n\n---\n\n### 🛑 Disclaimer\n\nThis video is for educational purposes only. Always back up your data! This description may contain affiliate links, which means I may receive a small commission if you purchase through them (at no extra cost to you).\n\n---\n#Linux #LinuxDistros #ubuntu #Fedora #ArchLinux\n...\nhttps://www.youtube.com/watch?v=nS0oAL3AqZU",
+  "duration": 581,
+  "effective_amount": 200000,
+  "name": "every-linux-distro-explained",
+  "release_time": "2026-11-27T00:00:00Z",
+  "thumbnail_url": "https://thumbnails.lbry.com/nS0oAL3AqZU",
+  "title": "Every Linux Distro explained",
+  "view_cnt": 189
+ }
+]

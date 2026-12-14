@@ -18,7 +18,7 @@ import pytest
 from playwright.async_api import Error as PlaywrightError
 
 from tests.helpers import PUBLIC_IP, config, rendered, run
-from weltsuche import browser, net
+from weltsuche import browser, net, tempdirs
 from weltsuche.models import Page
 
 # -- is it still a challenge? ---------------------------------------------------------
@@ -284,7 +284,7 @@ def test_a_start_failure_is_remembered(monkeypatch, tmp_path):
         raise RuntimeError("no display")
 
     entered = _fake_camoufox(monkeypatch, boom)
-    rt = SimpleNamespace(http=SimpleNamespace(cookie_dir=tmp_path / "cookies"))
+    rt = SimpleNamespace(http=SimpleNamespace(cookie_dir=tmp_path / "cookies"), config=config(DISK_KEEP_FREE_MB=0))
 
     async def go():
         errors = []
@@ -305,7 +305,7 @@ def test_a_hurried_caller_leaves_the_start_running(monkeypatch, tmp_path):
         return _FakeBrowser()
 
     entered = _fake_camoufox(monkeypatch, slow)
-    rt = SimpleNamespace(http=SimpleNamespace(cookie_dir=tmp_path / "cookies"))
+    rt = SimpleNamespace(http=SimpleNamespace(cookie_dir=tmp_path / "cookies"), config=config(DISK_KEEP_FREE_MB=0))
 
     async def go():
         with pytest.raises(browser.BrowserError) as e:
@@ -318,6 +318,49 @@ def test_a_hurried_caller_leaves_the_start_running(monkeypatch, tmp_path):
 
     b, again = asyncio.run(go())
     assert isinstance(b, _FakeBrowser) and again is b and len(entered) == 1
+
+
+def test_a_clean_close_removes_the_processes_browser_temp_folder(monkeypatch, tmp_path):
+    _fake_camoufox(monkeypatch, _started_browser)
+    _transport = pytest.importorskip("playwright._impl._transport")
+    monkeypatch.setattr(_transport, "get_driver_env", _transport.get_driver_env)
+    rt = SimpleNamespace(http=SimpleNamespace(cookie_dir=tmp_path / "cookies"), config=config(DISK_KEEP_FREE_MB=0))
+
+    async def go():
+        await browser._browser(rt, time.monotonic() + 5)
+        # what the driver had not removed within close()'s cap
+        (folder := tempdirs._own["dir"]).joinpath("playwright_firefoxdev_profile-AAAAAA").mkdir()
+        during = sorted(os.listdir(folder))
+        await browser.close()
+        return folder, during
+
+    folder, during = asyncio.run(go())
+    assert folder.parent == tmp_path / "browser-tmp"
+    assert during == [".alive", "playwright_firefoxdev_profile-AAAAAA"]
+    assert os.listdir(tmp_path / "browser-tmp") == []
+
+
+async def _started_browser():
+    return _FakeBrowser()
+
+
+@pytest.mark.skipif(not browser._installed(), reason="the camoufox browser is not downloaded")
+def test_the_browsers_profile_lives_in_the_processes_own_folder(tmp_path, monkeypatch):
+    # camoufox's gpu probe starts a firefox of its own first (about 25 s); none here
+    monkeypatch.setattr(pytest.importorskip("camoufox.utils"), "host_gpu", lambda *a, **kw: None)
+    _transport = pytest.importorskip("playwright._impl._transport")
+    monkeypatch.setattr(_transport, "get_driver_env", _transport.get_driver_env)
+    rt = SimpleNamespace(http=SimpleNamespace(cookie_dir=str(tmp_path / "cookies")), config=config(DISK_KEEP_FREE_MB=0))
+
+    async def scenario():
+        try:
+            await browser._browser(rt, time.monotonic() + 120)
+            return sorted(p.name.split("-")[0] for p in (tmp_path / "browser-tmp").glob("*/playwright*"))
+        finally:
+            await browser.close()
+
+    assert asyncio.run(scenario()) == ["playwright", "playwright_firefoxdev_profile"]
+    assert os.listdir(tmp_path / "browser-tmp") == []
 
 
 # -- read(): what fetch gets ---------------------------------------------------------------
@@ -692,7 +735,7 @@ def test_the_browser_sends_no_redirect_hop_or_preconnect_into_the_lan(tmp_path, 
     }
 
     async def scenario():
-        rt = SimpleNamespace(http=SimpleNamespace(cookie_dir=str(tmp_path / "cookies")))
+        rt = SimpleNamespace(http=SimpleNamespace(cookie_dir=str(tmp_path / "cookies")), config=config(DISK_KEEP_FREE_MB=0))
         b = await browser._browser(rt, time.monotonic() + 120)
         try:
             context = await b.new_context()
@@ -804,7 +847,7 @@ def test_a_second_process_shows_the_first_ones_download_instead_of_downloading(m
     lock_path, progress_path = download_files
     downloads = []
     _fake_download(monkeypatch, downloads.append, [False])
-    other = browser._Lock(lock_path)
+    other = tempdirs.Lock(lock_path)
     assert other.take()  # another weltsuche process downloads: it holds the lock
     _theirs(progress_path)
 
@@ -837,7 +880,7 @@ def test_a_download_publishes_its_progress_and_the_lock_goes_with_it(monkeypatch
         seen.append(json.loads(progress_path.read_text(encoding="utf-8")))
         progress.update(1_266_000_000, 1_266_000_000)
         seen.append(json.loads(progress_path.read_text(encoding="utf-8")))
-        seen.append(browser._Lock(lock_path).take())
+        seen.append(tempdirs.Lock(lock_path).take())
         installed[0] = True
 
     _fake_download(monkeypatch, fetch, installed)
@@ -847,7 +890,7 @@ def test_a_download_publishes_its_progress_and_the_lock_goes_with_it(monkeypatch
     assert (ended["pid"], ended["got"], ended["size"], taken) == (os.getpid(), 1_266_000_000, 1_266_000_000, False)
     assert time.time() - 5 < ended["last"] <= time.time()
     # done: no progress file left to mislead, and the lock is free
-    other = browser._Lock(lock_path)
+    other = tempdirs.Lock(lock_path)
     assert not progress_path.exists() and other.take()
     other.release()
 
@@ -859,7 +902,7 @@ def test_an_installed_browser_waits_for_a_download_that_still_holds_the_lock(mon
     assert asyncio.run(browser.ensure_installed(0)) == ""
     # another process is still writing the install: camoufox would delete a folder it finds without
     # its .0.5_FLAG, which the install writes last (multiversion.remove_incompatible_data)
-    other = browser._Lock(lock_path)
+    other = tempdirs.Lock(lock_path)
     assert other.take()
     _theirs(progress_path, got=1_266_000_000)
 
@@ -963,7 +1006,7 @@ def test_the_download_reports_its_bytes_through_camoufoxs_own_fetch(monkeypatch)
 def test_a_render_leaves_the_start_its_time_when_it_waits_for_the_download(monkeypatch):
     waited = []
 
-    async def fake_ensure(wait_s):
+    async def fake_ensure(wait_s, keep_free_mb=0):
         waited.append(wait_s)
         return "the browser (camoufox) is downloading"
 
@@ -1442,7 +1485,7 @@ def test_the_browser_starts_without_udp_transports(monkeypatch, tmp_path):
 
     monkeypatch.setattr(api, "AsyncCamoufox", FakeCamoufox)
     monkeypatch.setattr(browser, "_cache_gpu_probe", lambda path: None)
-    rt = SimpleNamespace(http=SimpleNamespace(cookie_dir=tmp_path / "cookies"))
+    rt = SimpleNamespace(http=SimpleNamespace(cookie_dir=tmp_path / "cookies"), config=config(DISK_KEEP_FREE_MB=0))
     with pytest.raises(browser.BrowserError):
         asyncio.run(browser._browser(rt, time.monotonic() + 10))
     prefs = given[0]["firefox_user_prefs"]
@@ -1451,7 +1494,7 @@ def test_the_browser_starts_without_udp_transports(monkeypatch, tmp_path):
 
 def test_a_sites_cookie_file_name_holds_no_stream_separator(tmp_path):
     # an ipv6 site named browser-2001:db8::1.json, an alternate data stream on windows (security review 2026-12-01)
-    rt = SimpleNamespace(http=SimpleNamespace(cookie_dir=tmp_path))
+    rt = SimpleNamespace(http=SimpleNamespace(cookie_dir=tmp_path), config=config(DISK_KEEP_FREE_MB=0))
     site = browser.site_of("https://[2001:db8::1]/a")
     assert browser._cookie_path(rt, site).name == "browser-2001%3adb8%3a%3a1.json"
     assert browser._cookie_path(rt, browser.site_of("https://www.e.org/")).name == "browser-e.org.json"
@@ -1482,3 +1525,26 @@ def test_the_installed_check_runs_off_the_event_loop(monkeypatch):
 
     said, ticks = asyncio.run(scenario())
     assert said == "" and ticks >= 5
+
+def test_a_full_drive_starts_no_browser(monkeypatch, tmp_path):
+    async def start():
+        pytest.fail("started")
+
+    entered = _fake_camoufox(monkeypatch, start)
+    monkeypatch.setattr(browser.state.shutil, "disk_usage", lambda p: SimpleNamespace(free=2100 << 20))
+    rt = SimpleNamespace(http=SimpleNamespace(cookie_dir=tmp_path / "cookies"), config=config(DISK_KEEP_FREE_MB=2000))
+    with pytest.raises(browser.BrowserError) as e:
+        asyncio.run(browser._browser(rt, time.monotonic() + 10))
+    assert str(e.value) == (
+        f"the browser is not started: only 2,100 mb are free on the drive of {tmp_path}, and DISK_KEEP_FREE_MB keeps "
+        f"2,000 mb free after the 150 mb this needs; free some space and retry")
+    assert entered == []
+
+
+def test_a_full_drive_starts_no_browser_download(monkeypatch, download_files, tmp_path):
+    _fake_download(monkeypatch, lambda progress: pytest.fail("downloaded"), [False])
+    monkeypatch.setattr(browser.state.shutil, "disk_usage", lambda p: SimpleNamespace(free=4000 << 20))
+    assert asyncio.run(browser.ensure_installed(0.3, keep_free_mb=2000)) == (
+        f"the browser (camoufox) is not downloaded: only 4,000 mb are free on the drive of {tmp_path}, and "
+        f"DISK_KEEP_FREE_MB keeps 2,000 mb free after the 2,600 mb this needs; free some space and retry")
+

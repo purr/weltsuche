@@ -1,0 +1,63 @@
+{
+ "total": {
+  "relation": "eq",
+  "value": 285
+ },
+ "max_score": null,
+ "hits": [
+  {
+   "bytes": 4392928,
+   "cachedOrigin": "The Pirate Bay",
+   "category": "Books / EBooks",
+   "categoryId": [
+    9001000,
+    9000000
+   ],
+   "date": "2025-02-18T08:07:26+00:00",
+   "description": "",
+   "details": "https://knaben.xyz/thepiratebay/description.php?id=78208216",
+   "grabs": 100,
+   "hash": "029830A40E0FD9ECA4CABB8F8C0E24A9E8C5A03F",
+   "id": "32a0483c570b7c7c29b248f88428bb9d3beb010a",
+   "lastSeen": "2026-12-04T02:09:26+00:00",
+   "link": null,
+   "livePeers": 0,
+   "liveSeeders": 10,
+   "magnetUrl": "magnet:?xt=urn:btih:029830A40E0FD9ECA4CABB8F8C0E24A9E8C5A03F&dn=Mastering+Debian+Linux.+From+Beginner+to+Advanced+2024",
+   "peers": 2,
+   "score": null,
+   "seeders": 12,
+   "title": "Mastering Debian Linux. From Beginner to Advanced 2024",
+   "tracker": "The Pirate Bay",
+   "trackerId": "thepiratebay",
+   "virusDetection": 0.1702800008517392
+  },
+  {
+   "bytes": 5922042,
+   "cachedOrigin": "The Pirate Bay",
+   "category": "Books / EBooks",
+   "categoryId": [
+    9001000,
+    9000000
+   ],
+   "date": "2023-12-29T17:45:36+00:00",
+   "description": "",
+   "details": "https://knaben.xyz/thepiratebay/description.php?id=74258938",
+   "grabs": 22,
+   "hash": "9AEE1886AA248AC833BAD1C67E0C0C24CF15AC42",
+   "id": "2c740d3d7ed4f05e9b51c3f6a3fcf412687d089a",
+   "lastSeen": "2026-12-03T00:38:25+00:00",
+   "link": null,
+   "livePeers": 2,
+   "liveSeeders": 7,
+   "magnetUrl": "magnet:?xt=urn:btih:9AEE1886AA248AC833BAD1C67E0C0C24CF15AC42&dn=The+Debian+Administrator%27s+Handbook+%5BBullseye+-+11%5D+by+Rapha%26euml%3Bl+Hertzog+EPUB",
+   "peers": 0,
+   "score": null,
+   "seeders": 10,
+   "title": "The Debian Administrator's Handbook [Bullseye - 11] by Rapha&euml;l Hertzog EPUB",
+   "tracker": "The Pirate Bay",
+   "trackerId": "thepiratebay",
+   "virusDetection": 0.3355629240523447
+  }
+ ]
+}

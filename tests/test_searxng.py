@@ -79,6 +79,54 @@ def test_a_rate_limited_instance_rests_and_the_next_one_answers():
     assert rt.cache.data["searxng|json|a.example"] is True and notes == []
 
 
+def _page(*rows):
+    arts = "".join(f'<article class="result"><h3><a href="{u}">{t}</a></h3><p class="content">{s}</p></article>'
+                   for t, u, s in rows)
+    return f'<html><body><div id="urls">{arts}</div></body></html>'
+
+
+def test_an_instance_that_searched_one_word_of_a_long_query_is_a_decoy():
+    query = "Bosch dishwasher drain pump error first check filter hose kink repair guide"
+    # the first word alone, and one generic word on one page: two words, which looks_relevant takes
+    first_word = _page(("Bosch Home Appliances", "https://www.bosch-home.example/", "Bosch appliances for your home"),
+                       ("Robert Bosch", "https://bosch.example/history", "Bosch, the first of its kind since 1886"))
+    on_topic = _page(("Bosch dishwasher error: drain pump and filter check", "https://fix.example/bosch-drain",
+                      "a kinked drain hose or a clogged filter stops the pump"))
+    rt = _searx_rt({("https://b.example/search", None): PageResp(200, first_word, "https://b.example/search"),
+                    ("https://a.example/search", None): PageResp(200, on_topic, "https://a.example/search")})
+    found, statuses, _ = asyncio.run(searxng.search(rt, query, "en", "us", 5, None, 30))
+    assert [(label, [h.url for h in hits]) for label, hits in found] == [("searxng:a.example", ["https://fix.example/bosch-drain"])]
+    assert [(s.engine, s.ok) for s in statuses] == [("searxng:b.example", False), ("searxng:a.example", True)]
+    assert statuses[0].note == "refused: its best result names 2 of the query's 12 terms; it does not rest for it"
+    # one weak answer rests nothing: the instance may answer the next query well
+    assert rt.breakers.opened == []
+    # a short query keeps looks_relevant's bar: one page naming two of its three words answers
+    rt = _searx_rt({("https://b.example/search", None): PageResp(200, first_word, "https://b.example/search")})
+    found, _, _ = asyncio.run(searxng.search(rt, "Bosch first model", "en", "us", 5, None, 30))
+    assert found and found[0][0] == "searxng:b.example"
+
+
+def _answer_of(page, query):
+    rt = _searx_rt({("https://b.example/search", None): PageResp(200, page, "https://b.example/search")})
+    found, statuses, _ = asyncio.run(searxng.search(rt, query, "en", "us", 5, None, 30))
+    return [h.url for _, hits in found for h in hits], statuses[0].note
+
+
+def test_the_share_counts_the_terms_a_page_has_to_name():
+    # exactly 3 of 12 terms, the share's ceil(12 * 0.2): kept
+    three = _page(("Bosch dishwasher drain", "https://fix.example/three", ""))
+    assert _answer_of(three, "Bosch dishwasher drain pump error first check filter hose kink repair guide") == (
+        ["https://fix.example/three"], "")
+    # excluded words and the alternatives of an OR group are no terms the page must name
+    laptops = _page(("Top laptops of 2026 for students", "https://example.com/laptops-2026", ""))
+    assert _answer_of(laptops, "best laptop 2026 recommendation -apple -dell -lenovo -asus -acer -razer -samsung "
+                               "-huawei")[0] == ["https://example.com/laptops-2026"]
+    knocking = _page(("Bosch washer knocking", "https://fix.example/knock", ""))
+    assert _answer_of(knocking, "bosch washer (noise OR rattle OR grinding OR humming OR buzzing OR whining OR "
+                                "clicking OR squealing OR knocking OR banging OR vibration)")[0] == [
+        "https://fix.example/knock"]
+
+
 def test_an_instance_whose_json_refuses_is_read_as_html_at_once():
     rt = _searx_rt({("https://b.example/search", "json"): PageResp(403, "Forbidden"),
                     ("https://b.example/search", None): PageResp(200, _RESULTS, "https://b.example/search")},

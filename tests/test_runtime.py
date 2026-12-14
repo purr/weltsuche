@@ -8,10 +8,27 @@ import time
 import pytest
 
 from tests.helpers import config, run
-from weltsuche import browser, extractworker, fetch, settings
+from weltsuche import browser, extractworker, fetch, net, settings, tempdirs
 from weltsuche import runtime as runtime_mod
 from weltsuche import search as search_mod
 from weltsuche.runtime import Runtime
+
+
+@pytest.fixture(autouse=True)
+def sweeps(monkeypatch):
+    """the data dirs start() handed the browser temp sweep; none runs here,
+    so no test reaches the system's real temp folder."""
+    started = []
+    monkeypatch.setattr(tempdirs, "start_sweep", started.append)
+    return started
+
+
+@pytest.fixture(autouse=True)
+def cookie_sweeps(monkeypatch):
+    """the cookie folders start() handed the cookie sweep, which runs in no test here."""
+    started = []
+    monkeypatch.setattr(net, "start_cookie_sweep", started.append)
+    return started
 
 
 def test_close_cancels_its_own_reads_and_stops_the_browser_when_http_close_fails(tmp_path, monkeypatch):
@@ -124,5 +141,23 @@ def test_start_keeps_entries_whose_own_ttl_is_longer_than_the_default(tmp_path):
         run(rt.start())
         # a geocode is kept 30 days (maps.CACHE_GEO_S)
         assert run(rt.cache.get("geo|somewhere", 30 * 86400)) == {"lat": 1.0}
+    finally:
+        run(rt.close())
+
+
+def test_start_sweeps_the_browser_temp_folders_of_its_data_dir(tmp_path, sweeps):
+    rt = Runtime(config(), tmp_path)
+    try:
+        run(rt.start())
+        assert sweeps == [tmp_path]
+    finally:
+        run(rt.close())
+
+
+def test_start_sweeps_the_cookie_folder_of_its_data_dir(tmp_path, cookie_sweeps):
+    rt = Runtime(config(), tmp_path)
+    try:
+        run(rt.start())
+        assert cookie_sweeps == [tmp_path / "cookies"]
     finally:
         run(rt.close())

@@ -1033,7 +1033,7 @@ async def _pages(rt, reply, read, focus, lang, end):
         return [], []
     left = end - asyncio.get_running_loop().time()
     if left < STEP_MIN_S:
-        return [], [f"the top {len(urls)} results were not read: the call's {_call_s(rt.config):g}s were up (fetch_many reads them)"]
+        return [], [f"the top {len(urls)} results were not read: the call's {_call_s(rt.config):g}s were up (fetch reads them)"]
     room = REPLY_MAX_CHARS - len(reply_json(reply)) - PAGE_ENVELOPE_CHARS * len(urls)
     share = max(PAGE_MIN_CHARS, min(6000, min(PAGES_BUDGET_CHARS, room) // len(urls)))
     wanted = reply.query if (focus or "").lower() == "auto" else focus
@@ -1047,7 +1047,7 @@ async def _pages(rt, reply, read, focus, lang, end):
             pages = await fetch_mod.fetch_many(bounded, requests)
     except TimeoutError:
         return [], [f"the top {len(urls)} results could not be read within the {left:.0f}s left of the call "
-                    f"(fetch_many reads them)"]
+                    f"(fetch reads them)"]
     late = {id(p) for p in pages if (p.error or "").startswith(("not finished within", "not started within"))}
     if not late:
         return pages, []

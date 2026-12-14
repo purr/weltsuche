@@ -36,6 +36,7 @@ import json
 import logging
 import math
 import os
+import shutil
 import sqlite3
 import tempfile
 import threading
@@ -79,6 +80,10 @@ LOCK_POLL_MAX_S = 0.02
 # the share of the cache's cap a process stores between two counts of the
 # folder (Cache._trim): a count lists every entry, too slow for every store
 TRIM_SHARE = 0.1
+
+# a temp file or folder of a write that a kill cut short is removed this long
+# after its last change; a write still running changes it far more often
+STALE_TMP_S = 3600
 
 # the beginnings of a breaker's reason that pace its bucket's turns
 # (engines.run writes them): a rate limit (a 429, duckduckgo's anomaly page,
@@ -215,6 +220,20 @@ def file_lock(path):
                 fcntl.flock(fh, fcntl.LOCK_UN)
 
 
+def own_child(root, path):
+    """whether `path` is a file or folder right inside `root`: no link or
+    junction, nothing that resolves to a place outside it. a sweep removes
+    nothing else."""
+    path = Path(path)
+    return not (path.is_symlink() or path.is_junction()) and path.resolve().parent == Path(root).resolve()
+
+
+def stale(path):
+    """whether `path` (itself, never a link's target) changed last more than
+    STALE_TMP_S ago."""
+    return time.time() - Path(path).lstat().st_mtime > STALE_TMP_S
+
+
 def write_bytes_atomic(path, data, suffix=".json"):
     """`data` into `path` through a temp file in the same directory (named
     .tmp-*`suffix`), then os.replace. a half-written file after a kill is
@@ -263,6 +282,16 @@ def read_json(path, version):
     return obj
 
 
+def _version_1_store(data):
+    """whether `data` is the json store of STATE_VERSION 1: what it wrote
+    (models.StateFile), with nothing else in it."""
+    try:
+        found = json.loads(data)
+    except ValueError:
+        return False
+    return isinstance(found, dict) and found.get("version") == 1 and found.keys() <= {"version", "engines"}
+
+
 @contextmanager
 def _transaction(db):
     """one write transaction: begin immediate takes sqlite's writer lock at
@@ -281,9 +310,10 @@ class Breakers:
     state.db and shared by every weltsuche process."""
 
     def __init__(self, path):
-        # runtime.py names state.json, the json store of STATE_VERSION 1; the
-        # store is its sqlite sibling since version 2
+        # the store is state.db since STATE_VERSION 2; state.json beside it is
+        # the json store of version 1 (_drop_legacy), some callers still pass that name
         self.path = Path(path).with_suffix(".db")
+        self._legacy = self.path.with_suffix(".json")
         self._lock = threading.Lock()
         self._db = None
 
@@ -311,7 +341,37 @@ class Breakers:
                 db.close()
                 raise
             self._db = db
+            self._drop_legacy()
         return self._db
+
+    def _drop_legacy(self):
+        """remove the json store of STATE_VERSION 1 and its lock file, once
+        state.db is open: nothing reads them, the sqlite store starts empty.
+        a state.json of another program stays."""
+        # version 2 only renamed the suffix, so state.json stayed on disk for good (2026-12-10)
+        lock = Path(f"{self._legacy}.lock")
+        folder = self.path.parent
+        try:
+            # --data may name a folder with another program's state.json (a playwright login), so only version 1 goes (2026-12-11)
+            if own_child(folder, self._legacy) and self._legacy.is_file():
+                if not _version_1_store(self._legacy.read_bytes()):
+                    return
+                paths = (lock, self._legacy)
+            elif own_child(folder, lock) and lock.is_file() and lock.stat().st_size == 0:
+                paths = (lock,)  # file_lock never writes to its file
+            else:
+                return
+        except OSError as e:
+            log.info("state: could not look at the old %s (%s); a later start tries again", self._legacy.name, e)
+            return
+        for path in paths:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError as e:
+                # the lock first: on windows one an old weltsuche holds open keeps both until a later start.
+                # posix unlinks an open file, so a version 1 process still running there loses its breakers
+                log.info("state: could not remove the old %s (%s); a later start tries again", path.name, e)
+                return
 
     def _set_aside(self, e):
         """move a state.db that is no database (or a damaged one) to
@@ -527,6 +587,21 @@ class Breakers:
         return {name.removesuffix(TURNS): _pace_of(*row) for name, *row in rows}
 
 
+def short_of_room(path, keep_mb, need_mb=0):
+    """why the drive of `path` has no room for `need_mb` more while keeping
+    `keep_mb` free (DISK_KEEP_FREE_MB), "" when it has; 0 keeps nothing."""
+    if keep_mb <= 0:
+        return ""
+    place = Path(path)
+    while not place.exists() and place.parent != place:
+        place = place.parent  # a folder not made yet is on its nearest existing parent's drive
+    free = shutil.disk_usage(place).free
+    if free - (need_mb << 20) >= keep_mb << 20:
+        return ""
+    past = f" after the {need_mb:,} mb this needs" if need_mb else ""
+    return f"only {free >> 20:,} mb are free on the drive of {place}, and DISK_KEEP_FREE_MB keeps {keep_mb:,} mb free{past}"
+
+
 class Cache:
     """json blobs keyed by a string, one file each, ttl checked on read. a
     cache that cannot be read or written costs a repeat request, never an
@@ -535,11 +610,14 @@ class Cache:
     at most `max_bytes` on disk (CACHE_MAX_MB), the oldest entries out
     first: counted at start and whenever this process has stored a
     TRIM_SHARE of it since, so several processes overshoot by their shares
-    at most. None leaves the folder unbounded."""
+    at most. None leaves the folder unbounded. nothing is stored while the
+    drive has less than `keep_free_mb` free."""
 
-    def __init__(self, directory, max_bytes=None):
+    def __init__(self, directory, max_bytes=None, keep_free_mb=0):
         self.dir = Path(directory)
         self.max_bytes = max_bytes
+        self.keep_free_mb = keep_free_mb
+        self._short = ""  # the last reason nothing was stored, logged once until there is room again
         self._written = 0  # bytes this process stored since it last counted the folder
         self._written_lock = threading.Lock()  # puts run in worker threads
 
@@ -574,6 +652,14 @@ class Cache:
     def _put(self, key, value):
         path = self._path(key)
         try:
+            # a full drive breaks more than weltsuche: a cache entry is worth a repeat request at most (2026-12-10)
+            short = short_of_room(self.dir, self.keep_free_mb)
+            if short != self._short:
+                self._short = short
+                if short:
+                    log.warning("cache: nothing is stored while %s", short)
+            if short:
+                return
             write_json_atomic(path, {"version": CACHE_VERSION, "ts": time.time(), "key": key, "value": value})
             size = path.stat().st_size
         except OSError as e:
@@ -627,13 +713,18 @@ class Cache:
         removed = 0
         try:
             with file_lock(self.dir / "trim"):
-                entries = []
-                for f in self._files():
+                entries, temps = [], []
+                # one listing: a second glob for the temp files took 200 to 300 ms at 50,000 entries (2026-12-11)
+                for f in self.dir.glob("*.json"):
+                    if f.name.startswith(".tmp-"):
+                        temps.append(f)
+                        continue
                     try:
                         st = f.stat()
                     except FileNotFoundError:
                         continue  # removed by another process between the listing and the stat
                     entries.append((st.st_mtime, st.st_size, f))
+                self._drop_stale_tmp(temps)
                 total = sum(size for _, size, _ in entries)
                 for _, size, f in sorted(entries, key=lambda entry: entry[0]):
                     if total <= self.max_bytes:
@@ -651,3 +742,16 @@ class Cache:
         if removed:
             log.info("cache: removed the %d oldest entries, past %.0f mb", removed, self.max_bytes / 1e6)
         return removed
+
+    def _drop_stale_tmp(self, temps):
+        """remove those of `temps` (write_bytes_atomic's .tmp-*.json) that
+        are older than STALE_TMP_S: puts a kill cut short."""
+        # _files leaves them out, so neither the cap nor anything else ever removed them (2026-12-10)
+        for tmp in temps:
+            try:
+                if own_child(self.dir, tmp) and tmp.is_file() and stale(tmp):
+                    tmp.unlink()
+            except FileNotFoundError:
+                continue  # another process's put replaced it, or its trim removed it
+            except OSError as e:
+                log.info("cache: could not remove the stale %s (%s); the next trim tries again", tmp.name, e)

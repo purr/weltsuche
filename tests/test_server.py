@@ -8,12 +8,14 @@ import json
 import re
 import time
 from pathlib import Path
+from typing import get_args
 
 import pytest
 import tomllib
 from pydantic import BaseModel
 
 from tests.helpers import run
+from weltsuche import browse as browse_mod
 from weltsuche import crawl as crawl_mod
 from weltsuche import dorks as dorks_mod
 from weltsuche import engines as engines_mod
@@ -34,9 +36,9 @@ from weltsuche import settings, state
 from weltsuche import sitesearch as sitesearch_mod
 from weltsuche import suggest as suggest_mod
 from weltsuche.files import FilesReply
-from weltsuche.models import FetchReply, Hit, Page, ResearchReply, SearchReply
+from weltsuche.models import BrowseReply, Download, FetchReply, Hit, Page, ResearchReply, SearchReply
 from weltsuche.runtime import Runtime
-from weltsuche.server import _params, build
+from weltsuche.server import BROWSE_TAKES, _params, build
 from weltsuche.sitesearch.models import SiteSearchReply
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -65,7 +67,7 @@ def calls(monkeypatch):
         return [SearchReply(query=q.query, lang="en", region="us", results=[], engines=[], summary="0 results")
                 for q in queries]
 
-    async def fetch(rt, url, *args):
+    async def fetch(rt, url, *args, **kwargs):
         seen.append(("fetch", url, args))
         return FetchReply(url=url, text="ok", chars_total=2, chars_returned=2)
 
@@ -91,57 +93,64 @@ def call(mcp, tool, arguments):
 
 def test_every_tool_declares_the_reply_size_and_its_annotations(server):
     tools = {t.name: t for t in asyncio.run(server[1].list_tools())}
-    assert len(tools) == 23
-    assert {name for name, t in tools.items() if t.meta != {"anthropic/maxResultSizeChars": 200000}} == set()
+    assert len(tools) == 20
+    size = {"anthropic/maxResultSizeChars": 200000}
+    assert {name for name, t in tools.items() if t.meta != size} == {"search", "fetch", "suggest"}
+    assert {name for name, t in tools.items() if t.meta == {**size, "anthropic/alwaysLoad": True}} == {
+        "search", "fetch", "suggest"}
+    # the others load behind tool search: the instructions name each one, so the model knows to look it up
+    words = set(re.findall(r"[a-z_]+", server_mod.INSTRUCTIONS))
+    assert set(tools) - words == set()
+    # a server entry with alwaysLoad would load all of them upfront and override the tools' own marks
+    plugin = json.loads((Path(__file__).parent.parent / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
+    assert "alwaysLoad" not in plugin["mcpServers"]["weltsuche"]
     assert (tools["search"].annotations.readOnlyHint, tools["search"].annotations.openWorldHint) == (True, True)
     assert tools["repo"].annotations.openWorldHint is True
-    assert (tools["dorks"].annotations.readOnlyHint, tools["dorks"].annotations.openWorldHint) == (True, False)
+    assert (tools["links"].annotations.readOnlyHint, tools["links"].annotations.openWorldHint) == (True, True)
     assert tools["engines_status"].annotations.openWorldHint is False
     assert (tools["http_request"].annotations.readOnlyHint, tools["http_request"].annotations.openWorldHint) == (False, True)
+    # they write files, and a torrent uploads to its peers
+    assert {name for name, t in tools.items() if not t.annotations.readOnlyHint} == {"http_request", "download", "browse"}
 
 
 def test_tool_schemas_carry_no_titles_and_keep_their_descriptions(server):
     tools = {t.name: t for t in asyncio.run(server[1].list_tools())}
     schemas = json.dumps([t.inputSchema for t in tools.values()])
     assert '"title":' not in schemas
-    fetch = tools["fetch_many"].inputSchema
+    fetch = tools["fetch"].inputSchema
     assert fetch["$defs"]["FetchToolRequest"]["properties"]["focus"]["description"].startswith("a few words")
-    assert tools["search"].inputSchema["properties"]["query"]["maxLength"] == 400
+    assert tools["search"].inputSchema["$defs"]["Query"]["properties"]["query"]["maxLength"] == 400
 
 
 def test_an_unknown_argument_is_refused_naming_it_and_the_fields(server, calls):
-    got = call(server[1], "search", {"query": "x", "engine": "github"})
-    assert got["error"].startswith("rejected: the arguments do not fit: engine: no such field; the fields are query, lang,")
+    got = call(server[1], "search", {"queries": [{"query": "x"}], "engine": "github"})
+    assert got["error"].startswith("rejected: the arguments do not fit: engine: no such field; the fields are queries, read,")
     assert got["error"].endswith("change what the error names, the same arguments are refused again")
     assert calls == []
-    got = call(server[1], "search_many", {"queries": [{"query": "x", "site": "a.com"}]})
+    got = call(server[1], "search", {"queries": [{"query": "x", "site": "a.com"}]})
     assert "queries.0.site: no such field; an entry of queries has query, lang, region" in got["error"]
     assert calls == []
 
 
 def test_json_text_lists_and_nulls_are_read_as_sent(server, calls):
-    got = call(server[1], "search_many", {"queries": json.dumps([{"query": "a"}, {"query": "b", "lang": None}])})
-    assert list(got) == ["untrusted", "searches"] and got["untrusted"] == WARNING
-    assert [s["query"] for s in got["searches"]] == ["a", "b"]
-    got = call(server[1], "search", {"query": "x", "lang": None})
-    assert next(iter(got)) == "untrusted" and got["query"] == "x"
-    assert calls[0] == ("search_many", ["a", "b"]) and calls[1][0] == "search" and calls[1][2][0] is None
-    # the search tool's own search goes on when every web engine failed and asks the discussion lane; a tool's
-    # planned runs do neither
-    assert calls[1][3] == {"escalate": True, "discuss": True}
+    got = call(server[1], "search", {"queries": json.dumps([{"query": "a"}, {"query": "b", "lang": None}])})
+    assert next(iter(got)) == "untrusted" and got["untrusted"] == WARNING
+    assert calls == [("research", None)]
+    got = call(server[1], "fetch", {"requests": json.dumps([{"url": "https://e.org", "lang": None}])})
+    assert list(got) == ["untrusted", "pages"] and got["pages"][0]["url"] == "https://e.org"
 
 
 def test_bounds_on_queries_focus_and_list_lengths(server, calls):
     mcp = server[1]
-    assert "query: String should have at most 400 characters" in call(mcp, "search", {"query": "q" * 401})["error"]
-    assert "focus: String should have at most 200 characters" in call(mcp, "fetch", {"url": "https://e.org", "focus": "f" * 201})["error"]
-    assert "requests.0.focus: String" in call(mcp, "fetch_many", {"requests": [{"url": "https://e.org", "focus": "f" * 201}]})["error"]
-    assert "queries: List should have at most 8 items" in call(mcp, "search_many", {"queries": [{"query": "x"}] * 9})["error"]
-    assert "requests: List should have at most 10 items" in call(mcp, "fetch_many", {"requests": [{"url": "https://e.org"}] * 11})["error"]
-    assert "offset: Input should be greater than or equal to 0" in call(mcp, "fetch", {"url": "https://e.org", "offset": -1})["error"]
+    assert "queries.0.query: String should have at most 400 characters" in call(mcp, "search", {"queries": [{"query": "q" * 401}]})["error"]
+    assert "requests.0.focus: String" in call(mcp, "fetch", {"requests": [{"url": "https://e.org", "focus": "f" * 201}]})["error"]
+    assert "queries: List should have at most 8 items" in call(mcp, "search", {"queries": [{"query": "x"}] * 9})["error"]
+    assert "queries: List should have at least 1 item" in call(mcp, "search", {"queries": []})["error"]
+    assert "requests: List should have at most 10 items" in call(mcp, "fetch", {"requests": [{"url": "https://e.org"}] * 11})["error"]
+    assert "requests.0.offset: Input should be greater than or equal to 0" in call(mcp, "fetch", {"requests": [{"url": "https://e.org", "offset": -1}]})["error"]
     assert calls == []
-    assert call(mcp, "research", {"queries": [{"query": "q" * 400}], "focus": "auto"})["summary"] == "nothing"
-    got = call(mcp, "fetch_many", {"requests": [{"url": "https://e.org/1"}, {"url": "https://e.org/2", "focus": "f" * 200}]})
+    assert call(mcp, "search", {"queries": [{"query": "q" * 400}], "focus": "auto", "read": 4})["summary"] == "nothing"
+    got = call(mcp, "fetch", {"requests": [{"url": "https://e.org/1"}, {"url": "https://e.org/2", "focus": "f" * 200}]})
     assert list(got) == ["untrusted", "pages"] and [p["url"] for p in got["pages"]] == ["https://e.org/1", "https://e.org/2"]
     assert calls == [("research", "auto"), ("fetch_many", ["https://e.org/1", "https://e.org/2"])]
 
@@ -198,9 +207,12 @@ def test_every_tool_bounds_its_string_and_list_arguments(server):
      "via.0: String should have at most 4000 characters"),
     ("find_projects", {"query": "x", "kinds": ["repos", "k" * 41]}, "kinds.1: String should have at most 40 characters"),
     ("site_search", {"site": "e.org", "query": "q", "lang": "l" * 41}, "lang: String should have at most 40 characters"),
-    ("fetch", {"url": "https://e.org/" + "a" * 16000}, "url: String should have at most 16000 characters"),
-    ("search", {"query": "erdafitinib", "lang": "l" * 41}, "lang: String should have at most 40 characters"),
-    ("search", {"query": "erdafitinib", "sites": ["e.org"] * 41}, "sites: List should have at most 40 items"),
+    ("fetch", {"requests": [{"url": "https://e.org/" + "a" * 16000}]},
+     "requests.0.url: String should have at most 16000 characters"),
+    ("search", {"queries": [{"query": "erdafitinib", "lang": "l" * 41}]},
+     "queries.0.lang: String should have at most 40 characters"),
+    ("search", {"queries": [{"query": "erdafitinib", "sites": ["e.org"] * 41}]},
+     "queries.0.sites: List should have at most 40 items"),
 ], ids=["inspect", "http_request", "http_request-state", "links-url", "flights-origin", "flights-airlines", "repo-pattern",
         "files-types", "files-query", "matrix-origins", "route-via", "projects-kinds", "sitesearch-lang",
         "fetch-url", "search-lang", "search-sites"])
@@ -216,8 +228,8 @@ def test_an_argument_past_its_bound_is_refused_by_name(server, monkeypatch, tool
     for mod, fn in ((inspect_mod, "inspect"), (inspect_mod, "replay"), (request_mod, "http_request"),
                     (links_mod, "links"), (flights_mod, "flights"), (repo_mod, "repo"), (files_mod, "find_files"),
                     (maps_mod, "distance_matrix"), (maps_mod, "route"), (projects_mod, "find_projects"),
-                    (sitesearch_mod, "site_search"), (fetch_mod, "fetch"), (search_mod, "search"),
-                    (research_mod, "research")):
+                    (sitesearch_mod, "site_search"), (fetch_mod, "fetch"), (fetch_mod, "fetch_many"),
+                    (search_mod, "search"), (research_mod, "research")):
         monkeypatch.setattr(mod, fn, reach)
     got = call(server[1], tool, arguments)
     assert (fault in got.get("error", ""), reached) == (True, [])
@@ -236,7 +248,7 @@ def test_research_max_chars_and_the_other_focus_parameters_are_bounded(server, c
 
     monkeypatch.setattr(sitesearch_mod, "site_search", site_search)
     monkeypatch.setattr(files_mod, "find_files", find_files)
-    got = call(mcp, "research", {"queries": [{"query": "x"}], "max_chars": -1})["error"]
+    got = call(mcp, "search", {"queries": [{"query": "x"}], "read": 2, "max_chars": -1})["error"]
     assert "max_chars: Input should be greater than or equal to 1" in got
     got = call(mcp, "site_search", {"site": "e.org", "query": "x", "read": 1, "focus": "f " * 32000})["error"]
     assert "focus: String should have at most 200 characters" in got
@@ -309,12 +321,12 @@ def test_eval_runner_reads_wrapped_replies():
     spec = importlib.util.spec_from_file_location("evals_run", ROOT / "evals" / "run.py")
     run = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(run)
-    pages = run.reply_data("fetch_many", {"untrusted": WARNING, "pages": [{"url": "https://e.org", "text": "t"}]})
-    assert run.pages_of("fetch_many", pages) == [{"url": "https://e.org", "text": "t"}]
-    searches = run.reply_data("search_many", {"untrusted": WARNING, "searches": [{"query": "q", "results": []}]})
-    assert searches == [{"query": "q", "results": []}]
-    assert run.reply_data("fetch", {"untrusted": WARNING, "url": "u"}) == {"url": "u"}
-    assert run.reply_data("dorks", {"query": "x"}) == {"query": "x"}
+    pages = run.reply_data("fetch", {"untrusted": WARNING, "pages": [{"url": "https://e.org", "text": "t"}]})
+    assert run.pages_of("fetch", pages) == [{"url": "https://e.org", "text": "t"}]
+    reply = run.reply_data("search", {"untrusted": WARNING, "searches": [{"query": "q", "results": []}], "pages": []})
+    assert reply == {"searches": [{"query": "q", "results": []}], "pages": []}
+    assert run.pages_of("search", reply) == []
+    assert run.reply_data("links", {"url": "x"}) == {"url": "x"}
 
 
 def test_page_text_counts_only_what_a_page_read_holds():
@@ -343,9 +355,9 @@ def test_server_tools_build(tmp_path):
     cfg, _, _ = settings.load(tmp_path)
     mcp = build(Runtime(cfg, tmp_path))
     names = {t.name for t in asyncio.run(mcp.list_tools())}
-    assert {"search", "search_many", "research", "fetch", "fetch_many", "links", "engines_status", "flights",
-            "find_files", "crawl", "site_search", "dork_search", "dorks", "suggest", "places", "place_details", "route",
-            "distance_matrix", "find_projects", "repo", "http_request"} <= names
+    assert {"search", "fetch", "links", "engines_status", "flights",
+            "find_files", "site_search", "dork_search", "suggest", "places", "place_details", "route",
+            "distance_matrix", "find_projects", "repo", "http_request", "download", "browse"} <= names
 
 
 class _Echo(BaseModel):
@@ -386,18 +398,134 @@ def test_tools_pass_their_arguments(tmp_path, monkeypatch, tool, mod, fn, argume
     assert json.loads(content[0].text)["args"] == want
 
 
-def test_crawl_and_dorks_tools_pass_their_arguments(tmp_path, monkeypatch):
+def test_links_lists_a_page_and_with_depth_walks_the_site(tmp_path, monkeypatch):
     async def echo(rt, *args, **kwargs):
         return _Echo(args=list(args), kwargs=kwargs)
 
+    monkeypatch.setattr(links_mod, "links", echo)
     monkeypatch.setattr(crawl_mod, "crawl", echo)
-    monkeypatch.setattr(dorks_mod, "describe", lambda *args, **kwargs: _Echo(args=list(args), kwargs=kwargs))
     cfg, _, _ = settings.load(tmp_path)
     mcp = build(Runtime(cfg, tmp_path))
-    got = json.loads(asyncio.run(mcp.call_tool("crawl", {"url": "https://e.org/d/", "depth": 2}))[0].text)
-    assert got["args"] == ["https://e.org/d/"] and got["kwargs"]["depth"] == 2 and got["kwargs"]["max_pages"] == 20
-    got = json.loads(asyncio.run(mcp.call_tool("dorks", {"query": "x site:a.com", "engines": ["baidu"]}))[0].text)
-    assert got["args"] == ["x site:a.com", ["baidu"]]
+    # no depth: the page's links; what is not given stays links.links' own default
+    got = call(mcp, "links", {"url": "https://e.org/a"})
+    assert got["args"] == ["https://e.org/a", None, False, None, False, None, False]
+    got = call(mcp, "links", {"url": "https://e.org/a", "match": "x", "lang": "de", "fresh": True, "same_site": True,
+                              "max_links": 50})
+    assert got["args"] == ["https://e.org/a", "x", True, 50, False, "de", True]
+    # depth: the walk, every argument passed on, and what is not given left to crawl.crawl's defaults
+    got = call(mcp, "links", {"url": "https://e.org/d/", "depth": 2, "max_pages": 7, "max_links": 500, "match": "\\.pdf$",
+                              "lang": "de", "fresh": True, "prefer": "manual", "same_site": False})
+    assert got["args"] == ["https://e.org/d/"]
+    assert got["kwargs"] == {"match": "\\.pdf$", "depth": 2, "lang": "de", "prefer": "manual", "fresh": True, "max_pages": 7,
+                             "same_site": False, "max_links": 500}
+    got = call(mcp, "links", {"url": "https://e.org/d/", "depth": 0})
+    assert {"max_pages", "same_site", "max_links"} & set(got["kwargs"]) == set()
+    # what belongs to the other way is refused, never dropped
+    assert call(mcp, "links", {"url": "https://e.org/a", "prefer": "x"})["error"] == (
+        "refused: prefer belongs to a walk, not to one page; give depth too (1 follows the page's links once)")
+    assert call(mcp, "links", {"url": "https://e.org/a", "max_pages": 5, "prefer": "x"})["error"].startswith(
+        "refused: max_pages and prefer belong to a walk")
+    # 300 is the most one page or a sitemap lists, and still taken
+    assert call(mcp, "links", {"url": "https://e.org/a", "max_links": 300})["args"][3] == 300
+    assert call(mcp, "links", {"url": "https://e.org/", "sitemap": True, "max_links": 300})["args"][3] == 300
+    assert call(mcp, "links", {"url": "https://e.org/a", "max_links": 301})["error"] == (
+        "refused: one page lists at most 300 links; more need depth (a walk)")
+    # a sitemap's refusals never send the caller to depth, which a sitemap refuses too
+    assert call(mcp, "links", {"url": "https://e.org/", "sitemap": True, "max_links": 500})["error"] == (
+        "refused: a sitemap lists at most 300 links")
+    assert call(mcp, "links", {"url": "https://e.org/", "sitemap": True, "prefer": "x"})["error"] == (
+        "refused: prefer belongs to a walk, not to a sitemap")
+    assert call(mcp, "links", {"url": "https://e.org/a", "depth": 1, "sitemap": True})["error"].startswith(
+        "refused: sitemap lists")
+
+
+def test_download_and_browse_dispatch_their_actions(tmp_path, monkeypatch):
+    cfg, _, _ = settings.load(tmp_path)
+    rt = Runtime(cfg, tmp_path)
+    seen = []
+
+    async def add(*args):
+        seen.append(("add", *args))
+        return Download(id="d1", source=args[0], status="active")
+
+    async def listed(*args):
+        seen.append(("list", *args))
+        return []
+
+    async def act(*args):
+        seen.append(args)
+        return Download(id=args[1], source="s", status="paused")
+
+    async def opened(*args):
+        seen.append(("open", *args))
+        return BrowseReply(session="s1")
+
+    async def stepped(*args):
+        seen.append(("step", *args))
+        return BrowseReply(session=args[0])
+
+    async def closed(*args):
+        seen.append(("close", *args))
+        return BrowseReply(session=args[0])
+
+    monkeypatch.setattr(rt.downloads, "add", add)
+    monkeypatch.setattr(rt.downloads, "list", listed)
+    monkeypatch.setattr(rt.downloads, "act", act)
+    monkeypatch.setattr(rt.downloads, "space", dict)
+    monkeypatch.setattr(rt.browse, "open", opened)
+    monkeypatch.setattr(rt.browse, "act", stepped)
+    monkeypatch.setattr(rt.browse, "close", closed)
+    mcp = build(rt)
+    got = call(mcp, "download", {"url": "https://e.org/f.pdf"})
+    assert got["id"] == "d1" and got["untrusted"] == WARNING
+    call(mcp, "download", {"url": "magnet:?xt=1", "files": [2], "wait_s": 0, "folder": "/tmp/x"})
+    call(mcp, "download", {"action": "list"})
+    call(mcp, "download", {"action": "list", "id": "d1", "wait_s": 5})
+    call(mcp, "download", {"action": "select", "id": "d1", "files": [1, 3]})
+    call(mcp, "download", {"action": "remove", "id": "d1", "delete_files": True})
+    call(mcp, "browse", {"action": "open", "url": "https://e.org/", "lang": "de"})
+    call(mcp, "browse", {"action": "goto", "session": "s1", "url": "https://e.org/b", "tab": "new"})
+    call(mcp, "browse", {"action": "view", "session": "s1", "offset": 900})
+    call(mcp, "browse", {"action": "fill", "session": "s1", "ref": "g1:e2", "text": "hi"})
+    assert call(mcp, "browse", {"action": "close", "session": "s1"})["untrusted"] == WARNING
+    # add waits 20 s for a torrent's file list unless told, list none
+    assert seen == [("add", "https://e.org/f.pdf", None, 20, None), ("add", "magnet:?xt=1", [2], 0, "/tmp/x"),
+                    ("list", None, 0), ("list", "d1", 5), ("select", "d1", [1, 3], False), ("remove", "d1", None, True),
+                    ("open", "https://e.org/", "de"), ("step", "s1", "goto", None, None, "https://e.org/b", "new", 0),
+                    ("step", "s1", "view", None, None, None, None, 900), ("step", "s1", "fill", "g1:e2", "hi", None, None, 0),
+                    ("close", "s1")]
+    seen.clear()
+    # what a call is missing, or holds for another action, is refused before anything runs
+    assert call(mcp, "download", {})["error"] == "refused: add needs the url to download"
+    assert call(mcp, "download", {"id": "d1"})["error"] == "refused: id is for list, pause, resume, select, remove, not add"
+    assert call(mcp, "download", {"action": "list", "url": "https://e.org/x.iso"})["error"] == (
+        "refused: url is for add, not list")
+    assert call(mcp, "download", {"action": "pause"})["error"] == "refused: pause needs the download's id"
+    assert call(mcp, "download", {"action": "resume", "id": "d1", "files": [2]})["error"] == (
+        "refused: files is for add, select, not resume")
+    assert call(mcp, "browse", {"action": "open"})["error"] == "refused: open needs the url of the page"
+    assert call(mcp, "download", {"action": "list", "wait_s": 30})["error"].startswith(
+        "refused: wait_s waits for one download; give its id")
+    assert call(mcp, "browse", {"action": "open", "session": "s1", "url": "https://e.org/"})["error"] == (
+        "refused: session is for close, goto, view, wait, click, hover, check, uncheck, fill, type, press, select, "
+        "scroll, back, forward, reload, tab, close_tab, screenshot, not open")
+    assert call(mcp, "browse", {"action": "click", "ref": "g1:e2"})["error"] == (
+        "refused: click needs the session open answered with")
+    assert call(mcp, "browse", {"action": "close"})["error"] == "refused: close needs the session open answered with"
+    assert call(mcp, "browse", {"action": "close", "session": "s1", "ref": "g1:e2"})["error"] == (
+        "refused: ref is for click, hover, check, uncheck, fill, type, press, select, scroll, not close")
+    # each step takes only what it reads: a click never drops a url or an offset unsaid
+    assert call(mcp, "browse", {"action": "click", "session": "s1", "ref": "g1:e2", "url": "https://e.org/x",
+                                "offset": 50})["error"] == (
+        "refused: url is for open, goto, not click; offset is for view, not click")
+    assert call(mcp, "browse", {"action": "back", "session": "s1", "text": "hello"})["error"] == (
+        "refused: text is for wait, fill, type, press, select, scroll, not back")
+    assert call(mcp, "browse", {"action": "view", "session": "s1", "ref": "g1:e2"})["error"].startswith(
+        "refused: ref is for click")
+    assert seen == []
+    # every step of browse.Step has exactly one entry of what it reads
+    named = [a for key in BROWSE_TAKES for a in key.split(", ")]
+    assert sorted(named) == sorted(get_args(browse_mod.Step))
 
 
 def test_repo_and_http_request_tools_pass_their_arguments(tmp_path, monkeypatch):
@@ -483,7 +611,7 @@ def test_search_with_read_takes_researchs_defaults(tmp_path, monkeypatch):
     cfg, _, _ = settings.load(tmp_path)
     rt = Runtime(cfg, tmp_path)
     try:
-        run(build(rt).call_tool("search", {"query": "q", "read": 3}))
+        run(build(rt).call_tool("search", {"queries": [{"query": "q"}], "read": 3}))
     finally:
         run(rt.close())
     assert seen == {"read": 3, "per_site": 2, "results": 8}
@@ -494,7 +622,7 @@ def test_search_with_read_takes_researchs_defaults(tmp_path, monkeypatch):
 def test_every_call_works_within_the_call_deadline_and_reads_a_page_once(tmp_path, monkeypatch):
     seen = []
 
-    async def fetch(rt, url, *args):
+    async def fetch(rt, url, *args, **kwargs):
         seen.append((rt.config.FETCH_DEADLINE_S, rt.config.FETCH_MANY_DEADLINE_S, rt.config.CRAWL_DEADLINE_S,
                      fetch_mod._CALL_PAGES.get()))
         return FetchReply(url=url, text="ok", chars_total=2, chars_returned=2)
@@ -502,39 +630,39 @@ def test_every_call_works_within_the_call_deadline_and_reads_a_page_once(tmp_pat
     monkeypatch.setattr(fetch_mod, "fetch", fetch)
     cfg, _, _ = settings.load(tmp_path)
     cfg.CALL_DEADLINE_S, cfg.FETCH_DEADLINE_S, cfg.FETCH_MANY_DEADLINE_S, cfg.CRAWL_DEADLINE_S = 110, 120, 240, 50
-    call(build(Runtime(cfg, tmp_path)), "fetch", {"url": "https://e.org/a"})
+    call(build(Runtime(cfg, tmp_path)), "fetch", {"requests": [{"url": "https://e.org/a"}]})
     # 110 less the 5 s the reply takes; a limit already below it stays
     assert seen == [(105, 105, 50, {})]
 
 
 def test_a_call_past_its_deadline_answers_and_says_why(tmp_path, monkeypatch, caplog):
-    async def stuck(rt, url, *args):
+    async def stuck(rt, url, *args, **kwargs):
         await asyncio.sleep(30)
 
-    monkeypatch.setattr(fetch_mod, "fetch", stuck)
+    monkeypatch.setattr(links_mod, "links", stuck)
     monkeypatch.setattr(server_mod, "CALL_GRACE_S", 0.0)
     cfg, _, _ = settings.load(tmp_path)
     cfg.CALL_DEADLINE_S = 0.3
     with caplog.at_level("INFO", logger="weltsuche.server"):
         started = time.monotonic()
-        got = call(build(Runtime(cfg, tmp_path)), "fetch", {"url": "https://e.org/a"})
+        got = call(build(Runtime(cfg, tmp_path)), "links", {"url": "https://e.org/a"})
     assert time.monotonic() - started < 5
-    assert got["error"].startswith("weltsuche fetch: stopped after 0s (CALL_DEADLINE_S and server.CALL_GRACE_S)")
-    assert any(re.search(r"call fetch: 0\.\ds, cut at the call's deadline$", m) for m in caplog.messages)
+    assert got["error"].startswith("weltsuche links: stopped after 0s (CALL_DEADLINE_S and server.CALL_GRACE_S)")
+    assert any(re.search(r"call links: 0\.\ds, cut at the call's deadline$", m) for m in caplog.messages)
 
 
 
 def test_a_call_answers_at_its_deadline_when_its_work_does_not_hear_the_cancel(tmp_path, monkeypatch):
     # a research call stood 29 minutes past its deadline, its work not ending
     # when cancelled (2026-11-30): the reply must not wait for it
-    async def deaf(rt, url, *args):
+    async def deaf(rt, url, *args, **kwargs):
         try:
             await asyncio.sleep(30)
         except asyncio.CancelledError:
             # winds down 3 s after the cancel, past the call's answer
             await asyncio.sleep(3)
 
-    monkeypatch.setattr(fetch_mod, "fetch", deaf)
+    monkeypatch.setattr(links_mod, "links", deaf)
     monkeypatch.setattr(server_mod, "CALL_GRACE_S", 0.0)
     cfg, _, _ = settings.load(tmp_path)
     cfg.CALL_DEADLINE_S = 0.3
@@ -542,11 +670,11 @@ def test_a_call_answers_at_its_deadline_when_its_work_does_not_hear_the_cancel(t
 
     async def timed():
         started = time.monotonic()
-        answer = await mcp.call_tool("fetch", {"url": "https://e.org/a"})
+        answer = await mcp.call_tool("links", {"url": "https://e.org/a"})
         return json.loads(answer[0].text), time.monotonic() - started
 
     got, took = asyncio.run(timed())
-    assert got["error"].startswith("weltsuche fetch: stopped after 0s") and took < 2
+    assert got["error"].startswith("weltsuche links: stopped after 0s") and took < 2
 
 
 def test_a_research_cut_at_its_deadline_answers_with_what_it_had_finished(tmp_path, monkeypatch):
@@ -560,16 +688,33 @@ def test_a_research_cut_at_its_deadline_answers_with_what_it_had_finished(tmp_pa
     monkeypatch.setattr(server_mod, "CALL_GRACE_S", 0.0)
     cfg, _, _ = settings.load(tmp_path)
     cfg.CALL_DEADLINE_S = 0.3
-    got = call(build(Runtime(cfg, tmp_path)), "research", {"queries": [{"query": "q"}]})
+    got = call(build(Runtime(cfg, tmp_path)), "search", {"queries": [{"query": "q"}], "read": 4})
     assert [s["query"] for s in got["searches"]] == ["q"] and got["pages"] == []
-    assert got["summary"].startswith("weltsuche research: stopped after 0s") and "1 searches" in got["summary"]
+    assert got["summary"].startswith("weltsuche search: stopped after 0s") and "1 searches" in got["summary"]
+
+
+def test_a_research_cut_at_its_deadline_stays_under_the_declared_size(tmp_path, monkeypatch):
+    hits = [Hit(title=f"result {i}", url=f"https://example.com/{i}", snippet="word " * 120) for i in range(100)]
+
+    async def slow(rt, queries, *args):
+        search_mod.keep_partial(searches=[SearchReply(query=f"q{n}", lang="en", region="us", results=hits, engines=[],
+                                                      summary="100 results") for n in range(8)], pages=[])
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(research_mod, "research", slow)
+    monkeypatch.setattr(server_mod, "CALL_GRACE_S", 0.0)
+    cfg, _, _ = settings.load(tmp_path)
+    cfg.CALL_DEADLINE_S = 0.3
+    text = asyncio.run(build(Runtime(cfg, tmp_path)).call_tool("search", {"queries": [{"query": "q"}], "read": 4}))[0].text
+    assert len(text) <= server_mod.REPLY_MAX_CHARS and len(json.loads(text)["searches"]) == 8
+
 
 def test_each_call_leaves_one_log_line_without_its_query(server, calls, caplog):
     with caplog.at_level("INFO", logger="weltsuche.server"):
-        call(server[1], "search_many", {"queries": [{"query": "secret words"}, {"query": "more"}]})
-        call(server[1], "fetch", {"url": "https://e.org/private-path"})
+        call(server[1], "search", {"queries": [{"query": "secret words"}, {"query": "more"}]})
+        call(server[1], "fetch", {"requests": [{"url": "https://e.org/private-path"}]})
     lines = [m for m in caplog.messages if m.startswith("call ")]
-    assert [re.sub(r"\d+\.\ds", "Ns", m) for m in lines] == ["call search_many: Ns, 2 entries", "call fetch: Ns, ok"]
+    assert [re.sub(r"\d+\.\ds", "Ns", m) for m in lines] == ["call search: Ns, 0 pages", "call fetch: Ns, 1 entries"]
 
 
 def _stand_still(seconds):
@@ -591,3 +736,23 @@ def test_a_loop_that_stands_still_leaves_every_threads_stack_in_the_log(tmp_path
     asyncio.run(stall())
     text = path.read_text(encoding="utf-8")
     assert "Timeout (0:00:00" in text and "most recent call first" in text and "in stall" in text
+
+
+def test_the_stacks_land_in_the_new_log_after_another_server_rotated_it(tmp_path):
+    # the heartbeat held the log without delete sharing, which blocked every rotation (2026-12-10)
+    path = tmp_path / "weltsuche.log"
+    backup = tmp_path / "weltsuche.log.1"
+
+    async def stall():
+        beat = asyncio.ensure_future(server_mod._heartbeat(path, stall_s=0.3, every_s=0.05))
+        await asyncio.sleep(0.1)
+        path.replace(backup)
+        await asyncio.sleep(0.1)
+        _stand_still(1.0)
+        await asyncio.sleep(0.1)
+        beat.cancel()
+        await asyncio.gather(beat, return_exceptions=True)
+
+    asyncio.run(stall())
+    assert backup.read_text(encoding="utf-8") == ""
+    assert "in stall" in path.read_text(encoding="utf-8")

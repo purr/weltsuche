@@ -13,7 +13,7 @@ from .. import net
 from ..text import head_meta
 from .common import (
     LIST_MAX, ApiError, _api_error, _find, _html, _int, _js_value, _json, _may_pass, _n, _path_with, _request, api_page,
-    data_page,
+    data_page, timed_paragraphs,
 )
 
 
@@ -21,11 +21,6 @@ from .common import (
 # whose caption urls work without a proof-of-origin token (the web client's
 # came back empty, 2026-09-29). the version is the one that answered then.
 YOUTUBE_CLIENT = {"clientName": "ANDROID", "clientVersion": "20.10.38"}
-
-# a transcript is cut into paragraphs of about this many seconds, each opened
-# with its timestamp, so a quote can be found in the video
-TRANSCRIPT_PARAGRAPH_S = 30
-
 
 def youtube_video(parts):
     host = parts.hostname or ""
@@ -63,37 +58,26 @@ def _pick_track(tracks, lang):
 
 
 def _transcript(xml):
-    """timed text xml to paragraphs of about TRANSCRIPT_PARAGRAPH_S seconds.
+    """timed text xml to paragraphs (timed_paragraphs).
     ValueError when the answer is not timed text."""
     try:
         root = ElementTree.fromstring(xml)
     except ElementTree.ParseError as e:
         raise ValueError(f"not timed text: {e}") from e
-    paragraphs, current, opened = [], [], None
     nodes = list(root.iter("text"))
     if not nodes and len(root):
         # the format asked for (fmt dropped) changed: srv3's <p> nodes read as an empty transcript
         raise ValueError(f"timed text without <text> nodes (it holds <{root[0].tag}>): youtube's format changed")
+    cues = []
     for node in nodes:
         try:
             start = float(node.get("start") or 0)
         except ValueError:
             start = math.nan
-        if not math.isfinite(start):
-            # a start of "inf" raised OverflowError in the [m:ss] stamp
-            # (review 2026-11-25): such a line stays in the paragraph before it
-            start = opened or 0.0
-        if opened is None:
-            opened = start
-        elif start - opened >= TRANSCRIPT_PARAGRAPH_S:
-            paragraphs.append((opened, current))
-            current, opened = [], start
         # the xml parser removed one layer of escaping; the text was escaped
         # before it went into the xml
-        current.append(" ".join(htmllib.unescape(node.text or "").split()))
-    if current:
-        paragraphs.append((opened, current))
-    return "\n".join(f"[{int(t) // 60}:{int(t) % 60:02d}] {' '.join(words)}" for t, words in paragraphs)
+        cues.append((start, " ".join(htmllib.unescape(node.text or "").split())))
+    return timed_paragraphs(cues)
 
 
 def _without_fmt(url):

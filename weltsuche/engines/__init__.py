@@ -86,7 +86,10 @@ from . import clinpgx, dgidb, faers, iuphar, opentargets, rxclass, rxnorm
 from . import cyberleninka, datacite, dblp, hal, inspire, jstage, scielo, zbmath
 from . import rechtsinformationen, uniprot
 from . import bilibili, bing_images, bing_news, dnb, gdelt, google_news, internetarchive, openlibrary, openlibrary_inside
-from . import gitflic, openverse, tagesschau, wikicommons, youtube
+from . import gitflic, openverse, tagesschau, tiktok, wikicommons, youtube
+from . import apibay, bitsearch, knaben, torrentscsv
+from . import bitchute, brighteon, dailymotion, niconico, odysee, rumble, sepiasearch, vimeo
+from . import bluesky, lemmy, mastodon
 from .common import NeedsLogin, ParseError, QueryError, check_params, clean_hits, looks_relevant, settle
 
 log = logging.getLogger("weltsuche.engines")
@@ -102,16 +105,36 @@ MODULES = {m.NAME: m for m in (
     europepmc, clinicaltrials, openfda, ema, uniprot, ncbi_gene, chembl, pubchem, iuphar, opentargets, dgidb, clinpgx,
     faers, rxnorm, rxclass,
     courtlistener, eurlex, bailii, rechtsinformationen,
-    google_news, bing_news, gdelt, tagesschau, youtube, bilibili, bing_images, openverse, wikicommons,
+    google_news, bing_news, gdelt, tagesschau, youtube, tiktok, bilibili, niconico, dailymotion, sepiasearch, odysee,
+    rumble, vimeo, bitchute, brighteon, bluesky, lemmy, mastodon, bing_images, openverse, wikicommons,
     openlibrary, openlibrary_inside, internetarchive, dnb,
     amazon, ebay, kleinanzeigen, geizhals, idealo, airbnb,
     ahmia, darksearch, notevil,
+    knaben, apibay, torrentscsv, bitsearch,
 )}
 
 
 def is_onion(name):
     """whether `name` is an onion engine (ONION), asked through tor."""
     return getattr(MODULES.get(name), "ONION", False)
+
+
+TORRENT_ENGINES = frozenset(m.NAME for m in (knaben, apibay, torrentscsv, bitsearch))
+SWITCHED_OFF = ("off: torrent and onion search is switched off (TORRENTS_AND_ONION in config.py, or the plugin's "
+                "setting \"torrents and onion\")")
+
+
+def switched_off(config, name):
+    """whether engine `name` answers nothing in this run: a torrent or an
+    onion engine while TORRENTS_AND_ONION is off."""
+    return not config.TORRENTS_AND_ONION and (is_onion(name) or name in TORRENT_ENGINES)
+
+
+def offered_sets(config):
+    """the ENGINE_SETS names a model is told of: not one whose every engine
+    is switched off (torrents, onion)."""
+    return [s for s, by_lang in config.ENGINE_SETS.items()
+            if not all(switched_off(config, e) for members in by_lang.values() for e in members)]
 
 
 def reads_results_pages(mod):
@@ -125,10 +148,12 @@ def names(config):
     return [*MODULES, *config.SITE_ENGINES]
 
 
-def left_out():
+def left_out(config):
     """{engine: why} of the engines a module leaves out of every set
-    (LEFT_OUT: they cannot answer this client now), for engines_status."""
-    return {name: mod.LEFT_OUT for name, mod in MODULES.items() if getattr(mod, "LEFT_OUT", "")}
+    (LEFT_OUT: they cannot answer this client now) and of those switched
+    off, for engines_status."""
+    return {name: SWITCHED_OFF if switched_off(config, name) else mod.LEFT_OUT for name, mod in MODULES.items()
+            if switched_off(config, name) or getattr(mod, "LEFT_OUT", "")}
 
 
 class SiteIgnored(QueryError):
@@ -212,8 +237,7 @@ async def _take_turn(breakers, bucket, gap, end, what):
     wait = await breakers.reserve(bucket, gap, limit) if limit > 0 else None
     if wait is None:
         raise net.Resting(f"not sent: {what} go out {await _apart(breakers, bucket, gap)}, and the queue has no "
-                          f"turn within the {max(0.0, limit):.0f}s left of SEARCH_ENGINE_DEADLINE_S; the other "
-                          f"engines carry the query, or call again later with fewer searches")
+                          f"turn within the {max(0.0, limit):.0f}s left of SEARCH_ENGINE_DEADLINE_S")
     slot = time.time() + wait
     try:
         await asyncio.sleep(wait)
@@ -790,6 +814,8 @@ async def _run(name, http, breakers, cache, config, query, lang, region, n, para
         fallback_mod = param_mod = mods[name]
     else:
         return [], EngineStatus(engine=name, ok=False, count=0, note=f"unknown engine; known: {', '.join(names(config))}")
+    if switched_off(config, name):
+        return [], EngineStatus(engine=name, ok=False, count=0, note=SWITCHED_OFF)
 
     try:
         # a filter this engine does not take is named in its status, not silently dropped

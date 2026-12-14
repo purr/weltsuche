@@ -71,7 +71,7 @@ search page in the country's language.
 a used laptop near a town, cheapest first, next to ebay's sold prices:
 
 ```json
-{"tool": "search_many", "queries": [
+{"tool": "search", "queries": [
   {"query": "thinkpad t14 gen 2", "lang": "de", "engines": ["kleinanzeigen"], "params": {"location": "10115", "radius_km": 30, "price_max": 450, "sort": "price_asc"}},
   {"query": "thinkpad t14 gen 2", "lang": "de", "engines": ["ebay"], "params": {"sold": true, "condition": "used"}}]}
 ```
@@ -79,7 +79,7 @@ a used laptop near a town, cheapest first, next to ebay's sold prices:
 one product across the german and austrian comparison sites:
 
 ```json
-{"tool": "search_many", "queries": [
+{"tool": "search", "queries": [
   {"query": "Sony WH-1000XM5", "lang": "de", "region": "de", "engines": ["geizhals", "idealo"], "params": {"sort": "price_asc"}},
   {"query": "Sony WH-1000XM5", "lang": "de", "region": "at", "engines": ["geizhals", "idealo"], "params": {"sort": "price_asc"}}]}
 ```
@@ -87,7 +87,7 @@ one product across the german and austrian comparison sites:
 the same item in japan, with reviews read (kakaku has no engine):
 
 ```json
-{"tool": "research", "queries": [
+{"tool": "search", "queries": [
   {"query": "WH-1000XM5 最安値", "lang": "ja", "sites": ["kakaku.com"]},
   {"query": "WH-1000XM5", "lang": "ja", "region": "jp", "engines": ["amazon"]}], "read": 3, "focus": "価格 円"}
 ```
@@ -95,15 +95,15 @@ the same item in japan, with reviews read (kakaku has no engine):
 while the geizhals engine rests, its own search page as a fallback:
 
 ```json
-{"tool": "fetch", "url": "https://geizhals.de/?fs=sony+wh-1000xm5", "fresh": true}
+{"tool": "fetch", "requests": [{"url": "https://geizhals.de/?fs=sony+wh-1000xm5", "fresh": true}]}
 ```
 
 ## comparing
 
 reviews before buying: the product names find shops. ask the category too,
 "best <category> <year>", "<category> review", "<category> forum" and the
-category with "reddit", in the same `research` call as the price search ("best creatine
-gummies 2026" beside "force factor legion creatine gummies"). research adds
+category with "reddit", in the same `search` call as the price search ("best creatine
+gummies 2026" beside "force factor legion creatine gummies"). search adds
 these angles for an english query of the default engines by itself, and the
 query with its own forum and review words in another language.
 

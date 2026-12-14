@@ -15,7 +15,9 @@ captcha it schedules for the ip ("flagged as being suspicious"), and resolving
 the redirects made up to 7 requests of every search. what that costs: a brave
 hit has no known host (search.REDIRECTS), so it merges with no other engine's
 hit for the same page and drops out of a sites= search; files.resolve_redirect
-resolves one when it is opened, a single click.
+resolves one when it is opened, a single click. the browser path keeps them
+the same way: all 1,912 brave hits in a plugin cache were /go/v1/ links
+(2026-12-09).
 """
 
 from urllib.parse import urlencode

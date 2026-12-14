@@ -1,0 +1,66 @@
+{
+ "videos": [
+  {
+   "video_id": "GnxOBPdP3Ht9",
+   "video_name": "GNUBSD 404 Long N89 Queto New Version (Linux Game)",
+   "description": "<p>This is another example of a \"Quality\" game on Linux made by some developers. Thanks! to these developers is that Linux/FreeBSD gaming (and off course thanks to Valve and Steam) is alive!. The game is available on Linux but you can try to  play on FreeBSD using Linuxuator</p>",
+   "date_published": "2026-12-04T17:56:54.044262Z",
+   "duration": "7:48",
+   "sensitivity_id": "normal",
+   "video_url": "/video/GnxOBPdP3Ht9/",
+   "thumbnail_url": "https://static-3.bitchute.com/live/cover_images/up4aSOPCCz0T/GnxOBPdP3Ht9_640x360.jpg",
+   "view_count": 22,
+   "channel": {
+    "channel_id": "up4aSOPCCz0T",
+    "channel_name": "GNUBSD404",
+    "date_created": "2026-10-04T13:29:45.820170Z",
+    "last_video_published": "2026-12-04T17:56:54.044262Z",
+    "subscriber_count": 27,
+    "channel_url": "/channel/up4aSOPCCz0T/",
+    "thumbnail_url": "https://static-3.bitchute.com/live/channel_images/up4aSOPCCz0T/HycSZHIsSLzcsopxqxDMZCti_large.jpg"
+   }
+  },
+  {
+   "video_id": "hcOCl1gIAyd4",
+   "video_name": "Install CentOS 9 On Virtual Box",
+   "description": "<p></p>",
+   "date_published": "2026-12-04T13:07:17.612466Z",
+   "duration": "13:20",
+   "sensitivity_id": "normal",
+   "video_url": "/video/hcOCl1gIAyd4/",
+   "thumbnail_url": "https://static-3.bitchute.com/live/cover_images/1bEhTDpzriwz/hcOCl1gIAyd4_640x360.jpg",
+   "view_count": 41,
+   "channel": {
+    "channel_id": "1bEhTDpzriwz",
+    "channel_name": "Tech Solutions",
+    "date_created": "2020-08-10T16:20:00.696219Z",
+    "last_video_published": "2026-12-04T13:07:17.612466Z",
+    "subscriber_count": 127,
+    "channel_url": "/channel/1bEhTDpzriwz/",
+    "thumbnail_url": "https://static-3.bitchute.com/live/channel_images/1bEhTDpzriwz/Ba9FCynZLhtge0jkHY7OFwFw_large.jpg"
+   }
+  },
+  {
+   "video_id": "JeBy0uASoLbR",
+   "video_name": "GNUBSD 404 Short N89 Ant Racer (Linux/Web/Tic-80)",
+   "description": "<p>This is a game developed for the Tic-80 platform. The game is available for web on Chrome web browser. But I think can be played on FreeBSD using Chromium.</p>",
+   "date_published": "2026-12-04T10:25:22.103557Z",
+   "duration": "3:36",
+   "sensitivity_id": "normal",
+   "video_url": "/video/JeBy0uASoLbR/",
+   "thumbnail_url": "https://static-3.bitchute.com/live/cover_images/up4aSOPCCz0T/JeBy0uASoLbR_640x360.jpg",
+   "view_count": 25,
+   "channel": {
+    "channel_id": "up4aSOPCCz0T",
+    "channel_name": "GNUBSD404",
+    "date_created": "2026-10-04T13:29:45.820170Z",
+    "last_video_published": "2026-12-04T17:56:54.044262Z",
+    "subscriber_count": 27,
+    "channel_url": "/channel/up4aSOPCCz0T/",
+    "thumbnail_url": "https://static-3.bitchute.com/live/channel_images/up4aSOPCCz0T/HycSZHIsSLzcsopxqxDMZCti_large.jpg"
+   }
+  }
+ ],
+ "video_count": 9689,
+ "duration": "0.056597"
+}

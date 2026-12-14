@@ -22,8 +22,10 @@ from weltsuche.repo.pack import git_id
 
 
 def config(**over):
-    # no jitter between requests, and no `gh` login read from this machine
-    return SimpleNamespace(**{**settings._keys(settings.EXAMPLE), "JITTER_S": (0, 0), "GITHUB_AUTH": "none", **over})
+    # no jitter between requests, no `gh` login read from this machine, and no rescue order learned from an
+    # earlier test's page (a test of the learning sets FETCH_LEARN_TTL_S)
+    return SimpleNamespace(**{**settings._keys(settings.EXAMPLE), "JITTER_S": (0, 0), "GITHUB_AUTH": "none",
+                              "FETCH_LEARN_TTL_S": 0, **over})
 
 
 def run(coro):

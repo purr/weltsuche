@@ -584,6 +584,15 @@ def test_fresh_session_empties_every_jar(make, tmp_path):
     assert any("2 cookie files removed" in n for n in r.notes)
 
 
+def test_fresh_session_on_a_session_with_no_cookie_file_leaves_no_lock_file(make, tmp_path):
+    # a lone .lock grew the cookies folder, and its sweep deleting one under a fresh_session's open fails that call
+    rt, _ = make(lambda c: html("<p>ok</p>"))
+    (tmp_path / "cookies").mkdir(exist_ok=True)
+    r = run(rt, "https://a.example/", session="new", fresh_session=True)
+    assert (r.error, r.status) == ("", 200)
+    assert sorted(p.name for p in (tmp_path / "cookies").iterdir()) == []
+
+
 def test_warmup_goes_through_net_warm_up(make):
     rt, calls = make(lambda c: as_json({"ok": 1}))
     warmed = []

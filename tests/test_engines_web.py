@@ -8,6 +8,7 @@ the test where the live answer was a wall, as its comment says. no network.
 run: uv run --frozen pytest -q tests/test_engines_web.py"""
 
 import asyncio
+import base64
 import json
 import re
 from datetime import date
@@ -22,24 +23,40 @@ from tests.helpers import GN_ID, GN_LINK, PAGES, Http, JsonResp, QueueHttp, conf
 from weltsuche import anubis, dorks, net
 from weltsuche import engines as engines_mod
 from weltsuche.engines import (
+    apibay,
     baidu,
     bilibili,
     bing,
     bing_images,
     bing_news,
+    bitchute,
+    bitsearch,
+    bluesky,
     brave,
+    brighteon,
     common,
+    dailymotion,
     daum,
     duckduckgo,
     ecosia,
     google_news,
+    knaben,
+    lemmy,
     marginalia,
+    mastodon,
     naver,
     naver_blog,
+    niconico,
+    odysee,
+    rumble,
     openlibrary,
+    sepiasearch,
     seznam,
     so360,
     startpage,
+    tiktok,
+    torrentscsv,
+    vimeo,
     wikipedia,
     yahoo,
     yandex,
@@ -265,6 +282,240 @@ def test_bilibili_warms_up_first():
     params = http.calls[1][2]["params"]
     assert params["pubtime_end_s"] - params["pubtime_begin_s"] == 7 * 86400
     assert http.calls[1][2]["referer"] == "https://search.bilibili.com/"
+
+
+def test_tiktok_parse():
+    hits, more = tiktok.parse(json.loads(page("tiktok/video_list.json")))
+    assert more and hits[0] == {
+        "title": "ich setzte meinen eigenen Sauerteigstarter an…",
+        "url": "https://www.tiktok.com/@zimbel.nastya/video/7549955023095221507",
+        "snippet": "Nastya 🤍✨ (@zimbel.nastya) · 2025-09-14 · 1:37 · 323,300 plays · 15,800 likes · 118 comments · "
+                   "ich setzte meinen eigenen Sauerteigstarter an… #sauerteig #sourdough #sauerteigstarter "
+                   "#sourdoughstarter #discard"}
+    assert hits[1]["title"] == "Chili Cheese Sauerteigbrot Anschnitt 🌶️"
+    assert " · 2026-03-12 · 1:14 · 1,500,000 plays · " in hits[1]["snippet"]
+    # a caption past 100 characters is cut at a word
+    assert hits[2]["title"] == "Mitten in der Nacht ein Sauerteigbrot backen? 🍞✨ Du bist Bausparer:in. Du weißt es nur noch nicht. …"
+
+
+def test_tiktok_refusals():
+    # tiktok has no discover page for the keyword
+    with pytest.raises(QueryError, match="no keyword page for '东京-拉面'"):
+        tiktok.parse({"status_code": 4, "status_msg": "服务器当前不可用，请稍后重试。"}, "东京 拉面")
+    with pytest.raises(ParseError, match="status 5"):
+        tiktok.parse({"status_code": 5, "status_msg": "Invalid parameters"})
+
+
+def test_tiktok_pages_on_and_drops_repeats():
+    http = BodyHttp(json.loads(page("tiktok/video_list.json")))
+    hits = asyncio.run(tiktok.search(http, "leaky  faucet", "en", "us", 50))
+    # the second page held only videos of the first: no third request
+    assert len(hits) == 3 and len(http.calls) == 2
+    first, second = (kw["params"] for _, _, kw in http.calls)
+    assert first["keyword"] == "leaky-faucet" and first["region"] == "US" and first["app_name"] == "tiktok_web"
+    assert (first["offset"], second["offset"]) == (0, 30)
+
+
+# -- video platforms --------------------------------------------------------------------------
+
+
+def test_niconico_parse():
+    hits = niconico.parse(json.loads(page("video/niconico.json")))
+    assert hits[0]["url"] == "https://www.nicovideo.jp/watch/sm25394560"
+    assert hits[0]["title"].startswith("Civilization: Beyond Earth")
+    assert hits[0]["snippet"].startswith("2015-01-21 · 31:00 · 504,035 views · 8,722 comments · 3,444 mylists · "
+                                         "161 likes · ")
+    with pytest.raises(ParseError, match="status 400"):
+        niconico.parse({"meta": {"status": 400, "errorMessage": "query parse error"}})
+
+
+def test_dailymotion_parse():
+    hits = dailymotion.parse(json.loads(page("video/dailymotion.json")))
+    assert hits[0] == {"title": "Linux", "url": "https://www.dailymotion.com/video/x3u0si",
+                       "snippet": "akeo94 · 2007-12-22 · 4:31 · 1,781 views"}
+
+
+def test_sepiasearch_parse():
+    hits = sepiasearch.parse(json.loads(page("video/sepiasearch.json")))
+    assert hits[0]["url"] == "https://spectra.video/videos/watch/da5463ca-fbc7-4311-948a-356594d5c70a"
+    assert hits[0]["snippet"].startswith("Trafotin (spectra.video) · 2025-05-11 · 10:39 · 1,086 views · 6 likes · "
+                                         "People online complain")
+    # a length past an hour
+    assert " · 3:27:15 · " in hits[2]["snippet"]
+
+
+def test_odysee_parse():
+    hits = odysee.parse(json.loads(page("video/odysee.json")))
+    assert hits[0]["url"] == ("https://odysee.com/@AlphaNerd/managing-processes-on-linux:"
+                              "3eaba2ceee58d11cd44b719e7e74c53e8a5f0c28")
+    assert hits[0]["snippet"].startswith("@AlphaNerd · 2026-11-21 · 14:44 · 550 views · In this video")
+    # a claim without a channel opens by its name and claim id
+    bare = odysee.parse([{"title": "A talk", "name": "a-talk", "claimId": "ab12"}])
+    assert bare[0]["url"] == "https://odysee.com/a-talk:ab12"
+
+
+def test_bitchute_parse():
+    hits = bitchute.parse(json.loads(page("video/bitchute.json")))
+    assert hits[0]["url"] == "https://www.bitchute.com/video/GnxOBPdP3Ht9/"
+    # the description is html: its text, without the <p>
+    assert hits[0]["snippet"].startswith('GNUBSD404 · 2026-12-04 · 7:48 · 22 views · This is another example of a '
+                                         '"Quality" game on Linux')
+
+
+def test_brighteon_keeps_only_videos_that_show_every_word():
+    data = json.loads(page("video/brighteon.json"))
+    hits = brighteon.parse(data, "linux")
+    assert len(hits) == 4 and hits[0]["title"] == "Linux Pinephone"
+    assert hits[0]["url"] == "https://www.brighteon.com/3d440c9c-deec-485e-9d80-bdca1da3bd9b"
+    assert hits[0]["snippet"].startswith("Cahlen · 2022-10-20 · 21:10 · 313 views · The Pinephone is")
+    assert [h["title"] for h in brighteon.parse(data, "linux pinephone")] == ["Linux Pinephone"]
+    # brighteon matches any one word: "raspberry pi" answered raspberry recipes
+    padded = {"videos": [{"id": "a", "title": "Raspberry Cookies"}, {"id": "b", "title": "Raspberry Pi 5 review"}]}
+    # a short filler word need not show; one entry that is no object loses only itself
+    door = {"videos": ["odd", {"id": "c", "title": "How to fix car door"}]}
+    assert [h["title"] for h in brighteon.parse(door, "Fix a car door")] == ["How to fix car door"]
+    assert [h["title"] for h in brighteon.parse(padded, "raspberry pi")] == ["Raspberry Pi 5 review"]
+
+
+def test_rumble_parse():
+    hits = rumble.parse(page("video/rumble.html"))
+    # the address without rumble's tracking query
+    assert hits[0] == {"title": "Gta 6 PC - 1440p - Windows and Linux - Stable high fps",
+                       "url": "https://rumble.com/v7izwn4-gta-6-pc-1440p-windows-and-linux-stable-high-fps.html",
+                       "snippet": "Slaktarn · 2026-11-27 · 2:36:14 · 19.5K views"}
+    # the verified badge's <title> is not part of the channel's name
+    assert hits[1]["snippet"] == "Rob Braxman Tech (verified) · 2026-11-11 · 22:09 · 5.27K views"
+
+def test_vimeo_parse_and_token_expiry():
+    # the shape api.vimeo.com/search answers with clip.* fields asked
+    data = {"data": [{"clip": {"name": "Pi laptop", "link": "https://vimeo.com/504006511", "duration": 754,
+                               "created_time": "2021-01-24T18:02:11+00:00", "user": {"name": "Alice"},
+                               "description": "<p>a portable laptop</p>", "stats": {"plays": 1200},
+                               "metadata": {"connections": {"likes": {"total": 31}}}}},
+                     {"clip": {"name": "elsewhere", "link": "https://example.com/1"}}]}
+    assert vimeo.parse(data) == [{"title": "Pi laptop", "url": "https://vimeo.com/504006511",
+                                  "snippet": "Alice · 2021-01-24 · 12:34 · 1,200 plays · 31 likes · a portable laptop"}]
+    # a jwt's exp claim, so the token is fetched again before it runs out
+    payload = base64.urlsafe_b64encode(json.dumps({"exp": 1800000000}).encode()).decode().rstrip("=")
+    assert vimeo.expiry(f"e30.{payload}.sig") == 1800000000
+    assert vimeo.expiry("not a jwt") == 0
+    assert vimeo.fallback_domain("de") == "vimeo.com"
+
+def test_video_engines_send_their_time_filters(monkeypatch):
+    monkeypatch.setattr(dailymotion._time, "time", lambda: 1_000_000_000)
+    sent = {}
+    for mod, body in ((niconico, {"meta": {"status": 200}, "data": []}), (dailymotion, {"list": []}),
+                      (sepiasearch, {"data": []}), (odysee, [])):
+        http = BodyHttp(body)
+        asyncio.run(mod.search(http, "linux", "en", "us", 10, {"time": "week"}))
+        sent[mod.NAME] = http.calls[0][2]["params"]
+    assert sent["niconico"]["filters[startTime][gte]"].endswith("T00:00:00+00:00")
+    assert sent["dailymotion"]["created_after"] == 1_000_000_000 - 7 * 86400
+    assert sent["sepiasearch"]["startDate"].endswith("T00:00:00Z") and sent["sepiasearch"]["nsfw"] == "false"
+    assert sent["odysee"]["time_filter"] == "thisweek"
+
+
+def test_bitchute_asks_for_json_from_its_origin():
+    http = BodyHttp(json.loads(page("video/bitchute.json")))
+    asyncio.run(bitchute.search(http, "linux", "en", "us", 5))
+    method, url, kw = http.calls[0]
+    # without Accept the api answered its html page (2026-12-05)
+    assert (method, url) == ("POST", "https://api.bitchute.com/api/beta/search/videos")
+    assert kw["extra_headers"]["Accept"] == "application/json"
+    assert kw["json_body"]["query"] == "linux"
+
+
+# -- social -----------------------------------------------------------------------------------
+
+def test_bluesky_parse_and_time():
+    hits = bluesky.parse(json.loads(page("social/bluesky.json")))
+    assert [h["url"] for h in hits] == ["https://bsky.app/profile/linuxiac.bsky.social/post/3n3ol2xwtnc2i",
+                                        "https://bsky.app/profile/ultramarine-linux.org/post/3n3seedxjmc2n"]
+    assert hits[1]["title"] == "raspberry pi 5"
+    assert hits[1]["snippet"] == ("Ultramarine Linux (@ultramarine-linux.org) · 2026-12-03 · 3 likes · 0 reposts · "
+                                  "0 replies · raspberry pi 5")
+    assert hits[0]["title"].endswith("…") and len(hits[0]["title"]) == 101
+    http = BodyHttp({"posts": []})
+    asyncio.run(bluesky.search(http, "linux", "en", "us", 10, {"time": "week"}))
+    assert http.calls[0][2]["params"]["since"].endswith("T00:00:00Z")
+
+
+def test_lemmy_parse_skips_nsfw_and_removed():
+    data = json.loads(page("social/lemmy.json"))
+    hits = lemmy.parse(data)
+    assert [h["url"] for h in hits] == ["https://lemmy.world/post/31348227", "https://lemmy.world/post/5889577"]
+    assert hits[1]["snippet"] == ("c/linux · 2023-09-28 · 1,022 points · 258 comments · "
+                                  "https://www.raspberrypi.com/news/introducing-raspberry-pi-5/")
+    data["posts"][0]["post"]["nsfw"] = True
+    data["posts"][1]["post"]["removed"] = True
+    assert lemmy.parse(data) == []
+
+
+def test_mastodon_hashtag_and_sensitive_posts():
+    assert mastodon.hashtag("raspberry pi") == "raspberrypi"
+    assert mastodon.hashtag("#Home_Lab 5") == "homelab5"
+    assert mastodon.hashtag("树莓派") == "树莓派"
+    # devanagari vowel signs are combining marks, which \w dropped
+    assert mastodon.hashtag("हिन्दी समाचार") == "हिन्दीसमाचार"
+    with pytest.raises(QueryError):
+        asyncio.run(mastodon.search(BodyHttp([]), "?!", "en", "us", 10))
+    data = json.loads(page("social/mastodon.json"))
+    hits = mastodon.parse(data)
+    assert [h["url"] for h in hits] == ["https://mastodon.social/@dhry/117730497271649792",
+                                        "https://liliputing.com/mini-pcs-e-ink-tablets-and-a-linux-laptop-with-ryzen-ai-9-hx-470-liliputing-news-roundup/"]
+    assert hits[1]["snippet"].startswith("Brad Linder (@liliputing_@liliputing.com) · 2026-12-04 · 1 favourites · ")
+    data[0]["sensitive"] = True
+    assert [h["url"] for h in mastodon.parse(data)] == [hits[1]["url"]]
+
+
+# -- torrents ---------------------------------------------------------------------------------
+
+_DEBIAN_BOOK = "https://itorrents.net/torrent/029830A40E0FD9ECA4CABB8F8C0E24A9E8C5A03F.torrent"
+
+
+def test_torrent_engines_parse_to_one_address_per_torrent():
+    hits = {m.NAME: m.parse(json.loads(page(f"torrents/{m.NAME}.json"))) for m in (knaben, apibay, torrentscsv, bitsearch)}
+    # the same torrent on three engines is one address, so the merge joins them
+    assert [h[0]["url"] for h in (hits["knaben"], hits["apibay"], hits["torrentscsv"])] == [_DEBIAN_BOOK] * 3
+    assert hits["apibay"][0]["snippet"] == (
+        "4.2 MB · 12 seeders, 2 leechers · 2025-02-18 · https://thepiratebay.org/description.php?id=78208216 · "
+        "magnet:?xt=urn:btih:029830A40E0FD9ECA4CABB8F8C0E24A9E8C5A03F&dn=Mastering%20Debian%20Linux.%20From%20Beginner"
+        "%20to%20Advanced%202024")
+    # the trackers' html entities are decoded, in the title and the magnet's name
+    assert hits["knaben"][1]["title"] == "The Debian Administrator's Handbook [Bullseye - 11] by Raphaël Hertzog EPUB"
+    assert "listed on The Pirate Bay" in hits["knaben"][1]["snippet"]
+    assert hits["torrentscsv"][1]["snippet"].startswith("16.23 GB · 4 seeders, 0 leechers · 2023-01-22 · magnet:")
+    assert hits["bitsearch"][0] == {
+        "title": "debian-13.7.0-amd64-netinst.iso",
+        "url": "https://itorrents.net/torrent/7ACF8FB590B2060DD9C3146EF770169D593433B0.torrent",
+        "snippet": "756.0 MB · 274 seeders, 26 leechers · 2026-11-03 · https://bitsearch.eu/torrent/6ae9ad00f20355a4b00411aa · "
+                   "magnet:?xt=urn:btih:7ACF8FB590B2060DD9C3146EF770169D593433B0&dn=debian-13.7.0-amd64-netinst.iso"}
+
+
+def test_torrent_engines_without_results():
+    # apibay's answer to a search with nothing is one entry with id "0"
+    assert apibay.parse([{"id": "0", "name": "No results returned", "info_hash": "0" * 40, "seeders": "0"}]) == []
+    # the sentinel as an int id, and one entry that is no object, lose only themselves
+    good = json.loads(page("torrents/apibay.json"))[0]
+    assert len(apibay.parse([{"id": 0, "info_hash": "0" * 40}, good])) == 1
+    assert knaben.parse({"hits": [], "total": {"value": 0}}) == []
+    assert torrentscsv.parse({"torrents": [], "next": None}) == []
+    with pytest.raises(ParseError):
+        bitsearch.parse({"success": False})
+    # a hash that is no v1 infohash makes no hit
+    assert common.torrent_hit("x", "abc", 1, 0, 0) is None
+    # a null or string count is no count: knaben's missing peers read "None leechers"
+    hit = common.torrent_hit("x", "a" * 40, None, None, "5")
+    assert "seeders" not in hit["snippet"] and "None" not in hit["snippet"]
+
+
+def test_knaben_asks_by_seeders_and_leaves_out_what_it_marks_unsafe():
+    http = BodyHttp(json.loads(page("torrents/knaben.json")))
+    asyncio.run(knaben.search(http, "debian", "en", "us", 5))
+    method, url, kw = http.calls[0]
+    assert (method, url) == ("POST", "https://api.knaben.org/v1")
+    assert kw["json_body"]["query"] == "debian" and kw["json_body"]["hide_unsafe"] is True
+    assert kw["json_body"]["order_by"] == "seeders"
 
 
 # -- images -----------------------------------------------------------------------------------

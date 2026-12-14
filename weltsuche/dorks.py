@@ -1,5 +1,5 @@
-"""search operators ("dorks"): read them, explain them, rewrite them into each
-engine's own dialect, and build preset query sets for research.
+"""search operators ("dorks"): read them, rewrite them into each engine's own
+dialect, and build preset query sets for research.
 
 every web engine reads its own subset of google's operators, and an operator
 an engine does not know is not harmless. measured through weltsuche's own
@@ -321,64 +321,6 @@ def render(tokens, or_word=None):
     return "".join(out)
 
 
-# -- what operators mean -----------------------------------------------------------
-
-MEANING = {
-    "site": "only pages on {v} (its subdomains included; a path narrows it to that section)",
-    "host": "only pages on the host {v} itself, no subdomains (yandex)",
-    "rhost": "only hosts under the reversed name {v} (yandex)",
-    "zone": "only pages in the domain zone .{v}",
-    "url": "only this address, or every address under it with * at the end (yandex); bing: whether it is indexed",
-    "filetype": "only files of type .{v}",
-    "intitle": "{v} in the page title",
-    "allintitle": "every one of these in the page title: {v}",
-    "inurl": "{v} in the page address",
-    "allinurl": "every one of these in the page address: {v}",
-    "intext": "{v} in the page text",
-    "allintext": "every one of these in the page text: {v}",
-    "inpage": "{v} in the title or the text (brave)",
-    "inanchor": "{v} in the text of links pointing to the page",
-    "allinanchor": "every one of these in the text of links pointing to the page: {v}",
-    "before": "pages dated before {v}",
-    "after": "pages dated after {v}",
-    "date": "pages dated {v} (yandex: yyyymmdd, >date, <date, a..b, 2025*)",
-    "year": "pages published in the year {v} (marginalia, beta)",
-    "lang": "pages in the language {v}",
-    "loc": "pages from the country {v}",
-    "define": "a definition of {v}",
-    "related": "sites like {v}",
-    "cache": "google's cached copy of {v}",
-    "info": "what google knew about the address {v}",
-    "link": "pages that link to {v}",
-    "contains": "pages that link to .{v} files (bing)",
-    "ip": "pages hosted at the ip address {v} (bing, marginalia)",
-    "feed": "rss or atom feeds about {v} (bing)",
-    "hasfeed": "pages that offer a feed about {v} (bing)",
-    "prefer": "pages about {v} ranked higher (bing)",
-    "links": "pages that link to {v} (marginalia)",
-    "browse": "sites similar to {v} (marginalia)",
-    "format": "pages written in {v} (marginalia: html5, xhtml, html123)",
-    "generator": "pages made with {v} (marginalia)",
-    "file": "pages that link to {v} files (marginalia)",
-    "js": "pages with (true) or without (false) javascript (marginalia)",
-    "special": "marginalia's '{v}' filter",
-    "quality": "javascript and modern features {v} on marginalia's 0-25 scale",
-    "rank": "site rank {v} on marginalia's 1-255 scale",
-    "count": "the term in {v} results from the same domain (marginalia)",
-    "insource": "{v} in the article's wikitext (wikipedia)",
-    "incategory": "articles in the category {v} (wikipedia)",
-    "prefix": "titles that start with {v} (wikipedia)",
-    "hastemplate": "articles that use the template {v} (wikipedia)",
-    "linksto": "articles that link to {v} (wikipedia)",
-}
-
-NEGATED = {
-    "site": "no pages from {v}", "host": "no pages from the host {v}", "zone": "no pages in the zone .{v}",
-    "url": "not this address or the ones under it", "filetype": "no .{v} files",
-    "intitle": "{v} not in the page title", "inurl": "{v} not in the page address",
-    "intext": "{v} not in the page text", "lang": "no pages in the language {v}", "loc": "no pages from {v}",
-}
-
 # operators no engine answers any more, and what to do instead
 DEAD = {
     "related": "google retired related: in 2023 and no other engine has it: search the site's name with "
@@ -588,7 +530,7 @@ DIALECTS["naver_blog"] = DIALECTS["naver"]
 DIALECTS["ecosia"] = Dialect(ops={"filetype": "filetype"}, minus_site=False,
                              why={"site": "measured 2026-12-01: site: and -site: answered http 403"})
 
-# the web engines explain() reports on, in this order
+# the web engines with an operator dialect (search._web_engines adds them to the deep set)
 WEB_ENGINES = ("startpage", "google", "ecosia", "duckduckgo", "brave", "bing", "yahoo", "yandex", "baidu", "so360", "naver",
                "daum", "seznam", "marginalia", "wikipedia")
 
@@ -1475,42 +1417,6 @@ def filters(query):
     return {"sites": sites, "exclude_sites": exclude, "filetype": filetype}
 
 
-# -- explaining --------------------------------------------------------------------
-
-def _support(probe_query, probe, engines=WEB_ENGINES):
-    """how each engine takes the operator `probe` (as typed) inside
-    `probe_query`, grouped: kept, sent as ..., searched as words, filtered
-    after the search, as a freshness window, left out."""
-    groups = {}
-    for engine in engines:
-        if engine not in DIALECTS:
-            continue
-        r = rewrite(probe_query, engine)
-        if probe in r.query and not r.notes:
-            how = "kept"
-        elif r.sites or r.exclude_sites or r.filetype:
-            how = "left out and filtered after the search"
-        elif r.params:
-            how = f"as time={r.params.get('time')}"
-        elif any("plain word" in n or "as words" in n for n in r.notes):
-            how = "searched as plain words"
-        else:
-            m = next((re.search(r" sent as (.+?) for ", n) for n in r.notes if " sent as " in n), None)
-            how = f"sent as {m.group(1)}" if m else ("left out" if r.notes else "kept")
-        groups.setdefault(how, []).append(engine)
-    return "; ".join(f"{how}: {', '.join(names)}" for how, names in groups.items())
-
-
-def _or_support(engines=WEB_ENGINES):
-    groups = {}
-    for engine in engines:
-        d = DIALECTS.get(engine)
-        if d is not None:
-            how = "kept" if d.or_word == "OR" else (f"sent as {d.or_word}" if d.or_word else "first alternative only")
-            groups.setdefault(how, []).append(engine)
-    return "; ".join(f"{how}: {', '.join(names)}" for how, names in groups.items())
-
-
 def _names(engines):
     """engine names from what the caller passed: a list, or one string of
     names split by commas or spaces (engines="yandex" was read letter by
@@ -1524,164 +1430,6 @@ def _names(engines):
     except TypeError:
         items = [engines]
     return [n for n in (_as_text(e).strip().lower() for e in items) if n]
-
-
-def _neighbour(tokens, i, step):
-    """the whole term next to tokens[i] (step -1 before it, +1 after it): a
-    token, or a bracket group."""
-    j = i + step
-    if not 0 <= j < len(tokens):
-        return ""
-    near, far = (CLOSE, OPEN) if step < 0 else (OPEN, CLOSE)
-    if tokens[j].kind != near:
-        return _text(tokens[j])
-    depth, k = 0, j
-    while 0 <= k < len(tokens):
-        depth += {near: 1, far: -1}.get(tokens[k].kind, 0)
-        if depth == 0:
-            break
-        k += step
-    lo, hi = sorted((j, max(0, min(k, len(tokens) - 1))))
-    return render(tokens[lo:hi + 1])
-
-
-def _explained(tokens):
-    """how many rows explain() gives for `tokens`, without working them out."""
-    return sum(bool(t.kind in (OP, PHRASE, OR, NOT, AND, AROUND, RANGE) or (t.kind == WORD and (t.sign or t.text == "*")))
-               for t in tokens)
-
-
-def explain(query, engines=WEB_ENGINES, limit=None):
-    """(operator, value, meaning) for every operator in `query`, the meaning
-    with how each web engine takes it (from the dialects, measured
-    2026-11-24); the first `limit` of them when it is given. plain words are
-    not listed; an empty list means none."""
-    out = []
-    engines = _names(engines)
-    tokens = tokenize(query)
-    for i, t in enumerate(tokens):
-        if limit is not None and len(out) >= limit:
-            break
-        if t.kind == OP:
-            if t.sep == "：":
-                t = replace(t, sep=":")  # the probe below asks with the colon the rewrite sends
-            concept = OPS[t.name][0] if t.name in OPS else COMPARE.get(t.name, t.name)
-            meaning = MEANING.get(concept, t.name).format(v=t.value)
-            if t.sign == "-":
-                meaning = NEGATED.get(concept, "excluded: " + meaning).format(v=t.value)
-            if concept in DEAD:
-                meaning += ". retired: " + DEAD[concept].format(v=t.value)
-            else:
-                meaning += ". " + _support(f"probe {_text(t)}", _text(t), engines)
-            out.append((t.sign + t.name + (":" if t.sep else ""), t.value, meaning))
-        elif t.kind == PHRASE:
-            what = "pages without this exact phrase" if t.sign == "-" else "this exact phrase"
-            note = "" if t.closed else " (the closing quote was missing)"
-            out.append((t.sign + '"..."', t.text, f"{what}{note}. " + _support(f'probe {_text(t)}', _text(t), engines)))
-        elif t.kind == WORD and t.sign == "-":
-            out.append(("-", t.text, "pages without this word. " + _support(f"probe {_text(t)}", _text(t), engines)))
-        elif t.kind == WORD and t.sign == "+":
-            out.append(("+", t.text, "this word exactly, required (brave, bing, duckduckgo, yandex read +; google "
-                                     "ignores it, weltsuche sends \"word\" there)"))
-        elif t.kind == WORD and t.text == "*":
-            out.append(("*", "", "any word, inside a quoted phrase (google, yandex)"))
-        elif t.kind == OR:
-            left, right = _neighbour(tokens, i, -1), _neighbour(tokens, i, 1)
-            out.append((t.text or "OR", f"{left} / {right}", "either side. " + _or_support(engines)))
-        elif t.kind == NOT:
-            nxt = _text(tokens[i + 1]) if i + 1 < len(tokens) else ""
-            out.append(("NOT", nxt, "pages without the next term (brave, bing, wikipedia; weltsuche sends -term to "
-                                    "the others)"))
-        elif t.kind == AND:
-            out.append(("AND", "", "both sides (every engine's default anyway; brave, bing and wikipedia read it)"))
-        elif t.kind == AROUND:
-            out.append(("AROUND", t.text, f"the terms either side within {t.text} words of each other (google only; "
-                                          f"left out elsewhere)"))
-        elif t.kind == RANGE:
-            out.append(("..", t.text, "a number in this range (google only; left out elsewhere)"))
-    return out
-
-
-# -- replies for the tools ------------------------------------------------------------
-
-class OperatorInfo(BaseModel):
-    operator: str
-    value: str = ""
-    meaning: str
-
-
-class EngineQuery(BaseModel):
-    """how one engine gets the query."""
-    engine: str
-    query: str
-    notes: list[str] = Field(default_factory=list)
-    params: dict[str, str] = Field(default_factory=dict)
-    sites: list[str] = Field(default_factory=list)
-    exclude_sites: list[str] = Field(default_factory=list)
-    filetype: str = ""
-
-
-class DorkReply(BaseModel):
-    """what a query's operators mean and how each engine would get it.
-    `filters` are the restrictions weltsuche can enforce on every engine's
-    hits."""
-    query: str
-    operators: list[OperatorInfo] = Field(default_factory=list)
-    engines: list[EngineQuery] = Field(default_factory=list)
-    filters: dict[str, list[str] | str] = Field(default_factory=dict)
-    notes: list[str] = Field(default_factory=list)
-    error: str = ""
-
-
-# describe's bounds: a query longer than any engine reads (google takes 32
-# words, the others about 2000 characters) is refused with that reason, and
-# at most MAX_EXPLAINED operators are explained, each costing a rewrite per
-# engine (20000 -word terms took 13 s and a reply of megabytes, 2026-11-24)
-MAX_QUERY_CHARS = 4096
-MAX_EXPLAINED = 40
-
-
-def describe(query, engines=None):
-    """DorkReply for `query`: the operators explained and the query as each
-    engine in `engines` (default: the web engines; a list, or one string of
-    names) would get it. never raises: a failure is the reply's `error`."""
-    text = _as_text(query)
-    try:
-        if not text.strip():
-            return DorkReply(query=text, notes=["empty query: give the query with its operators, "
-                                                "e.g. lm358 datasheet filetype:pdf site:ti.com"])
-        if len(text) > MAX_QUERY_CHARS:
-            return DorkReply(query=text[:200] + " ...", error=(
-                f"the query is {len(text)} characters long; weltsuche explains queries up to {MAX_QUERY_CHARS} "
-                f"(google reads 32 words, the others about 2000 characters): shorten it"))
-        names = _names(engines) or list(WEB_ENGINES)
-        unknown = [e for e in names if e not in DIALECTS]
-        rows = explain(text, names, limit=MAX_EXPLAINED)
-        infos = [OperatorInfo(operator=o, value=v, meaning=m) for o, v, m in rows]
-        per = []
-        for e in names:
-            if e in DIALECTS:
-                r = rewrite(text, e)
-                per.append(EngineQuery(engine=e, query=r.query, notes=r.notes, params=r.params, sites=r.sites,
-                                       exclude_sites=r.exclude_sites, filetype=r.filetype))
-        notes = []
-        if unknown:
-            notes.append(f"no operator dialect for {', '.join(unknown)}: those engines get the query as typed "
-                         f"(code, paper and shop engines have their own syntax; a set name like deep stands for "
-                         f"its engines, name them to see each)")
-        if len(rows) >= MAX_EXPLAINED:
-            total = _explained(tokenize(text))
-            if total > len(rows):
-                notes.append(f"{total} operators: the first {len(rows)} are explained, the other {total - len(rows)} "
-                             f"left out of this list (the engines' queries below have all of them)")
-        if not infos:
-            notes.append("no search operators in the query")
-        f = filters(text)
-        return DorkReply(query=text, operators=infos, engines=per,
-                         filters={k: v for k, v in f.items() if v}, notes=notes)
-    except Exception as e:  # a tool answer never raises; the cause goes to the model
-        log.warning("dorks failed", exc_info=True)
-        return DorkReply(query=text, error=net.bug(e, "internal error,"))
 
 
 # -- presets ----------------------------------------------------------------------------

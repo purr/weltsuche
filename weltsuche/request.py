@@ -2622,6 +2622,9 @@ async def _fill_cookie_refs(rt, sname, host, https, caller, filled):
 def _remove_cookie_files(paths):
     removed = 0
     for path in paths:
+        # file_lock creates its .lock: a jar never written left a lone one, which the cookie sweep deletes (2026-12-12)
+        if not path.exists():
+            continue
         with state.file_lock(path):
             if path.exists():
                 path.unlink()

@@ -212,15 +212,15 @@ def base_of(reply, url):
     return via, ""
 
 
-async def links(rt, url, match=None, same_site=False, max_links=100, sitemap=False, lang=None):
+async def links(rt, url, match=None, same_site=False, max_links=100, sitemap=False, lang=None, fresh=False):
     max_links = max(1, min(int(max_links or 100), MAX_LINKS))
     try:
         ok = Matcher(match)
     except ValueError as e:
         return LinksReply(url=url, error=f"match {match!r} not used: {e}")
     if sitemap:
-        return await _sitemap(rt, url, ok, max_links)
-    page = await fetch_mod.fetch(rt, url, lang, max_chars=SOURCE_MAX_CHARS, raw=True)
+        return await _sitemap(rt, url, ok, max_links, fresh)
+    page = await fetch_mod.fetch(rt, url, lang, max_chars=SOURCE_MAX_CHARS, raw=True, fresh=fresh)
     if page.error:
         return LinksReply(url=url, error=page.error, notes=[*page.notes, *(f"tried {t}" for t in page.tried)])
     found, total, malformed = await asyncio.to_thread(extract, page.text, base_of(page, url)[0], same_site)
@@ -272,7 +272,7 @@ def _sitemap_entries(xml):
     return (root.group(1).lower() if root else "urlset"), found
 
 
-async def _sitemap(rt, url, ok, max_links):
+async def _sitemap(rt, url, ok, max_links, fresh=False):
     """the urls of a site's sitemap: robots.txt's Sitemap lines, else
     /sitemap.xml; a sitemap index is followed one level (SITEMAP_FILES of
     its children, those that match first). the walk reads several files, so
@@ -289,7 +289,8 @@ async def _sitemap(rt, url, ok, max_links):
         left = end - loop.time()
         if left <= 0:
             raise TimeoutError
-        return await asyncio.wait_for(fetch_mod.fetch(rt, target, max_chars=max_chars, raw=True, rescue=rescue), left)
+        return await asyncio.wait_for(fetch_mod.fetch(rt, target, max_chars=max_chars, raw=True, rescue=rescue, fresh=fresh),
+                                      left)
 
     # robots.txt and the guessed places are read without rescues: a 404 there
     # means no sitemap, and an archived copy of a removed one is not the
@@ -342,7 +343,7 @@ async def _sitemap(rt, url, ok, max_links):
             continue
         locs = [loc for loc, _ in entries]
         if kind == "sitemapindex" and depth:
-            notes.append(f"{sm}: an index inside an index, not followed (fetch it with links(sitemap=true) on its url)")
+            notes.append(f"{sm}: an index inside an index, not followed (links with sitemap=true on its url reads it)")
             continue
         try:
             hits = await ok.which([(loc, "") for loc in locs])

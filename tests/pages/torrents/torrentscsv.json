@@ -1,0 +1,27 @@
+{
+ "torrents": [
+  {
+   "infohash": "029830a40e0fd9eca4cabb8f8c0e24a9e8c5a03f",
+   "name": "Mastering Debian Linux. From Beginner to Advanced 2024",
+   "size_bytes": 4392928,
+   "created_unix": 1746104157,
+   "seeders": 8,
+   "leechers": 0,
+   "completed": 32,
+   "scraped_date": 1795932311,
+   "id": 383594
+  },
+  {
+   "infohash": "fa9a682f7a7bf27a9b17e238adb7369d36bd0934",
+   "name": "[Debian] Sakura Trick [BD 1080p Hi10] [FLAC]",
+   "size_bytes": 17426078022,
+   "created_unix": 1674430889,
+   "seeders": 4,
+   "leechers": 0,
+   "completed": 14,
+   "scraped_date": 1795971838,
+   "id": 595627
+  }
+ ],
+ "next": 1094619
+}

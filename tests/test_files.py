@@ -347,7 +347,7 @@ def test_an_archive_of_numbered_files_keeps_the_neighbours_of_a_found_one(monkey
     d = reply.directories[0]
     assert d.found_by == "sibling" and d.files_listed == 31
     assert any("names that say nothing" in n for n in d.notes)
-    assert any("not in files; crawl it" in n for n in d.notes)  # listino.pdf and the farther numbers
+    assert any("not in files; links with depth=1" in n for n in d.notes)  # listino.pdf and the farther numbers
     assert files_mod.opaque_name("https://h/00000634.pdf") and not files_mod.opaque_name("https://h/listino.pdf")
 
 
@@ -543,7 +543,7 @@ def test_types_without_a_letter_and_operator_only_queries():
 
 def test_an_address_as_the_query_points_to_crawl_and_scalars_are_read():
     reply = asyncio.run(files_mod.find_files(mem_rt(), "https://www.st.com/resource/en/datasheet/", ["pdf"]))
-    assert reply.error.startswith("not searched: the query is an address") and "crawl it" in reply.error
+    assert reply.error.startswith("not searched: the query is an address") and "links with depth=0" in reply.error
     # a scalar where a list belongs (filetypes=7) is read as its text, not a TypeError "bug"
     reply = asyncio.run(files_mod.find_files(mem_rt(), "x", 7))
     assert reply.error.startswith("not searched: no usable file type")

@@ -2,8 +2,11 @@
 `call` and the config problems it reports.
 run: uv run --frozen pytest -q tests/test_app.py"""
 
+import errno
+import io
 import json
 import logging
+import os
 
 import pytest
 
@@ -43,6 +46,107 @@ def test_a_record_lands_in_the_log_once_with_one_level_and_name(tmp_path, bare_r
     assert line.endswith(" W weltsuche.net: hello")
     assert line.count("weltsuche.net") == 1 and "WARNING" not in line
     assert capsys.readouterr().err == ""
+
+
+def _numbers(path):
+    return [line.split("line ")[1][:2] for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+def test_the_log_rotates_while_another_server_holds_it_open(tmp_path, bare_root, monkeypatch):
+    # rotated only at start, and never while another server held the file: it grew without bound (2026-12-10)
+    bare_root()
+    monkeypatch.setattr(app, "LOG_ROTATE_BYTES", 400)  # a line is 148 to 155 bytes: three lines pass it, two do not
+    other = app.open_log(tmp_path / "weltsuche.log")
+    listener = app._setup_logging(config(), False, tmp_path, to_stderr=False)
+    for n in range(8):
+        logging.getLogger("weltsuche.net").warning("line %02d %s", n, "x" * 100)
+    listener.stop()
+    other.close()
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["weltsuche.log", "weltsuche.log.1", "weltsuche.log.lock"]
+    assert _numbers(tmp_path / "weltsuche.log.1") == ["03", "04", "05"]
+    assert _numbers(tmp_path / "weltsuche.log") == ["06", "07"]
+
+
+def _record(text):
+    return logging.LogRecord("weltsuche.net", logging.WARNING, __file__, 1, text, None, None)
+
+
+def test_a_server_writes_to_the_new_log_after_another_rotated_it(tmp_path, monkeypatch):
+    monkeypatch.setattr(app, "LOG_ROTATE_BYTES", 20)
+    path = tmp_path / "weltsuche.log"
+    first, second = app.SharedLog(path), app.SharedLog(path)
+    first.handle(_record("line 01 from the first"))
+    second.handle(_record("line 02 from the second"))
+    first.handle(_record("line 03 from the first"))
+    second.handle(_record("line 04 from the second"))
+    first.close()
+    second.close()
+    # the second rotates before its first line; the first follows to the new file, which the second rotates again
+    assert _numbers(tmp_path / "weltsuche.log.1") == ["02", "03"]
+    assert _numbers(path) == ["04"]
+
+
+def test_a_writer_that_waited_for_the_lock_keeps_the_backup_another_just_rotated(tmp_path, monkeypatch):
+    monkeypatch.setattr(app, "LOG_ROTATE_BYTES", 20)
+    path = tmp_path / "weltsuche.log"
+    first, second = app.SharedLog(path), app.SharedLog(path)
+    first.handle(_record("line 01 from the first"))
+    first.handle(_record("line 02 from the first"))  # rotates: the second's file is weltsuche.log.1 now
+    second.stream.write("line 03 from the second\n")
+    second.stream.flush()
+    # emit saw the old name before the first rotated; the re-check under the lock must not rotate the new log
+    assert second._rotated() is True
+    first.close()
+    second.close()
+    assert _numbers(tmp_path / "weltsuche.log.1") == ["01", "03"]
+    assert _numbers(path) == ["02"]
+
+
+class _FullDisk(io.FileIO):
+    def write(self, b):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+
+def test_a_log_whose_close_fails_on_a_full_disk_goes_on_with_the_new_file(tmp_path):
+    # a failed close left the closed stream on the handler, and the next record's fstat killed the listener (2026-12-11)
+    path = tmp_path / "weltsuche.log"
+    writer = app.SharedLog(path)
+    fd = os.dup(writer.stream.fileno())
+    writer.stream.close()
+    writer.stream = io.TextIOWrapper(io.BufferedWriter(_FullDisk(fd, "a")), encoding="utf-8")
+    writer.handle(_record("line 01 stays in the buffer"))
+    os.replace(path, f"{path}.1")
+    path.write_text("", encoding="utf-8")
+    writer.handle(_record("line 02 after the rename"))
+    writer.handle(_record("line 03 after the rename"))
+    writer.close()
+    assert _numbers(path) == ["02", "03"]
+
+
+def test_a_server_opens_the_log_again_after_someone_deleted_it(tmp_path):
+    path = tmp_path / "weltsuche.log"
+    writer = app.SharedLog(path)
+    writer.handle(_record("line 01 before"))
+    path.unlink()
+    writer.handle(_record("line 02 after"))
+    writer.close()
+    assert _numbers(path) == ["02"]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="only windows refuses to rename a file another process holds")
+def test_a_writer_without_share_delete_blocks_the_rotation_and_the_backup_stays(tmp_path, monkeypatch, caplog):
+    monkeypatch.setattr(app, "LOG_ROTATE_BYTES", 20)
+    path = tmp_path / "weltsuche.log"
+    (tmp_path / "weltsuche.log.1").write_text("line 00 the backup\n", encoding="utf-8")
+    writer = app.SharedLog(path)
+    # the plain open() is a writer without delete sharing: an older weltsuche, or a text editor
+    with open(path, "a", encoding="utf-8"), caplog.at_level("WARNING", logger="weltsuche.app"):
+        for n in range(1, 4):
+            writer.handle(_record(f"line {n:02d} {'x' * 20}"))
+    writer.close()
+    assert _numbers(tmp_path / "weltsuche.log.1") == ["00"]
+    assert _numbers(path) == ["01", "02", "03"]
+    assert [m.split(",")[0] for m in caplog.messages] == [f"log: could not rotate {path}"]
 
 
 def test_stderr_gets_log_lines_only_when_asked(tmp_path, bare_root, capsys):
@@ -137,9 +241,9 @@ def test_call_prints_the_tools_reply(tmp_path, monkeypatch, bare_root, no_cap, c
     async def stub(rt, query, *args, **kwargs):
         return SearchReply(query=query, lang="en", region="us", results=[], engines=[], summary="stub summary")
     monkeypatch.setattr(search_mod, "search", stub)
-    assert app.run(["--data", str(tmp_path), "call", "search", '{"query": "x"}']) == app.OK
+    assert app.run(["--data", str(tmp_path), "call", "search", '{"queries": [{"query": "x"}]}']) == app.OK
     reply = json.loads(capsys.readouterr().out)
-    assert reply["query"] == "x" and reply["summary"] == "stub summary"
+    assert reply["searches"][0]["query"] == "x" and reply["searches"][0]["summary"] == "stub summary"
 
 
 def test_call_refuses_arguments_that_are_not_an_object(tmp_path, capsys):

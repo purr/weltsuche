@@ -144,7 +144,20 @@ SEMANTICSCHOLAR_API_KEY, OPENALEX_API_KEY, near the end).
 #                snippet names the publisher
 #   bing_news    bing news, with the publishers' own links
 #   youtube      youtube videos: channel, duration, views, upload age
+#   tiktok       tiktok videos for one of tiktok's own keywords: author,
+#                date, length, plays, likes, caption
 #   bilibili     chinese videos on bilibili
+#   niconico     japanese videos on niconico: views, comments, mylists
+#   dailymotion  dailymotion videos: uploader, length, views
+#   sepiasearch  peertube videos of the public instances, each on its own
+#   odysee       odysee (lbry) videos: channel, length, views
+#   rumble       rumble videos: channel, length, views
+#   vimeo        vimeo videos: uploader, length, plays, likes
+#   bitchute     bitchute videos, the newest first
+#   brighteon    brighteon videos
+#   bluesky      bluesky posts: author, likes, reposts, replies
+#   lemmy        lemmy posts: community, points, comments
+#   mastodon     mastodon posts under the query as one hashtag
 #   bing_images  images: the page, the image's address and its size
 #   openlibrary  books: authors, first year, editions, archive.org scans
 #   gdelt        news of every country in 65 languages, searched with english
@@ -160,6 +173,12 @@ SEMANTICSCHOLAR_API_KEY, OPENALEX_API_KEY, near the end).
 #                searches others
 #   dnb          the german national library's catalogue (de, at, ch), with
 #                online copies
+# torrent engines (the torrents set, none a default): name, size, seeders,
+# leechers, date and magnet link
+#   knaben       torrents of the public trackers, gathered by knaben
+#   apibay       torrents on the pirate bay
+#   torrentscsv  torrents in the open torrents-csv database
+#   bitsearch    torrents bitsearch found in the dht
 # shop and stay engines (none a default; they take `params`: prices, sort,
 # condition, sold, place, dates, guests; the search tool lists them):
 #   amazon       the store of the region (de: amazon.de, gb: amazon.co.uk)
@@ -271,9 +290,20 @@ ENGINE_SETS = {
     # 11 of 12 requests, then 4 of 4 searches for articles, got http 429
     # (2026-11-28)
     "news": {"*": ["google_news", "bing_news"], "de": ["google_news", "bing_news", "tagesschau"]},
-    # videos; bilibili for chinese
-    "video": {"*": ["youtube"], "zh": ["youtube", "bilibili"]},
+    # video: the platforms with a keyless search api; niconico for japanese,
+    # bilibili for chinese queries, where those platforms have the videos
+    "video": {"*": ["youtube", "tiktok", "dailymotion", "sepiasearch", "odysee", "rumble", "vimeo", "bitchute",
+                    "brighteon"],
+              "ja": ["youtube", "niconico", "tiktok", "dailymotion", "sepiasearch", "odysee"],
+              "zh": ["youtube", "bilibili", "tiktok", "dailymotion", "sepiasearch", "odysee"]},
+    # social: posts on bluesky (its search), lemmy (lemmy.world's, with the
+    # instances it federates with) and mastodon (the query as one hashtag)
+    "social": {"*": ["bluesky", "lemmy", "mastodon"]},
     "images": {"*": ["bing_images", "openverse", "wikicommons"]},
+    # torrents: name, size, peers and magnet link; each hit's address is its
+    # .torrent file in itorrents' cache, so a torrent listed by several
+    # engines is one hit
+    "torrents": {"*": ["knaben", "apibay", "torrentscsv", "bitsearch"]},
     # catalogues and the passages inside scanned books; dnb (the german
     # national library) for german
     "books": {"*": ["openlibrary", "openlibrary_inside", "internetarchive"],
@@ -284,7 +314,7 @@ ENGINE_SETS = {
 }
 
 # the discussion lane: engines a search of the default engines (no `engines`
-# named, no sites or file type) asks too, with the same query and within the
+# named, no file type, no sites but the engine's own) asks too, with the same query and within the
 # same deadlines, per language ("*" is the fallback). its first results keep
 # 2 discussions, a quarter of a longer list (reddit, hacker news, stack
 # exchange, forum threads), when the lane found any. the default engines gave shops and vendor guides for
@@ -292,6 +322,11 @@ ENGINE_SETS = {
 # tested ten peptide nasal sprays 4th (2026-12-01). research's "experience"
 # angle asks these engines too. [] for a language, or {"*": []}, turns it off.
 DISCUSSION_ENGINES = {"*": ["reddit"]}
+
+# a search that reads (read=N) and whose query names a manual or datasheet in
+# its language's words or in english (Handbuch, руководство, 说明书) is asked
+# with filetype:pdf as well, on the fast web engines
+ANGLE_PDF = True
 
 # site engines: one site, or a group of sites, searched through a web
 # engine's index with site: restrictions, for sites whose own search is
@@ -513,6 +548,12 @@ CACHE_TTL_S = 86400
 # sharing the data directory keeps to it. nothing is deleted by age alone.
 CACHE_MAX_MB = 200
 
+# room weltsuche leaves free on the drive of its data folder, in mb: below it
+# the cache stores nothing, the browser does not start and its install does
+# not download (a download of the download tool keeps DOWNLOAD_KEEP_FREE_MB).
+# 0 checks nothing
+DISK_KEEP_FREE_MB = 2000
+
 # per-request timeout, seconds. a download is cut only when its server sends
 # nothing for this long: while data keeps coming it goes on.
 TIMEOUT_S = 25
@@ -623,6 +664,12 @@ PAGES_IN_FLIGHT = 8
 #               .md, ...) that resolves here
 FETCH_RESCUE = ["warmup", "profiles", "jina", "browser", "wayback", "archive_today"]
 
+# the rescue that read a refused page is tried first for the next refused
+# page of the same host, for this many seconds after its last read; a learned
+# rescue that runs and fails is forgotten at once. walls change, so it does not last: 0 learns nothing.
+# fetch's route argument forces one way regardless
+FETCH_LEARN_TTL_S = 7 * 86400
+
 # seconds a page gets in the browser after it loaded, for its scripts
 BROWSER_WAIT_S = 4
 
@@ -635,6 +682,22 @@ BROWSER_WAIT_S = 4
 # meant for a person is not waited on.
 BROWSER_CHALLENGE_S = 20
 
+# -- browse (browse.py) --
+# sessions open at once, and tabs in one session; a popup past the tabs is
+# closed and named
+BROWSE_SESSIONS = 3
+BROWSE_TABS = 6
+# a session unused this long, seconds, is closed by the next browse call
+BROWSE_IDLE_S = 900
+# seconds one click, key or fill may take, and one page load
+BROWSE_ACTION_S = 15
+BROWSE_NAV_S = 45
+# characters of a page's snapshot in one reply; next_offset reads on
+BROWSE_SNAPSHOT_CHARS = 30000
+# whether browse may type into a password field. off: a login is yours
+# to do, in your own browser
+BROWSE_PASSWORDS = False
+
 # hard upper bound for one fetch, every route and rescue included, seconds.
 # a fetch past it answers with what was tried and why it stopped, instead of
 # hanging the tool call.
@@ -644,9 +707,9 @@ FETCH_DEADLINE_S = 120
 # loading then come back as "not finished", with every finished page
 FETCH_MANY_DEADLINE_S = 240
 
-# hard upper bound for one crawl call, seconds: about 18 pages of one site
-# fit in it. pages not read by then are named in the reply, and a second
-# crawl goes further from the cache.
+# hard upper bound for one walk of links with depth, seconds: about 18 pages
+# of one site fit in it, about 16 in a tool call, which cuts it to CALL_DEADLINE_S less 5 s. pages not read by then are named in the reply, and
+# the same call again goes further from the cache.
 CRAWL_DEADLINE_S = 115
 
 # hard upper bound for one find_files call, seconds, its reads (read>0)
@@ -706,6 +769,19 @@ OPENALEX_API_KEY = ""
 
 
 # ===========================================================================
+# torrents and onion
+# ===========================================================================
+
+# False: no magnet link or torrent is downloaded, the torrents and onion
+# engines answer nothing, no onion address is read and tor never starts; an
+# http download stays. True: all of these. torrent peers see this machine's
+# ip address, as bittorrent never goes through tor. as a claude code plugin,
+# the plugin's own setting "torrents and onion" (/config) decides: it reaches
+# weltsuche as --set TORRENTS_AND_ONION=... and wins over this file
+TORRENTS_AND_ONION = False
+
+
+# ===========================================================================
 # tor
 # ===========================================================================
 
@@ -719,6 +795,43 @@ OPENALEX_API_KEY = ""
 #   {"socks": "127.0.0.1:9150"}           a tor already running on this
 #                                         machine (tor browser's port)
 TOR = {}
+
+
+# ===========================================================================
+# downloads (the download tool, downloads.py)
+# ===========================================================================
+
+# where a download goes when the caller picks no folder, one folder per
+# download: "" is weltsuche/ in your downloads folder (~/Downloads/weltsuche)
+DOWNLOAD_DIR = ""
+# the most one download may hold, in mb: a torrent past it is held before any
+# byte of content, an http file past it stopped once its length is known
+DOWNLOAD_MAX_MB = 20000
+# room a download must leave free on its drive, in mb
+DOWNLOAD_KEEP_FREE_MB = 2000
+# seeding: 0 uploads nothing once a torrent is complete; 1.0 seeds until as
+# much was uploaded as downloaded (aria2c's --seed-ratio)
+DOWNLOAD_SEED_RATIO = 0.0
+# upload limit while a torrent downloads, in kb/s (peers trade pieces; 0 is
+# no limit)
+DOWNLOAD_UPLOAD_KBPS = 200
+# a torrent with no byte coming for this long is stopped (a dead swarm)
+DOWNLOAD_STALL_S = 600
+# connections to one server for an http download, 1 to 16
+DOWNLOAD_CONNECTIONS = 8
+# open trackers asked for every torrent's peers: the magnet links the torrent
+# engines hand out carry none, and the dht alone is slower to find them (the
+# file list of a debian netinst came in 2 s with these, 2026-12-04)
+DOWNLOAD_TRACKERS = [
+    "udp://tracker.opentrackr.org:1337/announce",
+    "udp://open.stealth.si:80/announce",
+    "udp://tracker.torrent.eu.org:451/announce",
+]
+# aria2c: [] is weltsuche's own, downloaded on first use (2.5 to 5.8 mb,
+# sha256 checked) into aria2/ in the data directory on windows and linux,
+# the aria2c on PATH on macos (brew install aria2). or a program of your
+# own: ["/usr/bin/aria2c"]
+ARIA2_COMMAND = []
 
 
 # ===========================================================================

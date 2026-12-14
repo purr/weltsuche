@@ -56,6 +56,9 @@ dependencies = [
     # inspect's match and wait_for run on every url the page calls, in its
     # event handlers: regex's search takes a timeout, re's does not
     "regex>=2026.9.29,<2028",
+    # the certificate authorities the static linux aria2c checks https
+    # against (downloads.py); it finds no system store of its own
+    "certifi>=2024.2.2,<2028",
 ]
 
 [project.scripts]

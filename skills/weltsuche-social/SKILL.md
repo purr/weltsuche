@@ -1,12 +1,12 @@
 ---
 name: weltsuche-social
-description: use when a task needs what people post or say - a reddit thread and its comments, an x or twitter post or profile, a youtube video's transcript, an instagram, tiktok, threads, bluesky, mastodon or telegram post or channel, a hacker news or stack overflow discussion, bilibili or weibo, owner reports and experiences, or a thread on a forum (discourse, phpbb, xenforo, vbulletin) that web search indexes badly. tools - fetch and fetch_many on the post url, search with engines forums, reddit, video, youtube, bilibili, site_search on a forum, dork_search forums and discussions presets.
+description: use when a task needs what people post or say - a reddit thread and its comments, an x or twitter post or profile, a youtube video's transcript, an instagram, tiktok, threads, bluesky, mastodon or telegram post or channel, a hacker news or stack overflow discussion, bilibili or weibo, owner reports and experiences, or a thread on a forum (discourse, phpbb, xenforo, vbulletin) that web search indexes badly. tools - fetch on the post urls, search with engines forums, reddit, social, video, youtube, bilibili, site_search on a forum, dork_search forums and discussions presets.
 ---
 
 # weltsuche: social media and forums
 
 finding and reading are two steps. find the posts with a search, then read
-them with `fetch_many`: these sites wall off plain clients, and fetch reads
+them with one `fetch`: these sites wall off plain clients, and fetch reads
 each through its api, embed page or a public frontend. `url` in the reply
 stays the original to cite; `via` names what was read.
 
@@ -38,7 +38,7 @@ profiles are a login wall; company and job pages read.
   "best", "review", "experience" or "reddit" ("peptide nasal sprays
   reddit" beside "semax oxytocin nasal spray"). a search of the default
   engines asks reddit by itself and keeps 2 threads (a quarter of a long
-  list) among its results, and `research` adds the category, "forum" and
+  list) among its results, and `search` adds the category, "forum" and
   "experience" angles for an english query, the forum and review words of
   other languages (see "stretch the query" in the weltsuche skill).
 - small forums (xenforo, phpbb, discourse boards of one hobby or one
@@ -51,8 +51,10 @@ profiles are a login wall; company and job pages read.
   `sites: ["reddit.com"]` on the web engines finds a thread famous on the
   web; `fetch` of a reddit search url
   (`https://www.reddit.com/search/?q=...`) lists up to 40 posts.
-- `engines: ["video"]` is youtube, plus bilibili for `zh`; `time` filters
-  by upload date.
+- `engines: ["video"]` is youtube, tiktok, dailymotion, peertube (sepiasearch), odysee, rumble, vimeo, bitchute and brighteon; niconico for ja, bilibili for zh; `time` filters
+  by upload date where the platform does.
+- `engines: ["social"]` searches bluesky posts, lemmy posts and a mastodon
+  hashtag (the query's words joined: "raspberry pi" is #raspberrypi).
 - x has no working search here: `sites: ["x.com"]` on the web engines.
 - `dork_search` preset `forums` (thread urls of the language's big forums)
   or `discussions` (reddit, hn, stack exchange and the language's q&a sites).
@@ -73,7 +75,7 @@ answered.
 threads about a problem, then the best ones read:
 
 ```json
-{"tool": "research", "queries": [
+{"tool": "search", "queries": [
   {"query": "sony wh-1000xm5 hinge crack", "engines": ["forums"]},
   {"query": "WH-1000XM5 ヒンジ 割れ", "lang": "ja", "sites": ["5ch.net", "kakaku.com"]}], "read": 4, "focus": "hinge crack ヒンジ"}
 ```
@@ -81,7 +83,7 @@ threads about a problem, then the best ones read:
 several posts at once:
 
 ```json
-{"tool": "fetch_many", "requests": [
+{"tool": "fetch", "requests": [
   {"url": "https://www.reddit.com/r/headphones/comments/abc123/"},
   {"url": "https://x.com/example/status/1234567890"},
   {"url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "lang": "en", "focus": "battery"}]}

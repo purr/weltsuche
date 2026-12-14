@@ -9,6 +9,7 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -54,6 +55,32 @@ def test_a_store_past_a_tenth_of_the_cap_trims(tmp_path):
     names = {f.name for f in cache._files()}
     assert cache._path("new").name in names and cache._path("k0").name not in names
 
+
+
+def test_a_trim_removes_the_temp_files_of_killed_puts_after_an_hour(tmp_path):
+    cache = state.Cache(tmp_path / "cache", max_bytes=1000)
+    _entries(cache, 1, 10)
+    old, fresh = cache.dir / ".tmp-k1l1ed.json", cache.dir / ".tmp-wr1t1ng.json"
+    old.write_bytes(b"{")
+    fresh.write_bytes(b"{")
+    os.utime(old, (time.time() - 3700, time.time() - 3700))
+    os.utime(fresh, (time.time() - 3500, time.time() - 3500))
+    assert asyncio.run(cache.trim()) == 0
+    assert sorted(f.name for f in cache.dir.iterdir()) == [".tmp-wr1t1ng.json", cache._path("k0").name, "trim.lock"]
+
+
+def test_a_trim_lists_the_cache_folder_once(tmp_path, monkeypatch):
+    cache = state.Cache(tmp_path / "cache", max_bytes=1000)
+    _entries(cache, 1, 10)
+    listed, glob = [], Path.glob
+
+    def counted(self, pattern, **kwargs):
+        listed.append(pattern)
+        return glob(self, pattern, **kwargs)
+
+    monkeypatch.setattr(Path, "glob", counted)
+    assert asyncio.run(cache.trim()) == 0
+    assert listed == ["*.json"]
 
 # -- the lock between processes ------------------------------------------------------------
 
@@ -145,6 +172,44 @@ def test_state_of_another_version_is_discarded(tmp_path):
     check = sqlite3.connect(tmp_path / "state.db")
     assert check.execute("pragma user_version").fetchone()[0] == state.STATE_VERSION == 3
     check.close()
+
+
+def test_the_json_store_of_version_1_and_its_lock_go_once_state_db_is_open(tmp_path):
+    (tmp_path / "state.json").write_text('{"version": 1, "engines": {}}', encoding="utf-8")
+    (tmp_path / "state.json.lock").write_bytes(b"")
+    (tmp_path / "cookies.json").write_bytes(b"{}")
+    b = state.Breakers(tmp_path / "state.json")
+    try:
+        assert run(b.status("bing")) == (False, "", 0)
+    finally:
+        run(b.close())
+    assert sorted(p.name for p in tmp_path.iterdir() if not p.name.startswith("state.db")) == ["cookies.json"]
+
+
+@pytest.mark.parametrize("found", ['{"cookies": [], "origins": []}', '{"version": 1, "engines": {}, "cookies": []}',
+                                   '{"version": 2, "engines": {}}', "not json"])
+def test_a_state_json_of_another_program_and_its_lock_stay(tmp_path, found):
+    (tmp_path / "state.json").write_text(found, encoding="utf-8")
+    (tmp_path / "state.json.lock").write_bytes(b"")
+    b = state.Breakers(tmp_path / "state.json")
+    try:
+        assert run(b.status("bing")) == (False, "", 0)
+    finally:
+        run(b.close())
+    assert (tmp_path / "state.json").read_text(encoding="utf-8") == found
+    assert sorted(p.name for p in tmp_path.iterdir() if not p.name.startswith("state.db")) == [
+        "state.json", "state.json.lock"]
+
+
+@pytest.mark.parametrize(("lock", "left"), [(b"", []), (b"x", ["state.json.lock"])])
+def test_a_lock_of_version_1_alone_goes_only_while_empty(tmp_path, lock, left):
+    (tmp_path / "state.json.lock").write_bytes(lock)
+    b = state.Breakers(tmp_path / "state.json")
+    try:
+        assert run(b.status("bing")) == (False, "", 0)
+    finally:
+        run(b.close())
+    assert sorted(p.name for p in tmp_path.iterdir() if not p.name.startswith("state.db")) == left
 
 
 def test_a_damaged_store_is_set_aside_and_started_afresh(tmp_path):
@@ -322,3 +387,27 @@ def test_a_store_rebuilt_by_another_version_is_connected_again(tmp_path, breaker
     assert _turns(breakers, clock, [0, 0]) == [0.0, 15.0]
     breakers._open("brave", 600, LIMIT)
     assert run(breakers.status("brave"))[:2] == (True, LIMIT)
+
+def test_room_counts_what_a_write_needs_on_top_of_what_stays_free(tmp_path, monkeypatch):
+    monkeypatch.setattr(state.shutil, "disk_usage", lambda p: SimpleNamespace(free=2100 << 20))
+    assert state.short_of_room(tmp_path, 2000) == ""
+    assert state.short_of_room(tmp_path / "not" / "made", 2000, 150) == (
+        f"only 2,100 mb are free on the drive of {tmp_path}, and DISK_KEEP_FREE_MB keeps 2,000 mb free after the "
+        f"150 mb this needs")
+    assert state.short_of_room(tmp_path, 0, 10**6) == ""
+
+
+def test_a_full_drive_stores_nothing_in_the_cache_and_says_so_once(tmp_path, monkeypatch, caplog):
+    free = [1500 << 20]
+    monkeypatch.setattr(state.shutil, "disk_usage", lambda p: SimpleNamespace(free=free[0]))
+    cache = state.Cache(tmp_path / "cache", keep_free_mb=2000)
+    with caplog.at_level("WARNING", logger="weltsuche.state"):
+        run(cache.put("a", 1))
+        run(cache.put("b", 2))
+    assert cache._files() == []
+    assert [r.getMessage() for r in caplog.records] == [
+        f"cache: nothing is stored while only 1,500 mb are free on the drive of {tmp_path}, and DISK_KEEP_FREE_MB "
+        f"keeps 2,000 mb free"]
+    free[0] = 2500 << 20
+    run(cache.put("c", 3))
+    assert [f.name for f in cache._files()] == [cache._path("c").name]

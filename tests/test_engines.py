@@ -48,6 +48,24 @@ def run_engine(name, cfg, query="tokio", params=None, breakers=None, cache=None)
                                        params))
 
 
+def test_torrent_and_onion_engines_answer_off_until_switched_on(monkeypatch):
+    asked = []
+    for name in ("apibay", "ahmia", "duckduckgo"):
+        carrier(monkeypatch, name, [{"title": "tokio", "url": "https://example.com/t", "snippet": ""}], asked,
+                ONION=name == "ahmia")
+    for name in ("apibay", "ahmia"):
+        hits, status = run_engine(name, config())
+        assert hits == [] and status.note.startswith("off: torrent and onion search is switched off"), name
+    assert asked == []
+    assert run_engine("duckduckgo", config())[1].ok
+    assert run_engine("apibay", config(TORRENTS_AND_ONION=True))[1].ok
+    # the model is not offered the sets that would only answer "off", and engines_status says why
+    assert {"torrents", "onion"} & set(engines_mod.offered_sets(config())) == set()
+    assert {"torrents", "onion", "code"} <= set(engines_mod.offered_sets(config(TORRENTS_AND_ONION=True)))
+    assert engines_mod.left_out(config())["knaben"].startswith("off: ")
+    assert "knaben" not in engines_mod.left_out(config(TORRENTS_AND_ONION=True))
+
+
 def test_a_group_is_one_request_and_keeps_hits_on_any_of_its_sites(monkeypatch):
     asked = []
     carrier(monkeypatch, "startpage", [
@@ -603,6 +621,12 @@ def test_relevance_is_judged_on_the_users_words():
     assert common.looks_relevant("beancount", real)
 
 
+def test_wanted_tokens_leave_out_the_excluded_words_and_phrases():
+    assert common.wanted_tokens('budget laptop -chromebook -"gaming rig" -site:example.com') == {"budget", "laptop"}
+    # a hyphen inside a word excludes nothing
+    assert common.wanted_tokens("wi-fi router") == {"router"}
+
+
 def test_a_short_word_of_the_query_shows_at_a_word_start_a_longer_one_anywhere():
     # ema's Quintanrix showed "line" inside GlaxoSmithKline for "type 2 diabetes first line
     # treatment", and pubchem's Simvastatin showed "statin" inside its name (2026-11-29)
@@ -925,8 +949,8 @@ def test_an_onion_engines_page_its_parser_cannot_read_is_never_shown(monkeypatch
 
     monkeypatch.setitem(engines_mod.MODULES, "fakeonion", SimpleNamespace(NAME="fakeonion", HOME="", ONION=True,
                                                                           search=fake_search))
-    hits, status = asyncio.run(engines_mod.run("fakeonion", None, QuietBreakers(), MemCache(), config(), "tokio", "en",
-                                               "us", 5))
+    hits, status = asyncio.run(engines_mod.run("fakeonion", None, QuietBreakers(), MemCache(),
+                                               config(TORRENTS_AND_ONION=True), "tokio", "en", "us", 5))
     assert (hits, status.ok, status.raw) == ([], False, "")
     assert status.note == "parser found nothing usable on a full page, markup may have changed: no li.result on a full page"
 

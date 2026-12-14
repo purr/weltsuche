@@ -29,11 +29,6 @@ from . import engines, fetch, search, tor
 PACKAGE = Path(__file__).resolve().parent
 # inside the package so that an installed wheel carries it too
 EXAMPLE = PACKAGE / "config.example.py"
-# a checkout keeps its data beside the code (data/, gitignored); an installed
-# package sits in site-packages, which is no place for state
-_CHECKOUT = PACKAGE.parent
-DEFAULT_DATA = (_CHECKOUT / "data" if (_CHECKOUT / "pyproject.toml").is_file()
-                else Path.home() / ".local" / "share" / "weltsuche")
 
 
 class ConfigError(Exception):
@@ -106,9 +101,10 @@ def _faults(own, defaults):
             yield key, 'needs a "*" entry, the fallback for every other language'
 
 
-def load(data_dir):
+def load(data_dir, overrides=None):
     """(config, path of the user's config.py, keys in it that the example
-    does not know). creates the data directory and config.py when missing."""
+    does not know). creates the data directory and config.py when missing.
+    `overrides` ({key: value}, the command line's --set) go over config.py."""
     data_dir = Path(data_dir)
     data_dir.mkdir(parents=True, exist_ok=True)
     path = data_dir / "config.py"
@@ -117,8 +113,12 @@ def load(data_dir):
         # the line went to logging's last-resort handler, which drops INFO (2026-11-24)
         _seed(path)
     defaults, own = _keys(EXAMPLE), _keys(path)
-    faults = [f"{key} {fault}" for key, fault in _faults(own, defaults)]
-    config = SimpleNamespace(**{**defaults, **own})
+    overrides = overrides or {}
+    strange = sorted(overrides.keys() - defaults.keys())
+    if strange:
+        raise ConfigError(f"--set: {', '.join(strange)} is no setting")
+    faults = [f"{key} {fault}" for key, fault in _faults({**own, **overrides}, defaults)]
+    config = SimpleNamespace(**{**defaults, **own, **overrides})
     if not faults:
         faults = config_faults(config)
     if faults:
@@ -196,6 +196,25 @@ def config_faults(config):
     for key in ("PACING_EASE_AFTER", "PACING_SETTLE_AFTER"):
         if not isinstance(getattr(config, key), int) or getattr(config, key) < 1:
             faults.append(f"{key} must be a whole number >= 1")
+    # aria2c refuses more than 16 connections to one server and stops at the start
+    if not isinstance(config.DOWNLOAD_CONNECTIONS, int) or not 1 <= config.DOWNLOAD_CONNECTIONS <= 16:
+        faults.append("DOWNLOAD_CONNECTIONS must be a whole number from 1 to 16")
+    # aria2c takes whole numbers for these (--bt-stop-timeout=600.5 is refused)
+    for key in ("DOWNLOAD_MAX_MB", "DOWNLOAD_KEEP_FREE_MB", "DOWNLOAD_UPLOAD_KBPS", "DOWNLOAD_STALL_S"):
+        if not isinstance(getattr(config, key), int) or getattr(config, key) < 0:
+            faults.append(f"{key} must be a whole number >= 0")
+    if not isinstance(config.DISK_KEEP_FREE_MB, int) or config.DISK_KEEP_FREE_MB < 0:
+        faults.append("DISK_KEEP_FREE_MB must be a whole number >= 0")
+    if config.DOWNLOAD_SEED_RATIO < 0:
+        faults.append("DOWNLOAD_SEED_RATIO must be 0 or more")
+    if not all(isinstance(a, str) and a for a in config.ARIA2_COMMAND):
+        faults.append("ARIA2_COMMAND takes a list of strings, the program first")
+    for key in ("BROWSE_SESSIONS", "BROWSE_TABS", "BROWSE_SNAPSHOT_CHARS"):
+        if not isinstance(getattr(config, key), int) or getattr(config, key) < 1:
+            faults.append(f"{key} must be a whole number >= 1")
+    for key in ("BROWSE_IDLE_S", "BROWSE_ACTION_S", "BROWSE_NAV_S"):
+        if getattr(config, key) <= 0:
+            faults.append(f"{key} must be more than 0")
     if tor.setup_fault(config.TOR):
         faults.append(tor.setup_fault(config.TOR))
     if config.SAFE_SEARCH not in SAFE_SEARCH:

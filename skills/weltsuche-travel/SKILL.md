@@ -31,7 +31,7 @@ message so they run in parallel; then compare `cheapest`.
 
 budget airlines google misses (ryanair at times): `search` with
 `sites: ["ryanair.com"]` or `fetch` the airline's fare page. trains and
-buses: `research` in the country's language (bahn.de, sncf-connect,
+buses: `search` with `read` in the country's language (bahn.de, sncf-connect,
 trenitalia, jorudan).
 
 ## stays
@@ -43,7 +43,7 @@ the prices shown are totals for the stay, also without dates (airbnb then
 picks the stay), and each snippet names the nights and the price of one
 (`7 nights x €127.29`).
 `fetch` a `/rooms/<id>` url for its facts, rules and rating. hotels:
-`research` with `sites: ["booking.com"]` plus a query in the local language.
+`search` with `read`, `sites: ["booking.com"]` plus a query in the local language.
 
 ## maps
 
@@ -73,7 +73,7 @@ flexible dates, nonstop only, sent together:
 a week in a flat for two:
 
 ```json
-{"tool": "search", "query": "Lisboa Alfama", "engines": ["airbnb"], "params": {"checkin": "2027-03-12", "checkout": "2027-03-19", "adults": 2, "room_type": "entire", "price_max": 150}}
+{"tool": "search", "queries": [{"query": "Lisboa Alfama", "engines": ["airbnb"], "params": {"checkin": "2027-03-12", "checkout": "2027-03-19", "adults": 2, "room_type": "entire", "price_max": 150}}]}
 ```
 
 which of three hotels is closest to the venue by public transport:

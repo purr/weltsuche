@@ -14,7 +14,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from . import dorks as dorks_mod
 from . import engines, net, nextcalls, searxng
-from .engines.common import plain, query_tokens, tokens_shown, word_count
+from .engines.common import hit_shows, plain, query_tokens, tokens_shown, wanted_tokens, word_count
 from .models import MAX_QUERIES, EngineStatus, SearchReply, bare_doi
 
 log = logging.getLogger("weltsuche.search")
@@ -345,7 +345,8 @@ def merge(per_engine, max_results, weights=None, query="", papers=()):
     of its title. for a `query` of two tokens or more
     (query_tokens), a hit of an engine whose hits are records (RECORDS)
     counts by the share of them it shows (tokens_shown), at least
-    RECORD_FLOOR. a result names every engine that listed it and keeps the
+    RECORD_FLOOR. a tie goes to the hit that shows more of the query
+    (hit_shows). a result names every engine that listed it and keeps the
     title and url of its best-ranked entry, the longest snippet and the doi.
     returns new Hit objects, best first."""
     weights = weights or {}
@@ -355,7 +356,8 @@ def merge(per_engine, max_results, weights=None, query="", papers=()):
     listed = [(name, [(h, _doi(h) or dois.get(normalize_url(h.url), ""), paper_title(h.title) if name in papers else "")
                       for h in hits]) for name, hits in per_engine]
     of_title, moved, dated = _titles(listed)
-    tokens = query_tokens(query)
+    # a -word counted as a term put the hits about what the query excludes first in a tie (review 2026-12-09)
+    tokens = wanted_tokens(query)
     merged, scores, best = {}, {}, {}
     # (engine, paper_title) of the hits read so far -> whether each carried an
     # arxiv doi: one engine's two hits of a title may be two papers, and under
@@ -410,7 +412,10 @@ def merge(per_engine, max_results, weights=None, query="", papers=()):
                 entry.snippet = hit.snippet
             if not entry.title and hit.title:
                 entry.title = hit.title
-    order = sorted(merged, key=lambda k: scores[k] * (1.0 + 0.5 * (len(merged[k].engines) - 1)), reverse=True)
+    # a tie (each engine's own first hit scores the same) goes to the hit that shows more of the query: it went
+    # to whichever engine came first in the list, an off-topic one too (penny.de, 2026-12-09)
+    order = sorted(merged, key=lambda k: (scores[k] * (1.0 + 0.5 * (len(merged[k].engines) - 1)),
+                                          hit_shows(tokens, merged[k])), reverse=True)
     return [merged[k] for k in order[:max_results]]
 
 
@@ -510,15 +515,33 @@ def discussion_engines(config, lang):
     return list(table.get(lang, table["*"]))
 
 
-def _lane(config, lang, names, query, sites, filetype):
+def _on_sites(name, region, sites):
+    """whether every hit of engine `name` (its fallback_domain) lies on one
+    of `sites`, so a sites filter keeps them."""
+    domain_of = getattr(engines.MODULES.get(name), "fallback_domain", None)
+    if domain_of is None:
+        return False
+    domains = domain_of(region)
+    domains = [domains] if isinstance(domains, str) else domains
+    return all(any(d == s or d.endswith("." + s) or s.endswith("." + d) for s in sites) for d in domains)
+
+
+def _lane(config, lang, region, names, query, sites, filetype):
     """the discussion lane's engines of a search of the default engines
-    `names`, those not among them; none for a search limited to sites or a
-    file type, in its arguments or typed: a thread's hits would all be left
-    out by those filters."""
+    `names`, those not among them; none for a search limited to a file type,
+    and for one limited to sites only those whose own site is among them, in
+    its arguments or typed: the filters would leave out every other thread."""
     typed = dorks_mod.filters(query)
-    if sites or filetype or typed["sites"] or typed["filetype"]:
+    if filetype or typed["filetype"]:
         return []
-    return [e for e in discussion_engines(config, lang) if e not in names]
+    within = [*sites, *typed["sites"]]
+    # sites=["reddit.com"] turned the reddit lane off, and the web engines alone
+    # found no thread of a product a month old (fresh-agent trial 2026-12-06)
+    return [e for e in discussion_engines(config, lang)
+            if e not in names and (not within or _on_sites(e, region, within))]
+
+
+_QUEUE_NOTES = ("not sent", "still queued", "timed out")
 
 
 def _lane_note(lane, per_engine, merged, moved, max_results):
@@ -750,7 +773,7 @@ async def search(rt, query, lang=None, region=None, engines_arg=None, max_result
     the search tools' own searches do, as they escalate. `escalate`: when every web engine
     asked failed, or every engine of the global index did while others
     answered, the SEARCH_ESCALATION steps follow (_escalation, _escalate). only
-    the search tools' own searches escalate (server.search, search_many): a tool
+    the search tool's own searches escalate (search_many, which it runs): a tool
     that plans its engines (dork_search, find_files) had each of its one-engine
     runs ask the whole deep set, a browser page and searxng (review 2026-11-27)."""
     config = rt.config
@@ -805,7 +828,7 @@ async def search(rt, query, lang=None, region=None, engines_arg=None, max_result
         else:
             notes.append(f"time={time!r} ignored: one of {', '.join(TIMES)}")
     dork = dorked(query, sites, exclude, filetype)
-    lane = _lane(config, lang, names, query, sites, filetype) if discuss and not asked_for else []
+    lane = _lane(config, lang, region, names, query, sites, filetype) if discuss and not asked_for else []
     names = [*names, *lane]
 
     def takes_time(name):
@@ -858,23 +881,21 @@ async def search(rt, query, lang=None, region=None, engines_arg=None, max_result
         if answer is _UNSENT:
             hits, status = [], EngineStatus(engine=name, ok=False, count=0, note=(
                 f"not sent: its turn behind other searches of {name} did not come within {limit[0]:.0f}s "
-                f"({limit[1]}); the others carried the query; call again later with fewer searches"))
+                f"({limit[1]})"))
         elif answer is _TIMED_OUT:
             log.warning("engine %s: no answer within %.0fs for %r", name, limit[0],
                         "(an onion search)" if engines.is_onion(name) else query)
             hits, status = [], EngineStatus(engine=name, ok=False, count=0, note=(
-                f"timed out after {limit[0]:.0f}s ({limit[1]}): the engine or its queue was too slow; "
-                f"the others carried the query; its run goes on: the same search asked again gets its answer "
-                f"from the cache"))
+                f"timed out after {limit[0]:.0f}s ({limit[1]}): the engine or its queue was too slow; its run "
+                f"goes on: the same search asked again gets its answer from the cache"))
         elif answer is _QUEUED:
             log.info("engine %s: still queued for %r when the others were done", name, query)
             # engines._unsent_cut gives back a turn that has not come by the deadline: "its run goes on"
             # promised a cached answer such runs never sent (review 2026-11-30)
             hits, status = [], EngineStatus(engine=name, ok=False, count=0, note=(
                 f"still queued: its turn behind other searches of {name} had not come "
-                f"{config.SEARCH_QUEUE_GRACE_S}s after the other engines answered (SEARCH_QUEUE_GRACE_S); the "
-                f"others carried the query; its run waits on until SEARCH_ENGINE_DEADLINE_S: when its turn comes "
-                f"by then, the same search asked again gets its answer from the cache, else it is not sent"))
+                f"{config.SEARCH_QUEUE_GRACE_S}s after the other engines answered (SEARCH_QUEUE_GRACE_S); if it "
+                f"comes within SEARCH_ENGINE_DEADLINE_S, the same search asked again answers from the cache"))
         else:
             hits, status = answer
             if limit is not None and rw.notes:
@@ -945,12 +966,17 @@ async def search(rt, query, lang=None, region=None, engines_arg=None, max_result
     # names only: why each engine did not answer is in its status already
     empty = [s.engine for s in statuses if s.ok and s.engine not in kept]
     failed = [s.engine for s in statuses if not s.ok]
-    left = [s.engine for s in (*unknown, *skipped)]
+    # the advice once, not in every engine's note: an eight-search call
+    # repeated it per engine and per search (fresh-agent trial 2026-12-06)
+    queued = [s.engine for s in statuses if not s.ok and s.note.startswith(_QUEUE_NOTES)]
+    left = [s.engine for s in (*unknown, *skipped) if not s.note.startswith(_WORD_LIMIT)]
     reply = SearchReply(
         query=query, lang=lang, region=region, results=merged, engines=[*statuses, *unknown, *skipped],
         summary=f"{len(merged)} results from {', '.join(answered) or 'no engine'}"
                 + (f"; nothing found by {', '.join(empty)}" if empty else "")
                 + (f"; no answer from {', '.join(failed)} (see engines)" if failed else "")
+                + (f"; {', '.join(queued)} had no turn in time (spacing): the others carried the query; ask "
+                   f"again later or with fewer searches" if queued else "")
                 + (f"; left out: {', '.join(left)} (see engines)" if left else "")
                 + (f"; searched as {dork!r} on the web engines" if dork != query else "")
                 + "".join(f"; {n}" for n in notes),
@@ -1260,6 +1286,11 @@ def _unknown(config, name):
                         note=f"no engine or set named {name!r}; {hint} engines_status lists them all")
 
 
+# no count of the query's words in the note: chinese counts a word per two
+# characters, and "6 words" for five terms read as a miscount (trial 2026-10-30)
+_WORD_LIMIT = "not asked: it finds only pages holding every word, so only queries of at most"
+
+
 def _left_out(config, names, named, query):
     """(the engines to ask, [EngineStatus] of those left out): the site
     engines past SITE_ENGINES_PER_SEARCH, and an engine with MAX_WORDS
@@ -1273,10 +1304,9 @@ def _left_out(config, names, named, query):
     for e in names:
         limit = getattr(engines.MODULES.get(e), "MAX_WORDS", None)
         if limit and words > limit and e not in named:
-            # no count in the note: chinese counts a word per two characters,
-            # and "6 words" for five terms read as a miscount (trial 2026-10-30)
-            skipped.append(EngineStatus(engine=e, ok=False, count=0, note=(
-                f"query too long: it finds only pages holding every word; name it with at most {limit} words")))
+            # short, and kept out of the summary (_WORD_LIMIT): its longer note came with nearly
+            # every query of a call and read as noise (fresh-agent trial 2026-12-06)
+            skipped.append(EngineStatus(engine=e, ok=False, count=0, note=f"{_WORD_LIMIT} {limit} words"))
     out = {s.engine for s in skipped}
     return [e for e in names if e not in out], skipped
 

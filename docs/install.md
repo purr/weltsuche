@@ -45,7 +45,19 @@ setting commented out with its default; remove the `# ` to change one.
 
 the data folder: `~/.claude/plugins/data/weltsuche-weltsuche` for the plugin,
 `~/.local/share/weltsuche` for uvx, `data/` for a checkout; `--data DIR`
-picks another.
+picks another. `--set KEY=VALUE` (before the command, the value as json:
+`--set TORRENTS_AND_ONION=true`) sets one key for that run, over config.py.
+
+the server also keeps its tool list there, in `tools.json`, and answers
+claude code's first requests from it while the rest of weltsuche loads, so
+the tools are there in the session's first turn. the first session after
+an update or a change to config.py loads everything before it answers,
+and writes the file again once it has.
+
+torrents, the onion engines and onion pages are off by default. the plugin
+has its own setting for them, "torrents and onion" in claude code's
+`/config`; it reaches the server as `--set TORRENTS_AND_ONION=...` and wins
+over config.py. elsewhere, set `TORRENTS_AND_ONION = True` in config.py.
 
 no account or api key is needed. three keys are optional:
 `MARGINALIA_API_KEY`, `SEMANTICSCHOLAR_API_KEY`, `OPENALEX_API_KEY`.
@@ -55,7 +67,7 @@ no account or api key is needed. three keys are optional:
 ```sh
 uv run python -m weltsuche search "拓品 DX5 II 评测" --lang zh
 uv run python -m weltsuche fetch https://example.com --focus "domain"
-uv run python -m weltsuche call research '{"queries": [{"query": "uv workspaces"}], "read": 2}'
+uv run python -m weltsuche call search '{"queries": [{"query": "uv workspaces"}], "read": 2}'
 uv run python -m weltsuche status
 uv run python -m weltsuche check
 ```
@@ -67,11 +79,11 @@ tests: `uv run pytest` (offline). lint: `uvx ruff@0.17.6 check`.
 a search, as claude sends it and gets it back (cut):
 
 ```json
-{"query": "rust async runtime", "engines": ["crates", "wikipedia"], "max_results": 4}
+{"queries": [{"query": "rust async runtime", "engines": ["crates", "wikipedia"], "max_results": 4}], "read": 0}
 ```
 
 ```json
-{"query":"rust async runtime","lang":"en","region":"us","results":[{"title":"tokio","url":"https://crates.io/crates/tokio","snippet":"An event-driven, non-blocking I/O platform ... · v1.54.1 · 334,982,612 downloads in 90 days","engines":["crates"]}, ...],"engines":[{"engine":"crates","ok":true,"count":10},{"engine":"wikipedia","ok":true,"count":10}],"summary":"4 results from crates, wikipedia"}
+{"searches":[{"query":"rust async runtime","lang":"en","region":"us","results":[{"title":"tokio","url":"https://crates.io/crates/tokio","snippet":"An event-driven, non-blocking I/O platform ... · v1.54.1 · 334,982,612 downloads in 90 days","engines":["crates"]}, ...],"engines":[{"engine":"crates","ok":true,"count":10},{"engine":"wikipedia","ok":true,"count":10}],"summary":"4 results from crates, wikipedia"}],"pages":[],"summary":"1 searches, 4 results; none read (read=0)"}
 ```
 
 ## if something does not work
@@ -82,4 +94,4 @@ a search, as claude sends it and gets it back (cut):
 | `uv: command not found` | open a new terminal and restart claude code |
 | a page comes back with `error` | its `tried` lists every route and why it failed |
 | engines `resting` | a rate limit or captcha; they come back by themselves (`status` lists them) |
-| anything else | `weltsuche.log` in the data folder has every request, error and call time |
+| anything else | `weltsuche.log` in the data folder has every request, error and call time; `weltsuche.log.1` the 5 mb before |

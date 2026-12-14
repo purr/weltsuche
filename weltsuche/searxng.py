@@ -18,13 +18,15 @@ time does not rest.
 
 import asyncio
 import logging
+import math
+import re
 from urllib.parse import urlsplit
 
 from curl_cffi.requests.exceptions import RequestException
 from selectolax.parser import HTMLParser
 
 from . import frontends, net
-from .engines.common import ParseError, clean_hits, looks_relevant, text
+from .engines.common import ParseError, clean_hits, hit_shows, looks_relevant, text, wanted_tokens
 from .models import EngineStatus
 from .text import decode_html
 
@@ -38,6 +40,18 @@ KEEP_S = 86400
 # an instance is asked only with this many seconds of the search left
 MIN_LEFT_S = 5
 SESSION = "searxng"
+# an instance's best hit names at least this share of the query's terms
+# (query_tokens). search.hbubli.cc answered a 13-word query for its first
+# word alone (penny.de, a fishing shop), and one generic word on one page
+# ("first") cleared looks_relevant's bar of two (2026-12-09). the share
+# binds from 11 terms on; below that it asks no more than looks_relevant.
+# of 906 cached web-engine lists for queries of 9 terms or more, 8 fell
+# below it (2026-12-09)
+SHARE_SHOWN = 0.2
+# the alternatives after the first of an OR group are no terms a page has to
+# name, as a -word is not (wanted_tokens): counted, they refused on-topic
+# answers to "bosch (noise OR rattle OR ...)" (review 2026-12-09)
+_OR_TAIL = re.compile(r'(?:\s+OR\s+(?:"[^"]*"|\S+))+')
 # an instance's results page or json; a third party's answer is read no
 # further (security review 2026-12-01)
 SEARCH_MAX_BYTES = 4_000_000
@@ -233,6 +247,12 @@ async def search(rt, query, lang, region, n, time_range, budget):
             hits = await _ask(rt, instance, query, lang, region, time_range, n, left)
             if not looks_relevant(query, hits):
                 raise _Refused(f"refused: a decoy, {len(hits)} results of which none mentions the query")
+            terms, named = len(wanted_tokens(_OR_TAIL.sub("", query))), wanted_tokens(query)
+            best = max((hit_shows(named, h) for h in hits), default=0)
+            # this query's answer was weak, the instance may answer the next one well: it does
+            # not rest 6 h for it, as it does for a decoy that names no query word (review 2026-12-09)
+            if hits and best < math.ceil(terms * SHARE_SHOWN):
+                raise _Refused(f"refused: its best result names {best} of the query's {terms} terms", park=False)
         except _Refused as e:
             log.info("searxng: %s: %s", instance, e)
             if not e.park:

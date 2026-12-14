@@ -23,6 +23,7 @@ import io
 import logging
 import os
 import platform
+import re
 import struct
 import sys
 import threading
@@ -34,6 +35,8 @@ from types import SimpleNamespace
 
 from curl_cffi import requests as curl_requests
 from curl_cffi.requests.exceptions import RequestException
+
+from . import state
 
 log = logging.getLogger("weltsuche.ocr")
 
@@ -95,6 +98,8 @@ MODEL_URL = "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/o
 # of the caller's time left: both models came in 2 to 3 s (2026-11-28)
 DOWNLOAD_MAX_S = 60
 DOWNLOAD_MIN_LEFT_S = 10
+# the file a model downloads into before it takes its name (_download)
+_PART = re.compile(r"\..+\.onnx\.\d+\.part")
 
 _PACKAGES = ("onnxruntime", "rapidocr", "numpy", "PIL", "cv2")
 _IMAGE_FORMATS = {"PNG", "JPEG", "MPO", "WEBP", "TIFF", "GIF", "BMP"}
@@ -230,6 +235,8 @@ def _extra_model(label, ends):
     with _DOWNLOAD:
         if path in _CHECKED:
             return path, ""
+        # before the download too: a kill mid-download left its .part until a later download got through (2026-12-11)
+        _drop_stale_parts(_FOLDER)
         if path.is_file() and path.stat().st_size == size and _sha256(path) == sha:
             _CHECKED.add(path)
             return path, ""
@@ -244,6 +251,20 @@ def _extra_model(label, ends):
         log.info("ocr: downloaded the %s recognizer (%.1f mb, sha256 checked) from %s", label, size / 1e6, url)
         _CHECKED.add(path)
         return path, ""
+
+
+def _drop_stale_parts(folder):
+    """remove the .part files of model downloads a kill cut short, older
+    than state.STALE_TMP_S."""
+    # a kill mid-download kept its .part beside the models for good (2026-12-10)
+    for part in folder.glob(".*.part"):
+        try:
+            if _PART.fullmatch(part.name) and state.own_child(folder, part) and part.is_file() and state.stale(part):
+                part.unlink()
+        except FileNotFoundError:
+            continue  # another process removed it first
+        except OSError as e:
+            log.info("ocr: could not remove the stale %s (%s); a later start tries again", part.name, e)
 
 
 def _download(url, path, sha, size, timeout_s):

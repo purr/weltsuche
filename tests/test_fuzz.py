@@ -362,7 +362,7 @@ _ENGINE_PAGES = {"naver": ["engines/naver-web.html"], "naver_blog": ["engines/na
                  "reddit": ["redlib/search.html", "redlib/search_week.html"]}
 # searches that go through the real browser or tor; their parsers are fed
 # directly below
-_NOT_THROUGH_HTTP = {"amazon", "ahmia", "darksearch", "notevil"}
+_NOT_THROUGH_HTTP = {"amazon", "vimeo", "ahmia", "darksearch", "notevil"}
 
 
 class _Resp:
@@ -526,16 +526,19 @@ _SITE_HTML = [
     (s_reddit.reddit_listing, "sites/reddit-post.html"),
     (s_reddit.reddit_more_posts, "sites/reddit-post.html"),
     (lambda h: s_tiktok.tiktok_text(s_tiktok.tiktok_scope(h)), "sites/tiktok-video.html"),
+    (lambda h: s_tiktok.tiktok_caption_track(s_tiktok.tiktok_scope(h)), "sites/tiktok-video.html"),
+    (s_tiktok.vtt_transcript, None),
     (s_youtube.youtube_listing, "sites/youtube-channel.html"),
     (s_youtube._transcript, None),
     (s_weibo._weibo_text, None),
 ]
 _SITE_HTML_IDS = ["json_scripts", "meta", "meta_post", "instagram_profile", "threads_profile", "linkedin_job_text",
                   "linkedin_job_cards", "quora_answers", "reddit_check", "reddit_answer", "reddit_thread", "reddit_more",
-                  "reddit_listing", "reddit_more_posts", "tiktok", "youtube_listing", "youtube_transcript", "weibo_text"]
-# reddit_answer and _transcript say a changed shape with ValueError, which
-# their callers turn into the reply's error
-_SITE_RAISES = {s_reddit.reddit_answer: ValueError, s_youtube._transcript: ValueError}
+                  "reddit_listing", "reddit_more_posts", "tiktok", "tiktok_caption_track", "vtt_transcript", "youtube_listing", "youtube_transcript", "weibo_text"]
+# reddit_answer and the transcript readers say a changed shape with
+# ValueError, which their callers turn into the reply's error
+_SITE_RAISES = {s_reddit.reddit_answer: ValueError, s_youtube._transcript: ValueError,
+                s_tiktok.vtt_transcript: ValueError}
 
 
 @pytest.mark.parametrize("i", range(len(_SITE_HTML)), ids=_SITE_HTML_IDS)
@@ -915,8 +918,6 @@ def test_dorks(rng):
             dorks.rewrite(q, engine)
             dorks.translate(q, engine)
         dorks.filters(q)
-        dorks.explain(q, limit=5)
-        dorks.describe(q, engines_[:4])
     check(one, dork_queries(rng))
 
 

@@ -1,7 +1,7 @@
 {
   "name": "weltsuche",
   "version": "0.3.0",
-  "description": "multilingual web search and page reading in 23 tools: google, bing, baidu, yandex, naver, duckduckgo, brave and wikipedia per language and region, code, packages, developer communities, papers with their open full text, medical and legal databases, news, video, images, books, shops and price comparison, pages read with a browser fingerprint, reddit, x, youtube transcripts, instagram, tiktok, threads, bluesky, telegram and stack exchange through their apis, embeds or public frontends, documents on web servers, repositories, maps and flights, and the api calls a page makes, captured for replay",
+  "description": "multilingual web search and page reading in 20 tools: google, bing, baidu, yandex, naver, duckduckgo, brave and wikipedia per language and region, code, packages, developer communities, papers with their open full text, medical and legal databases, news, video, images, books, shops and price comparison, pages read with a browser fingerprint, reddit, x, youtube transcripts, instagram, tiktok, threads, bluesky, telegram and stack exchange through their apis, embeds or public frontends, documents on web servers, repositories, maps and flights, the api calls a page makes, captured for replay, pages clicked through in a real browser, and files downloaded with aria2c (torrents and onion search when switched on)",
   "author": {
     "name": "weltsuche"
   },
@@ -9,14 +9,22 @@
   "repository": "https://github.com/purr/weltsuche",
   "license": "MIT",
   "keywords": ["search", "multilingual", "research", "mcp", "reddit", "youtube"],
+  "userConfig": {
+    "torrents_and_onion": {
+      "type": "boolean",
+      "title": "torrents and onion",
+      "description": "torrent and magnet downloads, the torrents and onion search engines, and onion pages read through tor. torrent peers see your ip address. off by default",
+      "default": false
+    }
+  },
   "mcpServers": {
     "weltsuche": {
       "type": "stdio",
-      "alwaysLoad": true,
       "command": "uv",
       "args": [
         "run", "--directory", "${CLAUDE_PLUGIN_ROOT}", "--frozen", "--no-dev", "--quiet",
-        "python", "-m", "weltsuche", "--data", "${CLAUDE_PLUGIN_DATA}", "serve"
+        "python", "-m", "weltsuche", "--data", "${CLAUDE_PLUGIN_DATA}",
+        "--set", "TORRENTS_AND_ONION=${user_config.torrents_and_onion}", "serve"
       ],
       "env": {
         "UV_PROJECT_ENVIRONMENT": "${CLAUDE_PLUGIN_DATA}/venv"

@@ -11,11 +11,11 @@ where: "inside" is weltsuche itself; "inside, opt-in" is off by default because 
 
 ## state of the working tree
 
-the sweeps of 2026-11-24 found 8 registered tools and the modules below unregistered. on 2026-11-25 `server.build` registered 21 tools, on 2026-11-26 23:
+the sweeps of 2026-11-24 found 8 registered tools and the modules below unregistered. on 2026-11-25 `server.build` registered 21 tools, on 2026-11-26 23. on 2026-12-05 search_many and research merged into `search` (`queries`, `read`) and fetch_many into `fetch` (`requests`); with download, downloads and the three browse tools that made 25, and on 2026-12-09 download(action), browse(action), crawl as links' depth and the removed dorks made 20 (docs/knowledge.md, decisions). the list as of 2026-12-05:
 
 | tools | module | state on 2026-11-28 |
 |---|---|---|
-| search, search_many, research, fetch, fetch_many, links, flights, engines_status | search.py, research.py, fetch.py, links.py, flights.py | registered |
+| search, fetch, links, flights, engines_status | search.py, research.py, fetch.py, links.py, flights.py | registered |
 | find_files, crawl | files.py, crawl.py | registered |
 | site_search | sitesearch/ (a package since 2026-11-26) | registered |
 | dork_search, dorks | dorks.py, skills/weltsuche/dorks.md | registered; search rewrites each engine's operators through `dorks.rewrite` |
@@ -36,7 +36,7 @@ the sweeps of 2026-11-24 found 8 registered tools and the modules below unregist
 - DNS: archive.ph was NXDOMAIN through two resolvers (9.9.9.9 among them) while 1.1.1.1 and 8.8.8.8 returned addresses; archive.today resolved.
 - venv: curl_cffi 0.16.3, camoufox 0.5.9, playwright 1.62.0, mcp 1.30.0, trafilatura 2.2.0, selectolax 0.4.13, pypdf 6.19.0, pydantic 2.13.5. Python 3.14 with SQLite 3.50: an FTS5 table with the trigram tokenizer answered a substring MATCH.
 - camoufox's browser download takes 2.41 GB under `%LOCALAPPDATA%\camoufox` (camoufox/pkgman.py sets `INSTALL_DIR` from platformdirs' `user_cache_dir`); browser.py said "about 100 mb" (status 2026-11-27: it says about 1.3 gb to download and 2.4 gb on disk).
-- read in the code: `Hit` has no date field (models.py); research splits `PAGES_BUDGET_CHARS` (78,000) evenly over the pages it reads; `fetch._focus` ranks passages by how many focus words they contain; `browser._Tab` keeps main-frame document responses only; server.py imported none of the new modules then (it registers them since, see the table); `ENGINES_BY_LANG` has rows for `*`, zh, ru, ko, cs and sk; the yahoo engine sends Japanese queries to search.yahoo.com (Bing's index).
+- read in the code: `Hit` has no date field (models.py); research splits `PAGES_BUDGET_CHARS` (78,000 then, 120,000 since 2026-12-09) evenly over the pages it reads; `fetch._focus` ranks passages by how many focus words they contain; `browser._Tab` keeps main-frame document responses only; server.py imported none of the new modules then (it registers them since, see the table); `ENGINES_BY_LANG` has rows for `*`, zh, ru, ko, cs and sk; the yahoo engine sends Japanese queries to search.yahoo.com (Bing's index).
 
 everything else comes from the sweeps.
 
@@ -90,7 +90,7 @@ effort: S each. where: inside (engines/grepapp.py, repo/, engines/openalex.py, n
 
 #### 4. search engines for social posts, videos and podcasts
 
-status 2026-11-26: videos done: the `youtube` engine (innertube's search, the web client) and `bilibili` (warm session, search.bilibili.com as the referer) in the `video` set, bilibili for zh. open: the social search (bluesky, mastodon, lemmy, hacker news comments, pullpush), niconico and the other video sources, podcasts, broadcasters, the nitter health list.
+status 2026-11-26: videos done: the `youtube` engine (innertube's search, the web client) and `bilibili` (warm session, search.bilibili.com as the referer) in the `video` set, bilibili for zh. open: the social search (bluesky, mastodon, lemmy, hacker news comments, pullpush), niconico and the other video sources, podcasts, broadcasters, the nitter health list. 2026-12-05: the `social` set (bluesky, lemmy, mastodon tags) and niconico, dailymotion, sepiasearch, odysee, rumble, vimeo, bitchute and brighteon in `video` are built; hacker news comments, pullpush, podcasts, broadcasters and the nitter health list stay open.
 
 why: sites/ reads Reddit, X, YouTube, Instagram, TikTok, Threads, Bluesky, Telegram, Mastodon and Bilibili by URL, but finding the posts depends on `site:` dorks through web engines, which index social posts late and thinly.
 
@@ -304,7 +304,7 @@ effort: S-M (configuration and a README, little code). where: separate MCP (its 
 
 #### 16. passage selection and reply budgets
 
-why: `fetch._focus` ranks passages by how many focus words they contain, then by occurrences, so on a long page boilerplate full of common words ranks high. research gives each page the same share (78,000 characters divided by the pages read, 800 to 6,000 each), so one dense page gets as much as five thin ones. there is no outline view, no way to continue a research call without searching again, and a page read earlier in the session is read again.
+why: `fetch._focus` ranks passages by how many focus words they contain, then by occurrences, so on a long page boilerplate full of common words ranks high. research gives each page the same share (78,000 characters divided by the pages read, 800 to 6,000 each; 120,000 and up to 12,000 since 2026-12-09), so one dense page gets as much as five thin ones. there is no outline view, no way to continue a research call without searching again, and a page read earlier in the session is read again.
 
 how:
 - BM25 over the page's own passages (k1 about 1.2, b about 0.75, IDF from the page, CJK as character bigrams), with no new dependency. keep tables and code among the candidates: Jina's read_url removes them before ranking, which makes numbers in tables unreachable.
@@ -326,7 +326,7 @@ how:
 - dedupe beyond the URL: title token-set similarity of 0.92 or more (rapidfuzz is not installed; a token-set ratio over `engines.common.query_tokens`, or difflib, does it), country TLDs collapsed (bbc.co.uk = bbc.com), http and https and AMP variants merged.
 - an off-topic guard relative to the other engines: drop an engine's whole bucket when almost none of its hits mention query words beyond the first while the other engines' hits do, and report it as gated off_topic, not as resting.
 - a score with visible parts per hit (wigolo's evidence_score): fused rank, engine consensus, query words in title or snippet, recency, a domain prior; one line saying why; hits without any query word flagged as junk.
-- a tie-breaker after the fusion (ddgs' SimpleFilterRanker): query tokens in title and body, then title only, then body only, then neither.
+- a tie-breaker after the fusion (ddgs' SimpleFilterRanker): query tokens in title and body, then title only, then body only, then neither. built 2026-12-09 in a simpler form: a tie goes to the hit that shows more of the query's terms (`hit_shows`, knowledge.md).
 - research.pick after Jina's DeepSearch guide: score = fused rank x (1 + 0.3 log(frequency across searches)) x path-depth decay x a penalty for gated and paywalled hosts, with round-robin as the tie-breaker so every language still gets read; `per_site` stays.
 - `pages=1-5` on search for engines that page, fetched concurrently and merged (mcp-searxng); page 2 goes out through the same profile and session as page 1 (4get's next-page tokens).
 - keep Brave's discussions cluster as hits tagged forum, and several snippets per hit instead of the longest [whether search.brave.com's HTML carries every block: unverified].
@@ -525,6 +525,47 @@ what each one can set, checked against postman-echo.com/headers and a local sock
 neither source has telemetry (searched for telemetry, analytics, sentry and posthog); Obscura's stealth mode blocks tracker hosts. GitHub and OSV list no advisories for either. servo-fetch's python wheel (cp311-abi3-win_amd64) panics on Windows with `egl function was not loaded`: it ships `_native.pyd` without the `libEGL.dll` and `libGLESv2.dll` that the cli zip carries (servo-fetch PR #25 bundled them in the zip only). with the zip's folder on the dll path the wheel rendered example.com in 1.1 s.
 
 verdict: neither becomes a rung for now. on pages without a wall neither is faster than a warm camoufox, and on the first pass they missed 4 and 3 of the 6 javascript apps that camoufox read. they save memory (Obscura's median peak is about a tenth of camoufox's) and camoufox's 25 s first start, but camoufox stays for the walls, so a rung adds a second engine instead of replacing one. if memory becomes the limit, Obscura is the one to wire: Apache-2.0, 37k stars, commits every day, real socks5h, and `obscura serve` with playwright's `connect_over_cdp` (playwright already comes with camoufox) gives status, final url, cookies and html. it would sit behind a config switch for hosts without a known wall and hand thin text or a challenge on to camoufox. the binary would come from the GitHub release, its sha256 checked against the asset digest in the releases API (Obscura publishes no .sha256 files; servo-fetch does).
+
+## downloads, p2p, more video sources and browsing (planned 2026-12-04)
+
+built 2026-12-04: the `tiktok` engine with transcripts on fetch, the `torrents` set (knaben, apibay, torrentscsv, bitsearch), and `download`/`downloads` on aria2c (downloads.py, docs/reference.md). the rest, in build order. each item was checked live on 2026-12-04 unless it says otherwise.
+
+### managed downloads with aria2c (built 2026-12-04)
+
+seen live 2026-12-04 with the windows build: aria2c downloaded and checked in 1 s on first use, a debian netinst magnet's file list in 2 to 6 s with the three open trackers, 6 mb/s, a torrent past DOWNLOAD_MAX_MB held before any byte, pause and resume, a stopped download resumed by a second runtime from its partial file (3.0 mb, then on).
+
+the other aria2 mcp servers, read 2026-12-04 (github search "aria2 mcp server"): iavjkae/aria2-mcp, kinmeic/aria2-mcp, Ampiso4/aria2-mcp-server, CoconutHR/aria2-mcp-server and AlbedoFire/aria2c-mcp are thin wrappers over aria2's json-rpc that want a daemon started by hand (Ampiso4's and AlbedoFire's start one). Neko-Yukari/aria2-mcp starts its own detached daemon shared by every client (rpc.json with port and secret, a startup lock, --save-session), strips proxy variables from aria2c's environment and refuses urls with a login in them: weltsuche took the last two. nicholaswilde/aria2-mcp-rs (rust) checks for stalled downloads and low disk space and adds trackers to a stalled torrent (src/aria2/recovery.rs); weltsuche checks the free space before a download starts and gives every torrent the open trackers from the start. none of them downloads aria2c itself, picks a torrent's files before its content, or caps a download's size.
+
+
+what: a `download` tool that takes an http(s) url, a magnet link or a .torrent address, and a `downloads` tool that lists, pauses, resumes and removes them, with progress, the files and their sha256 once done. a magnet's file list (BEP 9 metadata) comes first, so the caller can see the files and pick them (`select-file`) before any byte of content.
+
+how:
+- aria2c as weltsuche's child, the way tor.py runs tor: downloaded on first use and checked against a pinned sha256. windows x86_64: the official `aria2-1.37.0-win-64bit-build1.zip` from github.com/aria2/aria2 releases, 2,475,379 bytes, sha256 `67d015301eef0b612191212d564c5bb0a14b5b9c4796b76454276a4d28d9b288` (measured twice, 2026-12-04). linux: the musl static builds of github.com/abcfy2/aria2-static-build 1.37.0 (x86_64 sha256 `e0a09b12ef67f35f8a8e4fdddbec851d235b7c31da549d0578bff459032b499a`, aarch64 `0c681a89a40e0f82d1f5137608e86257eb0af201459c002941ea098f2b8c26b6`, github's asset digests). macos has no binary to pin: aria2c on PATH (homebrew), else an error that names `brew install aria2`.
+- json-rpc on a free loopback port with a random `--rpc-secret`, through its own curl session (net.py refuses loopback). started on first use, stopped after an idle time and with weltsuche (proc.child_options).
+- defaults: `--seed-time=0` (no upload once a download is complete, a setting turns seeding on), `--max-overall-upload-limit`, `--bt-stop-timeout` for dead swarms, `--file-allocation=none`, `-x`/`-s` connections per server for http. dht needs an entry point on a fresh start (`--dht-entry-point=dht.transmissionbt.com:6881`: without it the metadata stalled 80 s).
+- files go to downloads/ in the data folder, one folder per download, a size cap from config, never opened or run; executables and double extensions in a media torrent are flagged in the reply.
+- http(s) urls are vetted as fetch vets them before aria2c gets them; aria2c's own redirects are not vetted (a limit to name in the docs).
+- the docs say that peers see the caller's ip address and that bittorrent never goes through weltsuche's tor (the tor project: trackers use udp, clients put the real address into their messages).
+
+### soulseek (not built, decided 2026-12-04)
+
+what: search the soulseek network and download from it with no setup. not built: a client without an account of its user's own is against the network's rules (below), and an optional slskd route that needs setup was not wanted.
+
+how: a soulseek client needs an account; the server creates one on the first login with an unused name. the network's rules (slsknet.org/news/node/681, read 2026-12-04) keep "automated clients (robot/bot)" and scripts that do not implement the full client (chat, search, wishlist, download, upload, privileges) off the service and tolerate alternative clients that do; r/Soulseek reported a wave of agent accounts on 2026-11-25. the route that fits: talk to a full client the user runs with their own account, slskd's http api (agpl-3.0, a separate process; port 5030), configured in config.py. licence: aioslsk (pure python, 1.7.2 of 2026-11-17) is gpl-3.0, so importing it into this mit project is out.
+
+### more video and social engines
+
+built 2026-12-05: engines niconico, dailymotion, sepiasearch, odysee, rumble, bitchute and brighteon in the `video` set (niconico for ja, bilibili for zh), each live-checked with two queries. rumble's search page answered a chrome fingerprint that day. vimeo joined the `video` set the same day (the anonymous jwt of `vimeo.com/_next/viewer`, `site:vimeo.com` when cloudflare walls it), and bluesky, lemmy and mastodon tags form the `social` set.
+
+keyless json apis that answered "linux" on 2026-12-04: niconico (`snapshot.search.nicovideo.jp/api/v2/snapshot/video/contents/search`, `_context` any client name), dailymotion (`api.dailymotion.com/videos?search=`), peertube through sepiasearch (`sepiasearch.org/api/v1/search/videos`), odysee (`lighthouse.odysee.tv/search`, hit `odysee.com/<channel>/<name>`), bitchute (`POST api.bitchute.com/api/beta/search/videos` with `Origin: https://www.bitchute.com`), brighteon (`www.brighteon.com/api-v3/search`), lemmy (`/api/v3/search`), mastodon tags (`/api/v1/timelines/tag/<tag>`), bluesky (`api.bsky.app/xrpc/app.bsky.feed.searchPosts`; public.api.bsky.app answered 403). walled: rumble and vimeo (challenge pages), truth social (login).
+
+### browsing tools
+
+built 2026-12-05 as three tools, browse_open, browse_act (view and tabs are actions) and browse_close, so the tool list grows by three, not five. live: wikipedia search filled and submitted, a link followed, back, a screenshot, a stale ref refused, 127.0.0.1 refused, github's password field refused, 25 cookies handed to http_request.
+
+what: `browse_open`, `browse_act`, `browse_view`, `browse_tabs`, `browse_close` on the camoufox browser weltsuche has: a page as playwright's aria snapshot (`locator.aria_snapshot(mode="ai")`, playwright 1.59+) with element refs, steps by ref (click, fill, type, press, select, scroll, back, wait), the session's cookies handed to http_request at the end.
+
+how (measured with weltsuche's venv, playwright 1.62.0 and camoufox 0.5.9, 2026-12-04): the snapshot works under camoufox (64 ms, 1,937 characters for 20 list items); `page.locator("aria-ref=e8")` resolves a ref (not public api in 1.62; `get_by_ref` came in 1.64, past camoufox's `playwright<1.63` pin). refs restart with each document, so each carries a generation (`g4:e8`) and an old one is refused at once. limits from config: sessions, tabs, idle time, action and navigation timeouts. every request and redirect vetted through `context.route`, downloads to the quarantine folder, password fields refused unless a setting allows them, captcha frames reported and never touched.
 
 ## lightpanda
 

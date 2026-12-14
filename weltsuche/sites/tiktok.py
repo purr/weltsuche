@@ -1,15 +1,19 @@
 """tiktok: the data its pages carry, and its oembed."""
 
 import asyncio
+import html
 import re
 from urllib.parse import quote, urlsplit
 
-from .. import jsonshape
-from .common import ApiError, _html, _iso, _json, _n, api_page, data_page
+from curl_cffi.requests.exceptions import RequestException
+
+from .. import jsonshape, net
+from .common import ApiError, _html, _iso, _json, _n, _text, api_page, data_page, timed_paragraphs
 
 
 _TIKTOK_VIDEO = re.compile(r"^/@([^/]+)/(?:video|photo)/(\d+)")
 _TIKTOK_PROFILE = re.compile(r"^/@([^/]+)/?$")
+_VTT_CUE = re.compile(r"^(?:(\d+):)?(\d+):(\d+(?:\.\d+)?)\s+-->")
 
 
 def _tiktok_video(parts):
@@ -65,6 +69,44 @@ def tiktok_text(scope):
     raise ApiError("the page carries no video or profile data")
 
 
+def tiktok_caption_track(scope):
+    """(webvtt url, language) of a video's caption track in the language
+    spoken in it, else its first; None without one. tiktok writes these
+    itself (whisper, its "Version" field said, 2026-12-04)."""
+    def obj(value):
+        return value if isinstance(value, dict) else {}
+
+    # every level checked: a string where an object belongs lost the caption, author and counts read before it
+    video = obj(obj(obj(obj(scope.get("webapp.video-detail")).get("itemInfo")).get("itemStruct")).get("video"))
+    infos = video.get("subtitleInfos")
+    tracks = [t for t in infos if isinstance(t, dict) and isinstance(t.get("Url"), str)
+              and t["Url"].startswith("https://")] if isinstance(infos, list) else []
+    if not tracks:
+        return None
+    spoken = obj(obj(video.get("claInfo")).get("originalLanguageInfo")).get("language")
+    track = next((t for t in tracks if t.get("LanguageCodeName") == spoken), tracks[0])
+    return track["Url"], track.get("LanguageCodeName") or "?"
+
+
+def vtt_transcript(vtt):
+    """webvtt as timed paragraphs; ValueError when the answer is not webvtt."""
+    if not vtt.lstrip(chr(0xFEFF)).startswith("WEBVTT"):
+        raise ValueError(f"not webvtt: {vtt[:40]!r}")
+    cues, start, lines = [], None, []
+    for line in [*vtt.splitlines(), ""]:
+        m = _VTT_CUE.match(line)
+        if m:
+            start, lines = int(m.group(1) or 0) * 3600 + int(m.group(2)) * 60 + float(m.group(3)), []
+        elif line.strip() and start is not None:
+            # webvtt escapes & < > and carries <c>, <v> and timestamp tags in a cue
+            lines.append(html.unescape(re.sub(r"<[^>]*>", "", line)).strip())
+        elif start is not None:
+            if lines:
+                cues.append((start, " ".join(lines)))
+            start = None
+    return timed_paragraphs(cues)
+
+
 async def tiktok_page(rt, url, lang):
     """a tiktok video or profile from the data its page carries for its
     scripts: caption, author, counts, sound; a profile's bio and counts."""
@@ -75,9 +117,19 @@ async def tiktok_page(rt, url, lang):
         raise ApiError(f"http {status}", status)
     scope = await asyncio.to_thread(tiktok_scope, html)
     title, text, author, date = tiktok_text(scope)
-    return data_page(url, final, text, ["read from the data tiktok's page carries for its scripts; comments and a "
-                                        "profile's videos load by signed requests and are not included"],
-                     title=title, author=author, date=date, sitename="tiktok")
+    notes = ["read from the data tiktok's page carries for its scripts; comments and a profile's videos load by "
+             "signed requests and are not included"]
+    track = tiktok_caption_track(scope)
+    if track:
+        try:
+            transcript = vtt_transcript(await _text(rt, track[0], spaced=False))
+            text += f"\n\ntranscript ({track[1]}, tiktok's own captions):\n{transcript}"
+        except (RequestException, ApiError, ValueError) as e:
+            notes.append(f"the {track[1]} transcript could not be read "
+                         f"({net.describe(e) if isinstance(e, RequestException) else e})")
+    elif _tiktok_video(parts):
+        notes.append("the video has no captions on tiktok: no transcript")
+    return data_page(url, final, text, notes, title=title, author=author, date=date, sitename="tiktok")
 
 
 async def tiktok_oembed(rt, url, lang):

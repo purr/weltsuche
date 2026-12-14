@@ -11,7 +11,7 @@ layer, built in-process the way `python -m weltsuche serve` builds it.
     --difficulty D ...  only easy, medium, hard or obscure cases
     --smoke N           also N random smoke checks
     --data DIR          weltsuche's data directory (default: data/ in the checkout)
-    --timeout S         per-call timeout, seconds (default: weltsuche's own bound for the call + 30)
+    --timeout S         per-call timeout, seconds (default: the limits weltsuche's config sets for the call + 30)
     --json OUT          also write the full results to OUT
     --min-pass R        exit 1 below this pass rate (default 0.7)
     --fresh             ignore cache entries written before this run
@@ -55,6 +55,7 @@ from weltsuche import engines as engines_mod
 from weltsuche import research as research_mod
 from weltsuche import search as search_mod
 from weltsuche import settings
+from weltsuche.app import SharedLog
 from weltsuche.runtime import Runtime
 from weltsuche.server import build
 
@@ -68,7 +69,7 @@ EXPECT_KEYS = ("any", "all", "page_text", "hosts", "regex", "min_ok_pages")
 MAX_CALLS = 3
 MAX_READ = 8
 # tools whose replies carry read pages, for min_ok_pages
-PAGE_TOOLS = ("research", "search", "fetch", "fetch_many")
+PAGE_TOOLS = ("search", "fetch")
 # what weltsuche writes into a reply when it caught one of its own exceptions
 BUG_MARK = "a weltsuche bug"
 # a call that has not stopped this long after its timeout cancelled it is
@@ -244,7 +245,7 @@ def static_problems(case, seen):
             p.append(f"call {i}: needs tool (a string) and args (an object)")
             continue
         read = call["args"].get("read")
-        if call["tool"] in ("research", "search") and isinstance(read, int) and read > MAX_READ:
+        if call["tool"] == "search" and isinstance(read, int) and read > MAX_READ:
             p.append(f"call {i}: read={read}, at most {MAX_READ} in a case")
     expect = case.get("expect")
     if not isinstance(expect, dict) or not expect:
@@ -273,9 +274,9 @@ def static_problems(case, seen):
         if not isinstance(v, int) or isinstance(v, bool) or v < 0:
             p.append("expect.min_ok_pages: an integer >= 0")
         elif not reads:
-            p.append("expect.min_ok_pages needs a research, search (read > 0), fetch or fetch_many call")
+            p.append("expect.min_ok_pages needs a search (read > 0) or fetch call")
     if "page_text" in expect and not reads:
-        p.append("expect.page_text needs a research, search (read > 0), fetch or fetch_many call")
+        p.append("expect.page_text needs a search (read > 0) or fetch call")
     if not str(case.get("evidence_url", "")).startswith(("http://", "https://")):
         p.append("evidence_url: the http(s) page where the expected answer was seen")
     return p
@@ -360,12 +361,12 @@ def reply_text(out):
 
 def reply_data(tool, data):
     """a parsed reply as the checks read it: without the untrusted line (no
-    expectation should match the warning), and with the lists search_many and
-    fetch_many send under searches and pages taken out of their wrapper."""
+    expectation should match the warning), and with the list fetch sends
+    under pages taken out of its wrapper."""
     if not isinstance(data, dict) or "untrusted" not in data:
         return data
     rest = {k: v for k, v in data.items() if k != "untrusted"}
-    key = {"search_many": "searches", "fetch_many": "pages"}.get(tool)
+    key = {"fetch": "pages"}.get(tool)
     return rest[key] if key and set(rest) == {key} else rest
 
 
@@ -436,11 +437,7 @@ def call_summary(rec):
         return data["summary"]
     if isinstance(data, dict) and set(data) == {"error"}:
         return f"error: {data['error']}"
-    if tool == "fetch" and isinstance(data, dict):
-        if data.get("error"):
-            return f"error: {data['error']}"
-        return f"ok, {data.get('chars_total', 0)} chars" + (f" via {data['via']}" if data.get("via") else "")
-    if tool == "fetch_many" and isinstance(data, list):
+    if tool == "fetch" and isinstance(data, list):
         ok = sum(1 for p in data if isinstance(p, dict) and not p.get("error"))
         return f"{ok} of {len(data)} pages read"
     if tool == "links" and isinstance(data, dict):
@@ -483,13 +480,10 @@ def urls(node, out):
 
 
 def pages_of(tool, data):
-    """the pages a reply read: research (and search with read) list them,
-    fetch is one, fetch_many a list."""
-    if tool in ("research", "search") and isinstance(data, dict) and isinstance(data.get("pages"), list):
+    """the pages a reply read: search lists them under pages, fetch as its list."""
+    if tool == "search" and isinstance(data, dict) and isinstance(data.get("pages"), list):
         return [p for p in data["pages"] if isinstance(p, dict)]
-    if tool == "fetch" and isinstance(data, dict) and "url" in data:
-        return [data]
-    if tool == "fetch_many" and isinstance(data, list):
+    if tool == "fetch" and isinstance(data, list):
         return [p for p in data if isinstance(p, dict)]
     return []
 
@@ -623,12 +617,12 @@ def audit(tool, args, data, config):
     if isinstance(data, dict) and set(data) == {"error"}:
         return [] if str(data["error"]).strip() else ["an error reply without a message"]
     out = []
-    if tool == "research" or (tool == "search" and isinstance(data, dict) and "pages" in data):
-        queries = args.get("queries") if tool == "research" else [args]
+    if tool == "search":
+        queries = args.get("queries")
         queries = queries if isinstance(queries, list) else []
         searches = data.get("searches") if isinstance(data, dict) else None
         if not isinstance(searches, list):
-            return ["a research reply without searches"]
+            return ["a search reply without searches"]
         if len(searches) != len(queries):
             out.append(f"{len(queries)} queries asked, {len(searches)} searches answered")
         for i, s in enumerate(searches):
@@ -637,23 +631,10 @@ def audit(tool, args, data, config):
         for p in data.get("pages") or []:
             out += _audit_page(p)
         return out
-    if tool == "search":
-        return _audit_search(data, args, config, "search")
-    if tool == "search_many":
-        queries = args.get("queries") or []
-        if not isinstance(data, list):
-            return ["a search_many reply that is not a list"]
-        if len(data) != len(queries):
-            out.append(f"{len(queries)} queries asked, {len(data)} searches answered")
-        for i, s in enumerate(data):
-            out += _audit_search(s, queries[i] if i < len(queries) else {}, config, f"search {i + 1}")
-        return out
     if tool == "fetch":
-        return _audit_page(data)
-    if tool == "fetch_many":
         asked = args.get("requests") or []
         if not isinstance(data, list):
-            return ["a fetch_many reply that is not a list"]
+            return ["a fetch reply that is not a list"]
         if len(data) != len(asked):
             out.append(f"{len(asked)} urls asked, {len(data)} pages answered")
         for p in data:
@@ -706,14 +687,7 @@ def digest(tool, data):
             search_lines(s)
         for p in data.get("pages") or []:
             page_lines(p)
-    elif tool == "search" and isinstance(data, dict):
-        search_lines(data)
-    elif tool == "search_many" and isinstance(data, list):
-        for s in data:
-            search_lines(s)
-    elif tool == "fetch" and isinstance(data, dict):
-        page_lines(data)
-    elif tool == "fetch_many" and isinstance(data, list):
+    elif tool == "fetch" and isinstance(data, list):
         for p in data:
             page_lines(p)
     elif tool in ("links", "flights") and isinstance(data, dict):
@@ -791,21 +765,22 @@ def smoke_plan(rng, n, engine_names, set_names):
             engine = rng.choice(engine_names + set_names)
             lang = rng.choice(sorted(WORDS))
             query = " ".join(rng.sample(WORDS[lang], k=rng.choice((1, 1, 2))))
-            a = {"query": query, "lang": lang, "engines": [engine], "max_results": rng.choice((5, 10))}
+            q = {"query": query, "lang": lang, "engines": [engine], "max_results": rng.choice((5, 10))}
             if rng.random() < 0.15:
-                a["time"] = rng.choice(TIMES)
+                q["time"] = rng.choice(TIMES)
             if rng.random() < 0.1:
-                a["filetype"] = "pdf"
-            plan.append({"kind": kind, "label": f"{engine} x {lang} {query!r}", "tool": "search", "args": a})
+                q["filetype"] = "pdf"
+            plan.append({"kind": kind, "label": f"{engine} x {lang} {query!r}", "tool": "search",
+                         "args": {"queries": [q]}})
         elif kind == "fetch":
             group, url = rng.choice(URLS)
-            a = {"url": url}
+            r = {"url": url}
             if rng.random() < 0.25:
-                a["max_chars"] = rng.choice((800, 3000))
-            plan.append({"kind": kind, "label": f"{group} {url}", "tool": "fetch", "args": a})
+                r["max_chars"] = rng.choice((800, 3000))
+            plan.append({"kind": kind, "label": f"{group} {url}", "tool": "fetch", "args": {"requests": [r]}})
         elif kind == "fetch_many":
             picks = rng.sample(URLS, k=rng.choice((2, 3)))
-            plan.append({"kind": kind, "label": " + ".join(g for g, _ in picks), "tool": "fetch_many",
+            plan.append({"kind": kind, "label": " + ".join(g for g, _ in picks), "tool": "fetch",
                          "args": {"requests": [{"url": u} for _, u in picks]}})
         else:
             group, url = rng.choice(URLS)
@@ -822,16 +797,10 @@ def call_bound(tool, call_args, config):
     reading = float(config.FETCH_MANY_DEADLINE_S) + research_mod.REFOCUS_WAIT_S
     rounds = -(-max(1, len(call_args.get("queries") or [])) // search_mod.SEARCH_MANY_CONCURRENCY)
     if tool == "search":
-        return engine + (reading if call_args.get("read") else 0.0)
-    if tool == "search_many":
-        return rounds * engine
-    if tool == "research":
-        return rounds * engine + reading
+        return rounds * engine + (reading if call_args.get("read") else 0.0)
     if tool == "links":
         return float(config.FETCH_MANY_DEADLINE_S if call_args.get("sitemap") else config.FETCH_DEADLINE_S)
     if tool == "fetch":
-        return float(config.FETCH_DEADLINE_S)
-    if tool == "fetch_many":
         return float(config.FETCH_MANY_DEADLINE_S)
     return None
 
@@ -969,8 +938,8 @@ def setup_logging(config, data_dir, log_path):
     runner's lines only. written by a listener thread, as in app.py."""
     level = str(getattr(config, "LOG_LEVEL", "INFO")).upper()
     fmt = logging.Formatter("%(asctime)s %(process)d %(levelname).1s %(name)s: %(message)s", "%Y-%m-%d %H:%M:%S")
-    writers = [logging.FileHandler(log_path, encoding="utf-8"),
-               logging.FileHandler(Path(data_dir) / "weltsuche.log", encoding="utf-8")]
+    # a plain FileHandler shares no delete, which held every server's log rotation off while an eval ran (2026-12-10)
+    writers = [logging.FileHandler(log_path, encoding="utf-8"), SharedLog(Path(data_dir) / "weltsuche.log")]
     for w in writers:
         w.setFormatter(fmt)
     listener = logging.handlers.QueueListener(queue.SimpleQueue(), *writers)
@@ -1096,7 +1065,7 @@ async def run_all(args, cases, selected, problems_by_line, seed, argv):
         smoke_rng = random.Random(f"smoke-{seed}")
         sets = sorted(getattr(config, "ENGINE_SETS", {}))
         plan = smoke_plan(smoke_rng, args.smoke, list(engines_mod.names(config)), sets) if args.smoke else []
-        timeout = f"{args.timeout:.0f}s" if args.timeout else f"weltsuche's own bound for each call + {MARGIN_S}s"
+        timeout = f"{args.timeout:.0f}s" if args.timeout else f"the limits weltsuche's config sets for each call + {MARGIN_S}s"
         say(f"{len(selected)} case(s), {len(plan)} smoke check(s); per-call timeout {timeout}"
             + ("; cache entries from before this run are ignored (--fresh)" if args.fresh else "") + "\n")
         try:
@@ -1176,7 +1145,7 @@ def parse_args(argv):
                    help="also N random smoke checks: random engine x language searches, random urls")
     p.add_argument("--data", metavar="DIR", help="weltsuche's data directory (default: data/ in the checkout)")
     p.add_argument("--timeout", type=float, metavar="S",
-                   help=f"per-call timeout, seconds (default: weltsuche's own bound for the call + {MARGIN_S})")
+                   help=f"per-call timeout, seconds (default: the limits weltsuche's config sets for the call + {MARGIN_S})")
     p.add_argument("--min-pass", type=float, default=0.7, metavar="R", help="exit 1 below this pass rate (default 0.7)")
     p.add_argument("--json", metavar="OUT", help="also write the full results to OUT")
     p.add_argument("--cases", default=str(CASES_FILE), metavar="FILE", help="the cases file (default: evals/cases.jsonl)")

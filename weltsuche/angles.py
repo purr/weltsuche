@@ -17,6 +17,7 @@ import re
 from collections import Counter
 
 from . import dorks
+from .engines.common import hit_shows, wanted_tokens
 from .search import hit_key
 
 # shortcut: english only, as the stop list is; another language gets its forum
@@ -198,15 +199,50 @@ def variants(query, phrase, year, lang="en"):
             (f"{phrase} {review}", "web"), (f"{query} {forum}", "web")]
 
 
+def _squeezed(text):
+    """`text` in lowercase without spaces, hyphens, apostrophes or other marks: "GX 160" and "gx160" alike."""
+    return "".join(re.findall(r"[^\W_]+", text.lower()))
+
+
+# languages that join a word into a compound ("Werkstatthandbuch") or write without spaces: a docs word
+# counts anywhere in the query there
+_COMPOUNDING = ("de", "nl", "sv", "da", "no", "nb", "fi", "zh", "ja", "ko", "th")
+
+
+def _docs_word_in(query, word, lang):
+    """whether the docs `word` stands in `query`: anywhere in a compounding
+    language; elsewhere as a whole word, in english with a plural s
+    ("manuals", never "manually"), in another language with its last letter
+    inflected ("инструкцию", "manuali")."""
+    if lang in _COMPOUNDING:
+        return _squeezed(word) in _squeezed(query)
+    parts = re.findall(r"[^\W_]+", word.lower())
+    if not parts:
+        return False
+    last = re.escape(parts[-1]) + "s?" if lang == "en" else re.escape(parts[-1][:-1]) + r"[^\W_]{0,3}"
+    body = r"[\W_]+".join([*map(re.escape, parts[:-1]), last])
+    return re.search(rf"(?<![^\W_]){body}(?![^\W_])", query.lower()) is not None
+
+
+def names_document(query, lang):
+    """whether `query` asks for a manual or a datasheet: a word of
+    dorks.DOCS_WORDS in its language or in english (_docs_word_in)."""
+    key = dorks._lang_key(lang)[1] if lang else "en"
+    own = dorks._pick(dorks.DOCS_WORDS, lang) if lang and key != "en" else []
+    return (any(_docs_word_in(query, w, key) for w in own)
+            or any(_docs_word_in(query, w, "en") for w in dorks.DOCS_WORDS["en"]))
+
+
 # reciprocal rank fusion's constant (cormack et al. 2009): a rank's share is 1 / (K + rank)
 RRF_K = 60
 
 
-def fuse(lists, max_results=None, k=RRF_K):
+def fuse(lists, max_results=None, k=RRF_K, query=""):
     """the hits of `lists` (each ranked, the original search's first) fused
     by reciprocal rank: a hit scores the sum of 1 / (k + rank) over the lists
-    that hold it, and a tie keeps the order in which the lists name them, so
-    the original list's hits come first. one result per search.hit_key, with
+    that hold it. a tie goes to the hit that shows more of `query`'s words,
+    then to the order in which the lists name them, so the original list's
+    hits come first. one result per search.hit_key, with
     every engine that listed it and the longest snippet; new Hit objects,
     best first, at most `max_results`."""
     scores, merged, first = {}, {}, {}
@@ -226,5 +262,8 @@ def fuse(lists, max_results=None, k=RRF_K):
             entry.engines.extend(e for e in hit.engines if e not in entry.engines)
             if len(hit.snippet) > len(entry.snippet):
                 entry.snippet = hit.snippet
-    order = sorted(merged, key=lambda key: (-scores[key], first[key]))
+    # an off-topic first hit of the own list tied with an angle's reddit thread and won (penny.de, 2026-12-09)
+    # a -word counted as a term put an angle's hit about what the query excludes first (review 2026-12-09)
+    tokens = wanted_tokens(query)
+    order = sorted(merged, key=lambda key: (-scores[key], -hit_shows(tokens, merged[key]), first[key]))
     return [merged[key] for key in order][:max_results]

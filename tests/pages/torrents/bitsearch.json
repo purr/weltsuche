@@ -1,0 +1,45 @@
+{
+ "success": true,
+ "query": "debian 13 netinst",
+ "pagination": {
+  "page": 1,
+  "perPage": 20,
+  "total": 113,
+  "totalPages": 6,
+  "hasNext": true,
+  "hasPrev": false
+ },
+ "took": 5,
+ "results": [
+  {
+   "id": "6ae9ad00f20355a4b00411aa",
+   "infohash": "7ACF8FB590B2060DD9C3146EF770169D593433B0",
+   "title": "debian-13.7.0-amd64-netinst.iso",
+   "size": 792723456,
+   "category": 5,
+   "subCategory": 4,
+   "genres": [],
+   "seeders": 274,
+   "leechers": 26,
+   "downloads": 0,
+   "verified": false,
+   "createdAt": "2026-11-03T09:44:32.672Z",
+   "updatedAt": "2026-11-12T10:00:20.846Z"
+  },
+  {
+   "id": "6a11b4cc1344be4ae90cc92e",
+   "infohash": "1743463E5D8A422ABA4482F7E195003ADE833879",
+   "title": "debian-13.5.0-armhf-netinst.iso",
+   "size": 939831296,
+   "category": 1,
+   "subCategory": 7,
+   "genres": [],
+   "seeders": 6,
+   "leechers": 0,
+   "downloads": 0,
+   "verified": false,
+   "createdAt": "2026-05-23T14:08:12.803Z",
+   "updatedAt": "2026-05-23T14:08:12.803Z"
+  }
+ ]
+}

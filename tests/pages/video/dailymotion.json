@@ -1,0 +1,39 @@
+{
+ "page": 1,
+ "limit": 20,
+ "explicit": false,
+ "total": 1000,
+ "has_more": true,
+ "list": [
+  {
+   "id": "x3u0si",
+   "title": "Linux",
+   "description": "",
+   "owner.screenname": "akeo94",
+   "duration": 271,
+   "views_total": 1781,
+   "created_time": 1198359706,
+   "url": "https://www.dailymotion.com/video/x3u0si"
+  },
+  {
+   "id": "x9v5z5y",
+   "title": "LINUX",
+   "description": "",
+   "owner.screenname": "Finlandiabiosciences",
+   "duration": 882,
+   "views_total": 17,
+   "created_time": 1765048840,
+   "url": "https://www.dailymotion.com/video/x9v5z5y"
+  },
+  {
+   "id": "x5d4rv",
+   "title": "linux",
+   "description": "mettez vous à linux !!! <br />windows sa cr1 trop !!! <br />(distribution : mandriva 2008)",
+   "owner.screenname": "GeorgeLVH",
+   "duration": 168,
+   "views_total": 1,
+   "created_time": 1210351290,
+   "url": "https://www.dailymotion.com/video/x5d4rv"
+  }
+ ]
+}

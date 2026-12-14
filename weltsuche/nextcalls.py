@@ -38,7 +38,7 @@ def calls(*entries):
     for entry in entries:
         if not entry:
             continue
-        tool, args = entry
+        tool, args = _as_tool_args(*entry)
         key = json.dumps([tool, args], sort_keys=True, ensure_ascii=False)
         if key not in seen:
             seen.add(key)
@@ -46,6 +46,16 @@ def calls(*entries):
         if len(out) >= MAX:
             break
     return out
+
+
+def _as_tool_args(tool, args):
+    """one search or one page, as the search and fetch tools take them: a
+    list of queries, a list of requests."""
+    if tool == "search" and "query" in args:
+        return tool, {"queries": [args]}
+    if tool == "fetch" and "url" in args:
+        return tool, {"requests": [args]}
+    return tool, args
 
 
 def merged(*lists):
@@ -183,7 +193,7 @@ def for_site_search(reply, host):
         ("site_search", {"site": reply.site, "query": reply.query, "method": "web"}) if not web else None,
         ("search", {"query": reply.query, "sites": [host], "engines": ["deep"]}) if host else None,
         ("fetch", {"url": reply.search_url, "route": "browser"}) if reply.search_url else None,
-        ("crawl", {"url": reply.site, "prefer": reply.query}),
+        ("links", {"url": reply.site, "depth": 1, "prefer": reply.query}),
     )
 
 

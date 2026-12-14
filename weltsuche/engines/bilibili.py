@@ -6,10 +6,9 @@ http 412 (2026-10-03), warmed up it answered with results (2026-11-26).
 `time` is the api's upload-date range."""
 
 import time as _time
-from datetime import datetime, timezone
 
 from .. import net
-from .common import ParseError, SINCE_DAYS, answer_shape, decode_json, hits_of, plain
+from .common import ParseError, SINCE_DAYS, answer_shape, decode_json, epoch_date, hits_of, plain
 
 NAME = "bilibili"
 HOME = "https://www.bilibili.com/"
@@ -44,7 +43,7 @@ def to_hit(video):
     if video.get("type") != "video" or not video.get("bvid"):
         return None
     facts = [video.get("author") or "", duration(video.get("duration") or ""),
-             f"{video['play']:,} plays" if isinstance(video.get("play"), int) else "", _date(video.get("pubdate")),
+             f"{video['play']:,} plays" if isinstance(video.get("play"), int) else "", epoch_date(video.get("pubdate")),
              " ".join((video.get("description") or "").split())[:200]]
     return {"title": plain(video.get("title") or ""), "url": f"{HOME}video/{video['bvid']}",
             "snippet": " · ".join(f for f in facts if f)}
@@ -54,17 +53,6 @@ def duration(value):
     """bilibili's "31:4" as 31:04: it leaves the seconds unpadded."""
     minutes, sep, seconds = value.rpartition(":")
     return f"{minutes}:{seconds.zfill(2)}" if sep and seconds.isdigit() else value
-
-
-def _date(epoch):
-    if not isinstance(epoch, int) or epoch <= 0:
-        return ""
-    try:
-        return f"{datetime.fromtimestamp(epoch, timezone.utc):%Y-%m-%d}"
-    # a pubdate past what the platform can date (windows: past the year 3000,
-    # OSError; 10**20, OverflowError) failed the whole search as a weltsuche bug
-    except (OverflowError, ValueError, OSError):
-        return ""
 
 
 async def search(http, query, lang, region, n, params=None):

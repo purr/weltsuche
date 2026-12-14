@@ -2,12 +2,14 @@
 refuses.
 run: uv run --frozen pytest -q tests/test_settings.py"""
 
+import json
+
 import pytest
 
 from tests.helpers import config
+from weltsuche import app, settings
 from weltsuche import engines as engines_mod
 from weltsuche import fetch as fetch_mod
-from weltsuche import settings
 from weltsuche.runtime import Runtime
 
 # -- deadline and budget keys ------------------------------------------------------------
@@ -88,6 +90,29 @@ def test_known_profile_names_and_aliases_load(tmp_path):
                                         encoding="utf-8")
     cfg, _, _ = settings.load(tmp_path)
     assert cfg.IMPERSONATE == "chrome124"
+
+
+def test_a_set_on_the_command_line_goes_over_config_py_and_is_checked(tmp_path):
+    (tmp_path / "config.py").write_text("TORRENTS_AND_ONION = True\n", encoding="utf-8")
+    assert settings.load(tmp_path)[0].TORRENTS_AND_ONION is True
+    assert settings.load(tmp_path, {"TORRENTS_AND_ONION": False})[0].TORRENTS_AND_ONION is False
+    with pytest.raises(settings.ConfigError, match="--set: TORRENT is no setting"):
+        settings.load(tmp_path, {"TORRENT": True})
+    with pytest.raises(settings.ConfigError, match="TORRENTS_AND_ONION has the wrong shape"):
+        settings.load(tmp_path, {"TORRENTS_AND_ONION": "False"})
+
+
+def test_the_plugin_hands_its_switch_to_the_server_as_json():
+    # claude code renders a boolean option as json (false, seen 2026-12-08), which --set reads as a bool
+    manifest = json.loads((settings.PACKAGE.parent / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
+    option = manifest["userConfig"]["torrents_and_onion"]
+    assert (option["type"], option["default"]) == ("boolean", False)
+    args = manifest["mcpServers"]["weltsuche"]["args"]
+    at = args.index("--set")
+    assert args[at + 1] == "TORRENTS_AND_ONION=${user_config.torrents_and_onion}" and at < args.index("serve")
+    assert app._setting("TORRENTS_AND_ONION=false") == ("TORRENTS_AND_ONION", False)
+    assert app._setting("TORRENTS_AND_ONION=true") == ("TORRENTS_AND_ONION", True)
+    assert app._parser().parse_args(["--set", "TORRENTS_AND_ONION=true", "serve"]).set == [("TORRENTS_AND_ONION", True)]
 
 
 # -- the example config ------------------------------------------------------------------

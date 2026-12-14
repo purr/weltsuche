@@ -69,6 +69,31 @@ def _iso(ts):
         return ""
 
 
+# a transcript is cut into paragraphs of about this many seconds, each opened
+# with its timestamp, so a quote can be found in the video
+TRANSCRIPT_PARAGRAPH_S = 30
+
+
+def timed_paragraphs(cues):
+    """(start seconds, text) cues as paragraphs of about TRANSCRIPT_PARAGRAPH_S
+    seconds, each opened with its [m:ss]. a cue without a finite start stays
+    in the paragraph before it: a start of "inf" raised OverflowError in the
+    stamp (review 2026-11-25)."""
+    paragraphs, current, opened = [], [], None
+    for start, text in cues:
+        if not math.isfinite(start):
+            start = opened or 0.0
+        if opened is None:
+            opened = start
+        elif start - opened >= TRANSCRIPT_PARAGRAPH_S:
+            paragraphs.append((opened, current))
+            current, opened = [], start
+        current.append(text)
+    if current:
+        paragraphs.append((opened, current))
+    return "\n".join(f"[{int(t) // 60}:{int(t) % 60:02d}] {' '.join(words)}" for t, words in paragraphs)
+
+
 def _n(value):
     """a count as a person reads it (12,446,863); '?' when there is none, and
     a count the site already wrote out ("12K") as it is."""

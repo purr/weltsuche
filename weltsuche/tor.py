@@ -27,26 +27,20 @@ never looked up on this machine, so no .onion name reaches a dns resolver.
 
 import asyncio
 import collections
-import hashlib
 import ipaddress
 import logging
 import os
-import platform
 import re
 import shlex
-import shutil
 import socket
 import subprocess
-import sys
-import tarfile
-import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from curl_cffi.requests import AsyncSession
-from curl_cffi.requests.exceptions import RequestException
 
-from . import net, proc, state
+from . import pinned, proc
+from .pinned import Refusal, platform_key
 
 log = logging.getLogger("weltsuche.tor")
 
@@ -70,7 +64,6 @@ BUNDLE_SOURCES = ("https://dist.torproject.org/torbrowser/{v}/", "https://archiv
 # the archives of 16.0.3 are 19.1 mb (macos aarch64) to 33.8 mb (linux
 # x86_64), windows x86_64's 23.8 mb; a body past this is no bundle
 BUNDLE_MAX_BYTES = 64 << 20
-BUNDLE_RECORD_VERSION = 1
 
 # a started tor with no use for this long is stopped; a restart with the
 # directory cached in its data directory takes a few seconds
@@ -106,22 +99,6 @@ _LOG_LINE = re.compile(r"\[(?:debug|info|notice|warn|err)\] ")
 _VERSION = re.compile(r"\[notice\] Tor (\d+(?:\.\d+)+\S*) .*running on")
 
 
-class Refusal(Exception):
-    """a failure whose message is the reply's error, as it is: tor is
-    starting, downloading or broken; an onion address is flagged; the abuse
-    list is not usable (onion.py)."""
-
-
-def platform_key(system=None, machine=None):
-    """(os, cpu) as BUNDLES names them, for this machine by default."""
-    system = (system or sys.platform).lower()
-    os_name = "windows" if system.startswith("win") else "macos" if system == "darwin" else \
-        "linux" if system.startswith("linux") else system
-    cpu = (machine or platform.machine()).lower()
-    cpu = {"amd64": "x86_64", "x64": "x86_64", "arm64": "aarch64"}.get(cpu, cpu)
-    return os_name, cpu
-
-
 def setup_fault(setup):
     """why TOR has no shape this module runs with, else "": {} (the bundle),
     a command (a list of strings), or the socks port of a tor on this
@@ -146,134 +123,23 @@ def setup_fault(setup):
     return f"TOR's socks is {setup['socks']!r}; it takes a loopback address and port of a tor on this machine"
 
 
-class Bundle:
+class Bundle(pinned.Pinned):
     """the tor expert bundle in `root` (tor/ in the data directory):
     downloaded, checked and unpacked on first use."""
 
-    def __init__(self, config, root, http):
-        self.config = config
-        self.root = Path(root)
-        self.http = http
-        self.record_path = self.root / "bundle.json"
-
-    def spec(self):
-        """(file name, sha256) of this machine's archive; Refusal for a
-        platform the tor project builds no bundle for."""
+    def build(self):
         key = platform_key()
         if key not in BUNDLES:
             raise Refusal(f"refused: the tor expert bundle has no build for {key[0]} on {key[1]} (builds: "
                           f"{', '.join('/'.join(k) for k in BUNDLES)}); set TOR in config.py to a tor of your own "
                           f'({{"command": [...]}} or {{"socks": "127.0.0.1:9150"}})')
         name, sha = BUNDLES[key]
-        return f"tor-expert-bundle-{name}-{BUNDLE_VERSION}.tar.gz", sha
-
-    def program(self):
-        """the tor program of the unpacked bundle, or None when this version
-        is not unpacked (or its record says another archive)."""
-        try:
-            record = state.read_json(self.record_path, BUNDLE_RECORD_VERSION)
-        except state.StateUnavailable as e:
-            raise Refusal(f"refused: tor's bundle record cannot be read: {e}") from e
-        name, sha = self.spec()
-        if not record or record.get("file") != name or record.get("sha256") != sha:
-            return None
-        return self._exe() if self._exe().is_file() else None
-
-    def _exe(self):
-        return self.root / BUNDLE_VERSION / "tor" / ("tor.exe" if os.name == "nt" else "tor")
-
-    async def ensure(self):
-        """(the tor program, what was done: "" when it was in place, else a
-        line on the download). Refusal naming the failed step."""
-        exe = await asyncio.to_thread(self.program)
-        if exe is not None:
-            return exe, ""
-        name, sha = self.spec()
-        self.root.mkdir(parents=True, exist_ok=True)
-        archive = self.root / f".{name}.{os.getpid()}.part"
-        started = time.monotonic()
-        try:
-            url, size = await self._download(name, archive)
-            got = await asyncio.to_thread(_sha256, archive)
-            if got != sha:
-                raise Refusal(f"refused: the tor bundle from {url} does not match its pinned sha256 (got {got}, want "
-                              f"{sha}); nothing was unpacked")
-            await asyncio.to_thread(self._unpack, archive)
-        finally:
-            archive.unlink(missing_ok=True)
-        # the unpacked file itself: program() also wants the record, written below
-        exe = self._exe()
-        if not exe.is_file():
-            raise Refusal(f"refused: the tor bundle {name} unpacked, but holds no tor program at tor/{exe.name}")
-        await asyncio.to_thread(state.write_json_atomic, self.record_path, {
-            "version": BUNDLE_RECORD_VERSION, "bundle": BUNDLE_VERSION, "file": name, "sha256": sha, "url": url,
-            "bytes": size, "unpacked": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
-        note = (f"first use: downloaded the tor expert bundle {BUNDLE_VERSION} ({size / 1e6:.1f} mb, sha256 checked) "
-                f"from {url} into tor/ in the data directory in {time.monotonic() - started:.0f}s")
-        log.info("tor: %s", note)
-        return exe, note
-
-    async def _download(self, name, archive):
-        """(url, bytes) of `name` written to `archive`, from the first
-        BUNDLE_SOURCES that has it."""
-        failures = []
-        headers = self.http.headers("en")
-        async with AsyncSession(impersonate=self.config.IMPERSONATE, timeout=self.config.TIMEOUT_S,
-                                trust_env=False, allow_redirects=True) as session:
-            for source in BUNDLE_SOURCES:
-                url = source.format(v=BUNDLE_VERSION) + name
-                try:
-                    resp = await session.get(url, headers=headers, stream=True)
-                    try:
-                        if resp.status_code != 200:
-                            failures.append(f"{url}: http {resp.status_code}")
-                            continue
-                        with open(archive, "wb") as fh:
-                            size, cut = await net._read(resp, BUNDLE_MAX_BYTES, self.config.TIMEOUT_S, fh)
-                    finally:
-                        await net._close(resp, url)
-                except RequestException as e:
-                    failures.append(f"{url}: {net.describe(e)}")
-                    continue
-                if cut:
-                    failures.append(f"{url}: {cut}")
-                    continue
-                return url, size
-        raise Refusal(f"network error: the tor expert bundle {BUNDLE_VERSION} could not be downloaded: "
-                      f"{'; '.join(failures)}; try again later, or set TOR in config.py to a tor of your own")
-
-    def _unpack(self, archive):
-        """unpack `archive` into root/BUNDLE_VERSION, through a folder of its
-        own first: a second process unpacking at the same time, or a kill
-        mid-way, never leaves a half bundle in place."""
-        staging = self.root / f".unpack-{os.getpid()}"
-        target = self.root / BUNDLE_VERSION
-        shutil.rmtree(staging, ignore_errors=True)
-        try:
-            with tarfile.open(archive, "r:gz") as tar:
-                # "data": no absolute paths, no links out of the folder, no
-                # device files, whatever the archive holds
-                tar.extractall(staging, filter="data")
-        except (tarfile.TarError, OSError, EOFError) as e:
-            shutil.rmtree(staging, ignore_errors=True)
-            raise Refusal(f"refused: the tor bundle does not unpack: {type(e).__name__}: {e}") from e
-        if target.exists():
-            # an earlier or a parallel unpack of the same checked archive
-            shutil.rmtree(target, ignore_errors=True)
-        try:
-            os.replace(staging, target)
-        except OSError:
-            if not target.is_dir():
-                raise
-            shutil.rmtree(staging, ignore_errors=True)  # another process put the same bundle there first
-
-
-def _sha256(path):
-    digest = hashlib.sha256()
-    with open(path, "rb") as fh:
-        for block in iter(lambda: fh.read(1 << 20), b""):
-            digest.update(block)
-    return digest.hexdigest()
+        return pinned.Build(
+            what="the tor bundle", long_name=f"the tor expert bundle {BUNDLE_VERSION}",
+            file=f"tor-expert-bundle-{name}-{BUNDLE_VERSION}.tar.gz", sha256=sha,
+            sources=tuple(s.format(v=BUNDLE_VERSION) for s in BUNDLE_SOURCES),
+            program="tor/" + ("tor.exe" if os.name == "nt" else "tor"), folder=BUNDLE_VERSION,
+            max_bytes=BUNDLE_MAX_BYTES, hint="or set TOR in config.py to a tor of your own")
 
 
 class Tor:
@@ -401,6 +267,11 @@ class Tor:
     async def _program(self, until):
         """the bundled tor program, downloaded once by one task that the
         calls share; Refusal when it fails, or is not done by `until`."""
+        task = self._download
+        if task is not None and task.done() and not task.cancelled() and task.exception() is None \
+                and not task.result()[0].is_file():
+            # a newer pin's sweep removes an idle older folder, and the kept exe failed every start after (2026-12-11)
+            self._download = None
         if self._download is None or (self._download.done() and (self._download.cancelled()
                                                                    or self._download.exception() is not None)):
             self._download = asyncio.ensure_future(self.bundle.ensure())

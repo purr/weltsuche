@@ -34,13 +34,16 @@ import email.utils
 import io
 import ipaddress
 import itertools
+import json
 import logging
 import math
+import os
 import random
 import re
 import socket
 import stringprep
 import tempfile
+import threading
 import time
 import unicodedata
 import weakref
@@ -52,14 +55,14 @@ from http.cookiejar import Cookie
 from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote, urljoin, urlsplit, urlunsplit
+from urllib.parse import quote, unquote, urljoin, urlsplit, urlunsplit
 
 from curl_cffi import CurlECode, CurlOpt
 from curl_cffi.requests import AsyncSession
 from curl_cffi.requests.exceptions import ConnectionError as CurlConnectionError
 from curl_cffi.requests.exceptions import DNSError, RequestException, SSLError, Timeout, TooManyRedirects
 
-from . import state
+from . import state, tempdirs
 from .jsonshape import clip
 from .text import decode_html
 
@@ -408,6 +411,20 @@ class OffLogin(UnsafeUrl):
 class TooLarge(Exception):
     """an answer longer than its request's max_bytes: not read past it, and
     nothing of it kept."""
+
+
+def ascii_url(url):
+    """`url` as a browser sends it in a referer: a url with non-ascii
+    characters gets its idn host in punycode, the rest percent-encoded
+    (escapes already there kept), and loses its login and fragment."""
+    # a referer with a cyrillic reddit path raised UnicodeEncodeError in curl_cffi's
+    # latin-1 header encoding, and the read fell to a frontend (eval 2026-12-06)
+    if url.isascii():
+        return url
+    parts = urlsplit(url)
+    netloc = (parts.hostname or "").encode("idna").decode("ascii") + (f":{parts.port}" if parts.port else "")
+    safe = "/:?[]@!$&'()*+,;=%~"
+    return urlunsplit((parts.scheme, netloc, quote(parts.path, safe), quote(parts.query, safe), ""))
 
 
 def accept_language(lang):
@@ -1357,6 +1374,140 @@ def clear_spill(directory):
     return removed
 
 
+# the cookies folder only grew (1319 files in 15 days), so a jar nothing wrote this long goes (2026-12-12)
+JAR_IDLE_S = 30 * 86400
+# http_request's jars (request.jar_name) may hold a login made by hand: they wait for every cookie to expire (2026-12-12)
+LOGIN_JARS = "request"
+# not a jar: the browser's user agent, which every later process reads (browser.user_agent) (2026-12-12)
+KEPT_FILES = frozenset(("browser-identity.json", "browser-identity.json.lock"))
+
+
+def _live_cookie(c, now):
+    """whether a stored cookie is still sent: a session cookie (no expiry, or
+    the browser's -1) or one that expires after `now`."""
+    if not isinstance(c, dict):
+        return False  # every reader skips it
+    expires = c.get("expires")
+    return not isinstance(expires, (int, float)) or isinstance(expires, bool) or expires <= 0 or expires > now
+
+
+def _jar_verdict(path, now):
+    """why the cookie file `path` may go ("expired", "idle"), or None: it
+    stays, is no jar weltsuche wrote, or cannot be read right now."""
+    try:
+        mtime = path.lstat().st_mtime
+        obj = json.loads(path.read_bytes())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(obj, dict) or obj.get("version") != 1 or not isinstance(obj.get("cookies"), list):
+        return None
+    if not any(_live_cookie(c, now) for c in obj["cookies"]):
+        return "expired"
+    if not path.name.startswith(LOGIN_JARS) and now - mtime > JAR_IDLE_S:
+        return "idle"
+    return None
+
+
+def _drop_jar(path, now):
+    """remove the jar `path` when it may go, under its lock, taken without
+    waiting: a process that reads or writes it now keeps it until the next
+    start. (why, bytes) when it went, else None."""
+    lock = tempdirs.Lock(f"{path}.lock")
+    if not lock.take():
+        return None
+    try:
+        # judged again under the lock: a writer may have renewed it since the listing
+        why = _jar_verdict(path, now)
+        if why is None:
+            return None
+        size = path.lstat().st_size
+        path.unlink()
+    finally:
+        lock.release()
+    return why, size
+
+
+def _drop_lock(path):
+    """remove the lock file `path` of a jar that is gone; True when it went.
+    windows only: a lock that any process holds or waits on is open there,
+    and an open file cannot be unlinked. on posix the unlink succeeds under a
+    waiter, which then holds a lock on a file no later process opens, so two
+    would hold "the same" lock: posix keeps its lock files (2026-12-12)."""
+    if os.name != "nt":
+        return False
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        return False
+    except PermissionError:
+        return False  # in use right now; the next start looks again
+    return True
+
+
+def sweep_cookies(directory, now=None):
+    """bound the cookies folder: remove the jars whose cookies have all
+    expired, those nothing wrote for JAR_IDLE_S (not LOGIN_JARS), the .lock
+    files of jars that are gone (windows, see _drop_lock) and the temp files
+    of a killed write. returns the counts by kind and the bytes freed."""
+    directory = Path(directory)
+    now = time.time() if now is None else now
+    out = collections.Counter()
+    if not directory.is_dir():
+        return out
+    with os.scandir(directory) as listing:
+        # regular files alone, no link or junction: nothing outside the folder is read
+        entries = [Path(e.path) for e in listing if e.name not in KEPT_FILES and e.is_file(follow_symlinks=False)]
+    for path in entries:
+        try:
+            if path.name.startswith(".tmp-") and path.suffix == ".json":
+                if state.stale(path) and state.own_child(directory, path):
+                    size = path.lstat().st_size
+                    path.unlink()
+                    out["temp"] += 1
+                    out["bytes"] += size
+            elif path.suffix == ".json" and _jar_verdict(path, now) and state.own_child(directory, path):
+                gone = _drop_jar(path, now)
+                if gone:
+                    out[gone[0]] += 1
+                    out["bytes"] += gone[1]
+                    if _drop_lock(Path(f"{path}.lock")):
+                        out["locks"] += 1
+        except FileNotFoundError:
+            continue  # another process's sweep or write removed it first
+        except OSError as e:
+            log.info("cookies: could not remove %s (%s); the next start tries again", path.name, e)
+    for path in entries:
+        if path.name.endswith(".json.lock") and not os.path.lexists(path.with_suffix("")):
+            try:
+                if state.own_child(directory, path) and _drop_lock(path):
+                    out["locks"] += 1
+            except OSError as e:
+                log.info("cookies: could not remove %s (%s); the next start tries again", path.name, e)
+    return out
+
+
+def _sweep_cookies_logged(directory):
+    started = time.monotonic()
+    try:
+        out = sweep_cookies(directory)
+    except Exception:  # housekeeping off the server's path: a fault must never reach a tool call; the next start retries
+        log.warning("cookies: the sweep of %s failed", directory, exc_info=True)
+        return
+    if out["expired"] or out["idle"] or out["temp"] or out["locks"]:
+        log.info("cookies: removed %d jars whose cookies had expired, %d unused for %d days, %d temp files and %d "
+                 "locks of gone jars, %.2f mb, in %.2f s", out["expired"], out["idle"], JAR_IDLE_S // 86400,
+                 out["temp"], out["locks"], out["bytes"] / 1e6, time.monotonic() - started)
+
+
+def start_cookie_sweep(directory):
+    """sweep_cookies in a thread of its own: it never holds up the server's start."""
+    try:
+        threading.Thread(target=_sweep_cookies_logged, args=(directory,), name="weltsuche-cookie-sweep",
+                         daemon=True).start()
+    except RuntimeError as e:  # no thread to be had: the next start retries
+        log.warning("cookies: the sweep did not start (%s)", e)
+
+
 def _stop(resp):
     """tell curl to abort a streamed transfer at its next chunk."""
     if resp.quit_now is not None:
@@ -1764,7 +1915,7 @@ class Http:
             "Sec-Fetch-User": "?1",
         }
         if referer:
-            h["Referer"] = referer
+            h["Referer"] = ascii_url(referer)
         return h
 
     async def request(self, name, method, url, *, lang, referer=None, params=None, data=None, json_body=None,

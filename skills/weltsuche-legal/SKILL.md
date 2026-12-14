@@ -1,6 +1,6 @@
 ---
 name: weltsuche-legal
-description: use when a task needs case law or legislation - a court decision or judgment, an opinion, a citation, ecli or celex number, a docket or file number (aktenzeichen), eu regulations and directives, rulings of the court of justice of the eu, us federal or state opinions, uk, irish or echr judgments, german federal court decisions (bgh, bverwg, bfh, bag, bsg, bverfg), or what a court held on a question. tools - search with engines legal (courtlistener, eurlex, bailii, rechtsinformationen), fetch with focus on the decision, research for commentary.
+description: use when a task needs case law or legislation - a court decision or judgment, an opinion, a citation, ecli or celex number, a docket or file number (aktenzeichen), eu regulations and directives, rulings of the court of justice of the eu, us federal or state opinions, uk, irish or echr judgments, german federal court decisions (bgh, bverwg, bfh, bag, bsg, bverfg), or what a court held on a question. tools - search with engines legal (courtlistener, eurlex, bailii, rechtsinformationen), fetch with focus on the decision, search with read for commentary.
 ---
 
 # weltsuche: case law and legislation
@@ -31,10 +31,10 @@ all: `VIII ZR 1/23`, `[2023] UKSC 42`, `C-311/18`, `ECLI:DE:BGH:2023:...`.
 decisions run long. `fetch` the hit's link with `focus` on the words of
 the question or the section you need (`Leitsatz`, `Tenor`, `held`,
 `operative part`), then read on with `offset` from the `[at N]` marks. for
-many decisions at once, `fetch_many` with focus on each.
+many decisions at once, one `fetch` with focus on each.
 
 commentary, blog posts and news about a ruling are in the web engines:
-add a plain `research` query in the same language (beck-aktuell, lto.de
+add a plain `search` query in the same language (beck-aktuell, lto.de
 for de; law firm notes for uk and us).
 
 ## examples
@@ -42,25 +42,25 @@ for de; law firm notes for uk and us).
 german federal courts on a tenancy question:
 
 ```json
-{"tool": "search", "query": "Mietminderung Schimmel Wohnung", "lang": "de", "engines": ["legal"], "max_results": 15}
+{"tool": "search", "queries": [{"query": "Mietminderung Schimmel Wohnung", "lang": "de", "engines": ["legal"], "max_results": 15}]}
 ```
 
 the cjeu's schrems ii ruling, quoted in french:
 
 ```json
-{"tool": "search", "query": "C-311/18 Facebook Ireland Schrems", "lang": "fr", "engines": ["eurlex"]}
+{"tool": "search", "queries": [{"query": "C-311/18 Facebook Ireland Schrems", "lang": "fr", "engines": ["eurlex"]}]}
 ```
 
 a uk judgment, only its holding read:
 
 ```json
-{"tool": "fetch", "url": "https://www.bailii.org/uk/cases/UKSC/2023/42.html", "focus": "held dismiss appeal"}
+{"tool": "fetch", "requests": [{"url": "https://www.bailii.org/uk/cases/UKSC/2023/42.html", "focus": "held dismiss appeal"}]}
 ```
 
 us opinions and commentary in one call:
 
 ```json
-{"tool": "research", "queries": [
+{"tool": "search", "queries": [
   {"query": "fair use transformative Warhol Goldsmith", "engines": ["courtlistener"]},
   {"query": "Warhol v. Goldsmith fair use analysis"}], "read": 4, "focus": "transformative purpose"}
 ```

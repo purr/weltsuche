@@ -597,6 +597,55 @@ def test_tiktok_video_profile_and_gone():
         sites_tiktok.tiktok_text({})
 
 
+def _tiktok_captioned(tracks, spoken="deu-DE"):
+    video = {"webapp.video-detail": {"statusCode": 0, "itemInfo": {"itemStruct": {
+        "desc": "brot", "createTime": "1757860892", "author": {"uniqueId": "alice", "nickname": "Alice"},
+        "video": {"duration": 97, "subtitleInfos": tracks,
+                  "claInfo": {"originalLanguageInfo": {"language": spoken, "languageCode": "de"}}}}}}}
+    return _tiktok(video)
+
+
+_CDN = "https://v16-webapp.tiktokcdn-eu.com/"
+_VTT = ("WEBVTT\n\n00:00:00.021 --> 00:00:01.581\nich habe sehr schlechte Nachrichten\n\n"
+        "00:00:31.000 --> 00:00:32.000\nzweite\nZeile\n")
+
+
+def _tiktok_http(html, vtt_answer):
+    return _Http([(lambda m, u, kw: u.startswith("https://www.tiktok.com/"), lambda m, u, kw: _answer(u, html, ctype="text/html")),
+                  (lambda m, u, kw: u.startswith(_CDN), vtt_answer)])
+
+
+def test_tiktok_video_reads_the_captions_in_its_spoken_language():
+    html = _tiktok_captioned([{"LanguageCodeName": "eng-US", "Url": _CDN + "en"}, {"LanguageCodeName": "deu-DE", "Url": _CDN + "de"}])
+    english = "WEBVTT\n\n00:00.000 --> 00:01.000\nenglish\n"
+    http = _tiktok_http(html, lambda m, u, kw: _answer(u, _VTT if u.endswith("/de") else english, ctype="text/plain"))
+    page = asyncio.run(sites_tiktok.tiktok_page(_rt(http), "https://www.tiktok.com/@alice/video/1", "en"))
+    assert page.text.endswith("transcript (deu-DE, tiktok's own captions):\n"
+                              "[0:00] ich habe sehr schlechte Nachrichten\n[0:31] zweite Zeile")
+    assert "english" not in page.text
+
+
+def test_tiktok_video_without_readable_captions_says_why():
+    track = [{"LanguageCodeName": "deu-DE", "Url": _CDN + "de"}]
+    http = _tiktok_http(_tiktok_captioned(track), lambda m, u, kw: _answer(u, "<html>denied</html>", ctype="text/html"))
+    page = asyncio.run(sites_tiktok.tiktok_page(_rt(http), "https://www.tiktok.com/@alice/video/1", "en"))
+    assert "transcript" not in page.text and "the deu-DE transcript could not be read (not webvtt:" in " ".join(page.notes)
+    page = asyncio.run(sites_tiktok.tiktok_page(_rt(_tiktok_http(_tiktok_captioned([]), _refuse)),
+                                                "https://www.tiktok.com/@alice/video/1", "en"))
+    assert "the video has no captions on tiktok: no transcript" in page.notes
+
+
+def test_vtt_transcript_reads_hours_short_stamps_and_settings():
+    vtt = ("\ufeffWEBVTT\n\n1\n00:05.000 --> 00:06.000 align:start\nearly\n\n"
+           "01:00:02.500 --> 01:00:04.000\nlate\n")
+    assert sites_tiktok.vtt_transcript(vtt) == "[0:05] early\n[60:02] late"
+    # entities and cue tags are the cue's markup, not its words
+    tagged = "WEBVTT\n\n00:01.000 --> 00:02.000\n<v Bob><c.yellow>Tom &amp; Jerry</c></v>\n"
+    assert sites_tiktok.vtt_transcript(tagged) == "[0:01] Tom & Jerry"
+    with pytest.raises(ValueError, match="not webvtt"):
+        sites_tiktok.vtt_transcript("{}")
+
+
 def test_youtube_listing():
     data = {"metadata": {"channelMetadataRenderer": {"title": "Chan", "description": "About chan"}},
             "header": {"pageHeaderRenderer": {"content": {"metadataRows": [{"metadataParts": [

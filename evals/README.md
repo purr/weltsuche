@@ -35,7 +35,7 @@ uv run --frozen python evals/run.py --sample 5
 | `--difficulty D ...` | only these difficulties |
 | `--smoke N` | also N random smoke checks |
 | `--data DIR` | weltsuche's data directory (default `data/` in the checkout) |
-| `--timeout S` | per-call timeout in seconds (default: weltsuche's own bound for the call plus 30 s, from its config: a research call of four queries gets two search rounds, the page reads and the refocus; 300 s for a tool without a known bound) |
+| `--timeout S` | per-call timeout in seconds (default: the limits weltsuche's config sets for the call plus 30 s: a search of up to eight queries gets one search round, with `read` also the page reads and the refocus; 300 s for a tool without a known bound. for fetch, links, a search with `read` and the other tools that is longer than the server's own cut of every call at `CALL_DEADLINE_S` plus 5 s, for a search without `read` it is shorter) |
 | `--min-pass R` | exit 1 when a pass rate is below R (default 0.7) |
 | `--json OUT` | also write the full results to OUT |
 | `--fresh` | ignore cache entries written before this run (nothing is deleted) |
@@ -52,6 +52,41 @@ uv run --frozen python evals/run.py --difficulty obscure --fresh
 uv run --frozen python evals/run.py --sample 0 --smoke 20     # smoke checks only
 uv run --frozen python evals/run.py --validate               # no network
 ```
+
+## what a model does with the tools
+
+`run.py` sends the calls written into each case. `model.py` gives the case's
+task alone to `claude -p`, with this checkout as its plugin, and scores what
+the model did with it:
+
+- the answer: the case's `any`, `all`, `regex` and `hosts` checked on the
+  model's final text, and `page_text` on the pages its tools returned
+  (weltsuche's pages read without `error`, the text or snapshot browse, paper
+  and http_request read, and what WebFetch gave back), so a `walls` case does
+  not pass on the task's url repeated; `min_ok_pages` counts the case's own
+  calls and is left out;
+- the evidence: whether the case's `evidence_url` (host, path and query)
+  came back in a tool result, where a page or reply that could not be read
+  (an `error` or a `wall`), a failed call and the model's own arguments do
+  not count, and whether the answer cites it (`null` when the task itself
+  gives the url);
+- the queries: each weltsuche query's words, quotes, numbers, pinned engines,
+  `lang` and `sites`, and the median and the number of queries past 8 words
+  over the run;
+- the start: weltsuche's status in the session's init event and the first web
+  tool the model called (weltsuche's, or WebSearch and WebFetch).
+
+each case is a claude session and costs model usage, so start with a few:
+
+```powershell
+uv run --frozen python evals/model.py --sample 4 --seed 7
+uv run --frozen python evals/model.py --id science-recovery-dexamethasone --model opus
+```
+
+it takes `--sample`, `--seed`, `--category`, `--id` and `--difficulty` as
+run.py does, plus `--model` (default sonnet), `--timeout` (seconds per case,
+default 900) and `--json OUT`. every run is written to
+`results/model-<time>.json`, the answers included, after each case.
 
 "wuerfeln": every random choice (`--sample`, `--smoke`) comes from one seed.
 the run prints it at the start and the end, with the command line that
@@ -101,7 +136,7 @@ be studied from that file, by a person or a model, without running it again.
 - `regex`: python `re.search` over the same text, as written: put `(?i)` or
   `(?s)` in it yourself.
 - `min_ok_pages`: at least this many pages read without `error` by
-  `research` (and `search` with `read`), `fetch` and `fetch_many`.
+  `search` with `read` and `fetch`.
 - a case passes when every check holds. crashes and hangs are counted on
   their own and fail the run even when the answer was found.
 - `"+Nd"` as any argument value becomes today + N days as yyyy-mm-dd, so
@@ -117,12 +152,12 @@ argument silently.
 `--smoke N` draws N calls from built-in pools: a random engine or engine set
 asked a random everyday word in one of 20 languages, a random url of about 50
 sites (news, docs, forums, shops, social, pdfs, javascript apps, walled
-pages, archives, government sites) read by `fetch`, two or three of them by
-`fetch_many`, or a page's `links`. there is no expected answer. a check
-passes when the call answers valid json within weltsuche's own bound for it
-plus 30 s, and nothing fails or disappears without a word: every engine that
+pages, archives, government sites) read by `fetch`, two or three of them in
+one `fetch`, or a page's `links`. there is no expected answer. a check
+passes when the call answers valid json within the limits weltsuche's
+config sets for it plus 30 s, and nothing fails or disappears without a word: every engine that
 failed has a note, an engine that found nothing says so, every requested
-engine has a status, every page has text or an error, `fetch_many` answers
+engine has a status, every page has text or an error, `fetch` answers
 every url. the scoreboard counts crashes, hangs and silent drops.
 
 ## the ground truth rule
@@ -181,13 +216,13 @@ is gone.
   "task": "the request in english, as a person would ask it",
   "lang": "en",
   "difficulty": "easy",
-  "calls": [{"tool": "research", "args": {"queries": [{"query": "...", "lang": "en", "engines": ["science"]}], "read": 2}}],
+  "calls": [{"tool": "search", "args": {"queries": [{"query": "...", "lang": "en", "engines": ["science"]}], "read": 2}}],
   "expect": {"any": ["825 GiB", "825GiB"], "all": ["..."], "hosts": ["arxiv.org"], "regex": "(?i)\\b22\\s+diverse", "min_ok_pages": 1},
   "evidence_url": "https://arxiv.org/abs/2101.00027",
   "notes": "where the answer was seen, when, the traps, and why the expectations look as they do"
 }
 ```
 
-the tools and their arguments are the server's own (`research`, `search`,
-`search_many`, `fetch`, `fetch_many`, `links`, `flights`); `--validate`
+the tools and their arguments are the server's own (`search`, `fetch`,
+`links`, `flights`); `--validate`
 names any argument the live server would refuse or ignore.

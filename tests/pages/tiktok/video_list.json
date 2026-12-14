@@ -1,0 +1,65 @@
+{
+ "statusCode": 0,
+ "status_code": 0,
+ "status_msg": "",
+ "hasMore": true,
+ "videoList": [
+  {
+   "id": "7549955023095221507",
+   "desc": "ich setzte meinen eigenen Sauerteigstarter an… #sauerteig #sourdough #sauerteigstarter #sourdoughstarter #discard ",
+   "createTime": 1757860892,
+   "author": {
+    "uniqueId": "zimbel.nastya",
+    "nickname": "Nastya 🤍✨"
+   },
+   "stats": {
+    "playCount": 323300,
+    "diggCount": 15800,
+    "commentCount": 118,
+    "shareCount": 125,
+    "collectCount": 1467
+   },
+   "video": {
+    "duration": 97
+   }
+  },
+  {
+   "id": "7616418537179041056",
+   "desc": "Chili Cheese Sauerteigbrot Anschnitt 🌶️ #sauerteigbrot #chilicheese #sauerteig #brotbacken",
+   "createTime": 1773335637,
+   "author": {
+    "uniqueId": "nessi.vlogs",
+    "nickname": "nessi.vlogs"
+   },
+   "stats": {
+    "playCount": 1500000,
+    "diggCount": 95200,
+    "commentCount": 858,
+    "shareCount": 5043,
+    "collectCount": 5103
+   },
+   "video": {
+    "duration": 74
+   }
+  },
+  {
+   "id": "7631186964036783382",
+   "desc": "Mitten in der Nacht ein Sauerteigbrot backen? 🍞✨ Du bist Bausparer:in. Du weißt es nur noch nicht. @mervegsteuer #lbs #dubistbausparer #dubistbausparerin",
+   "createTime": 1776774180,
+   "author": {
+    "uniqueId": "lbsbausparen",
+    "nickname": "lbs"
+   },
+   "stats": {
+    "playCount": 1900000,
+    "diggCount": 74200,
+    "commentCount": 1020,
+    "shareCount": 9630,
+    "collectCount": 6897
+   },
+   "video": {
+    "duration": 129
+   }
+  }
+ ]
+}

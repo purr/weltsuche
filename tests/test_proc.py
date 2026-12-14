@@ -150,3 +150,8 @@ def test_contain_on_linux_keeps_a_tighter_limit_and_reports_it(monkeypatch, soft
     monkeypatch.setattr(proc, "_cap", None)
     proc.contain(4096)
     assert (fake.limit, proc.describe()) == expected
+
+
+@pytest.mark.parametrize("pid", [0, -1, 2**32, 99999999999])
+def test_alive_is_false_for_a_pid_no_process_can_have(pid):
+    assert proc.alive(pid) is False

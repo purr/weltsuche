@@ -1,0 +1,353 @@
+[
+ {
+  "id": "117730497271649792",
+  "created_at": "2026-12-04T22:53:44.104Z",
+  "in_reply_to_id": null,
+  "in_reply_to_account_id": null,
+  "sensitive": false,
+  "spoiler_text": "",
+  "visibility": "public",
+  "language": "en",
+  "uri": "https://mastodon.social/users/dhry/statuses/117730497271649792",
+  "url": "https://mastodon.social/@dhry/117730497271649792",
+  "replies_count": 1,
+  "reblogs_count": 0,
+  "favourites_count": 2,
+  "quotes_count": 0,
+  "edited_at": null,
+  "content": "<p>OR use your phone and get whatever you’re trying to do done in a split second rather than minutes on end. 🤷‍♂️ <a href=\"https://mastodon.social/tags/RaspberryPi\" class=\"mention hashtag\" rel=\"tag\">#<span>RaspberryPi</span></a></p>",
+  "reblog": null,
+  "application": {
+   "name": "Mona for iPhone",
+   "website": "https://mastodon.social/@MonaApp"
+  },
+  "account": {
+   "id": "110431896056195102",
+   "username": "dhry",
+   "acct": "dhry",
+   "display_name": "The Peter Pan of Nerdery™️ 🧑‍🎤🧚🏻🤓",
+   "locked": false,
+   "bot": false,
+   "discoverable": true,
+   "indexable": true,
+   "group": false,
+   "created_at": "2023-05-25T00:00:00.000Z",
+   "note": "<p>Tech <a href=\"https://mastodon.social/tags/nerd\" class=\"mention hashtag\" rel=\"tag\">#<span>nerd</span></a>. M-B <a href=\"https://mastodon.social/tags/INTP\" class=\"mention hashtag\" rel=\"tag\">#<span>INTP</span></a>. Insights Discovery 35. <a href=\"https://mastodon.social/tags/C64\" class=\"mention hashtag\" rel=\"tag\">#<span>C64</span></a> <a href=\"https://mastodon.social/tags/sidmusic\" class=\"mention hashtag\" rel=\"tag\">#<span>sidmusic</span></a>. <a href=\"https://mastodon.social/tags/MechanicalKeyboards\" class=\"mention hashtag\" rel=\"tag\">#<span>MechanicalKeyboards</span></a>. <a href=\"https://mastodon.social/tags/Obsidian\" class=\"mention hashtag\" rel=\"tag\">#<span>Obsidian</span></a>. <a href=\"https://mastodon.social/tags/Datahoarder\" class=\"mention hashtag\" rel=\"tag\">#<span>Datahoarder</span></a>. <a href=\"https://mastodon.social/tags/SBC\" class=\"mention hashtag\" rel=\"tag\">#<span>SBC</span></a> incl <a href=\"https://mastodon.social/tags/RaspberryPi\" class=\"mention hashtag\" rel=\"tag\">#<span>RaspberryPi</span></a>. <a href=\"https://mastodon.social/tags/Linguaphile\" class=\"mention hashtag\" rel=\"tag\">#<span>Linguaphile</span></a>. <a href=\"https://mastodon.social/tags/Atheist\" class=\"mention hashtag\" rel=\"tag\">#<span>Atheist</span></a>. Collector of cheap <a href=\"https://mastodon.social/tags/pocketknives\" class=\"mention hashtag\" rel=\"tag\">#<span>pocketknives</span></a>. 4th dan <a href=\"https://mastodon.social/tags/blackbelt\" class=\"mention hashtag\" rel=\"tag\">#<span>blackbelt</span></a> in Okinawan <a href=\"https://mastodon.social/tags/Karate\" class=\"mention hashtag\" rel=\"tag\">#<span>Karate</span></a>. Maine😸Coon owner. Computing since 1981. No punches pulled 👊💥</p><p>Also: <a href=\"https://mastodon.social/tags/synthwave\" class=\"mention hashtag\" rel=\"tag\">#<span>synthwave</span></a> <a href=\"https://mastodon.social/tags/chipmusic\" class=\"mention hashtag\" rel=\"tag\">#<span>chipmusic</span></a> <a href=\"https://mastodon.social/tags/c64music\" class=\"mention hashtag\" rel=\"tag\">#<span>c64music</span></a> <a href=\"https://mastodon.social/tags/hvsc\" class=\"mention hashtag\" rel=\"tag\">#<span>hvsc</span></a> <a href=\"https://mastodon.social/tags/pixelart\" class=\"mention hashtag\" rel=\"tag\">#<span>pixelart</span></a> <a href=\"https://mastodon.social/tags/vivaldi\" class=\"mention hashtag\" rel=\"tag\">#<span>vivaldi</span></a> <a href=\"https://mastodon.social/tags/adhd\" class=\"mention hashtag\" rel=\"tag\">#<span>adhd</span></a> <a href=\"https://mastodon.social/tags/nespresso\" class=\"mention hashtag\" rel=\"tag\">#<span>nespresso</span></a> ☕️ <a href=\"https://mastodon.social/tags/mac\" class=\"mention hashtag\" rel=\"tag\">#<span>mac</span></a> <a href=\"https://mastodon.social/tags/linux\" class=\"mention hashtag\" rel=\"tag\">#<span>linux</span></a></p>",
+   "url": "https://mastodon.social/@dhry",
+   "uri": "https://mastodon.social/users/dhry",
+   "avatar": "https://files.mastodon.social/accounts/avatars/110/431/896/056/195/102/original/8dcb9ee9b8726e8b.png",
+   "avatar_static": "https://files.mastodon.social/accounts/avatars/110/431/896/056/195/102/original/8dcb9ee9b8726e8b.png",
+   "avatar_description": "",
+   "header": "https://files.mastodon.social/accounts/headers/110/431/896/056/195/102/original/275c7cb135a8da70.jpeg",
+   "header_static": "https://files.mastodon.social/accounts/headers/110/431/896/056/195/102/original/275c7cb135a8da70.jpeg",
+   "header_description": "",
+   "followers_count": 386,
+   "following_count": 205,
+   "statuses_count": 15777,
+   "last_status_at": "2026-12-04",
+   "hide_collections": false,
+   "show_media": true,
+   "show_media_replies": true,
+   "show_featured": true,
+   "noindex": false,
+   "feature_approval": {
+    "automatic": [
+     "public"
+    ],
+    "manual": [],
+    "current_user": "denied"
+   },
+   "emojis": [],
+   "roles": [],
+   "fields": [
+    {
+     "name": "Website",
+     "value": "<a href=\"http://www.dhryland.com\" target=\"_blank\" rel=\"nofollow noopener me\" translate=\"no\"><span class=\"invisible\">http://www.</span><span class=\"\">dhryland.com</span><span class=\"invisible\"></span></a>",
+     "verified_at": null
+    },
+    {
+     "name": "Instagram",
+     "value": "<a href=\"https://instagram.com/dhry\" target=\"_blank\" rel=\"nofollow noopener me\" translate=\"no\"><span class=\"invisible\">https://</span><span class=\"\">instagram.com/dhry</span><span class=\"invisible\"></span></a>",
+     "verified_at": null
+    },
+    {
+     "name": "Github",
+     "value": "<a href=\"https://github.com/dhry\" target=\"_blank\" rel=\"nofollow noopener me\" translate=\"no\"><span class=\"invisible\">https://</span><span class=\"\">github.com/dhry</span><span class=\"invisible\"></span></a>",
+     "verified_at": null
+    },
+    {
+     "name": "Threads",
+     "value": "<a href=\"http://www.threads.net/@dhry\" target=\"_blank\" rel=\"nofollow noopener me\" translate=\"no\"><span class=\"invisible\">http://www.</span><span class=\"\">threads.net/@dhry</span><span class=\"invisible\"></span></a>",
+     "verified_at": null
+    }
+   ]
+  },
+  "media_attachments": [
+   {
+    "id": "117730497204585006",
+    "type": "image",
+    "url": "https://files.mastodon.social/media_attachments/files/117/730/497/204/585/006/original/b11e1a3bac5e7ecc.jpeg",
+    "preview_url": "https://files.mastodon.social/media_attachments/files/117/730/497/204/585/006/small/b11e1a3bac5e7ecc.jpeg",
+    "remote_url": null,
+    "preview_remote_url": null,
+    "text_url": null,
+    "meta": {
+     "original": {
+      "width": 1320,
+      "height": 2259,
+      "size": "1320x2259",
+      "aspect": 0.5843293492695883
+     },
+     "small": {
+      "width": 367,
+      "height": 628,
+      "size": "367x628",
+      "aspect": 0.5843949044585988
+     }
+    },
+    "description": null,
+    "blurhash": "UVP??sx]%NRk%MWAaeog~pM{RjxaIUxuozRj"
+   }
+  ],
+  "mentions": [],
+  "tags": [
+   {
+    "name": "raspberrypi",
+    "url": "https://mastodon.social/tags/raspberrypi"
+   }
+  ],
+  "emojis": [],
+  "tagged_collections": [],
+  "quote": null,
+  "card": null,
+  "poll": null,
+  "quote_approval": {
+   "automatic": [
+    "public"
+   ],
+   "manual": [],
+   "current_user": "denied"
+  }
+ },
+ {
+  "id": "117730086183490224",
+  "created_at": "2026-12-04T21:07:29.000Z",
+  "in_reply_to_id": null,
+  "in_reply_to_account_id": null,
+  "sensitive": false,
+  "spoiler_text": "",
+  "visibility": "public",
+  "language": "en",
+  "uri": "https://liliputing.com/?p=203484",
+  "url": "https://liliputing.com/mini-pcs-e-ink-tablets-and-a-linux-laptop-with-ryzen-ai-9-hx-470-liliputing-news-roundup/",
+  "replies_count": 0,
+  "reblogs_count": 0,
+  "favourites_count": 1,
+  "quotes_count": 0,
+  "edited_at": "2026-12-04T21:24:25.000Z",
+  "content": "<p><strong>Mini PCs, E Ink tablets, and Purism’s next Linux phone will have a RISC-V RVA23 chip : Liliputing News Roundup</strong></p>\n\n<p>After launching the Khadas Mind Pro mini PC with Core X7 358H and 64GB RAM earlier this year, Khadas is now selling a Core X9 388H model with 96GB of RAM. But it sells for $3799 ($1200 more than the 358H model) [plus 7 more news items in this roundup]</p>\n\n\n<a rel=\"nofollow noopener\" class=\"hashtag u-tag u-category\" href=\"https://liliputing.com/tag/gamer-card/\" target=\"_blank\">#GamerCard</a> <a rel=\"nofollow noopener\" class=\"hashtag u-tag u-category\" href=\"https://liliputing.com/tag/gigabyte-brix/\" target=\"_blank\">#gigabyteBrix</a> <a rel=\"nofollow noopener\" class=\"hashtag u-tag u-category\" href=\"https://liliputing.com/tag/gpd-win-mini-ultra/\" target=\"_blank\">#GPDWinMiniUltra</a> <a rel=\"nofollow noopener\" class=\"hashtag u-tag u-category\" href=\"https://liliputing.com/tag/khadas/\" target=\"_blank\">#khadas</a> <a rel=\"nofollow noopener\" class=\"hashtag u-tag u-category\" href=\"https://liliputing.com/tag/khadas-mind-pro/\" target=\"_blank\">#khadasMindPro</a> <a rel=\"nofollow noopener\" class=\"hashtag u-tag u-category\" href=\"https://liliputing.com/tag/librem-5/\" target=\"_blank\">#librem5</a> <a rel=\"nofollow noopener\" class=\"hashtag u-tag u-category\" href=\"https://liliputing.com/tag/librem-5-v2/\" target=\"_blank\">#librem5V2</a> <a rel=\"nofollow noopener\" class=\"hashtag u-tag u-category\" href=\"https://liliputing.com/tag/linux-laptop-with-ryen-ai-9-hx470/\" target=\"_blank\">#LinuxLaptopWithRyenAI9Hx470</a> <a rel=\"nofollow noopener\" class=\"hashtag u-tag u-category\" href=\"https://liliputing.com/tag/linux-smartphones/\" target=\"_blank\">#linuxSmartphones</a> <a rel=\"nofollow noopener\" class=\"hashtag u-tag u-category\" href=\"https://liliputing.com/tag/mini-pc-with-intel-arc-graphics/\" target=\"_blank\">#MiniPCWithIntelArcGraphics</a> <a rel=\"nofollow noopener\" class=\"hashtag u-tag u-category\" href=\"https://liliputing.com/tag/mini-pc/\" target=\"_blank\">#miniPc</a> <a rel=\"nofollow noopener\" class=\"hashtag u-tag u-category\" href=\"https://liliputing.com/tag/mobile-linux/\" target=\"_blank\">#mobileLinux</a> <a rel=\"nofollow noopener\" class=\"hashtag u-tag u-category\" href=\"https://liliputing.com/tag/purism/\" target=\"_blank\">#purism</a> <a rel=\"nofollow noopener\" class=\"hashtag u-tag u-category\" href=\"https://liliputing.com/tag/purism-librem-5-v2/\" target=\"_blank\">#purismLibrem5V2</a> <a rel=\"nofollow noopener\" class=\"hashtag u-tag u-category\" href=\"https://liliputing.com/tag/raspberry-pi/\" target=\"_blank\">#raspberryPi</a> <a rel=\"nofollow noopener\" class=\"hashtag u-tag u-category\" href=\"https://liliputing.com/tag/raspberry-pi-os/\" target=\"_blank\">#raspberryPiOs</a> <a rel=\"nofollow noopener\" class=\"hashtag u-tag u-category\" href=\"https://liliputing.com/tag/security-updates/\" target=\"_blank\">#securityUpdates</a> <a rel=\"nofollow noopener\" class=\"hashtag u-tag u-category\" href=\"https://liliputing.com/tag/tuxedo-infinity-book-pro-14/\" target=\"_blank\">#TuxedoInfinityBookPro14</a> <a rel=\"nofollow noopener\" class=\"hashtag u-tag u-category\" href=\"https://liliputing.com/tag/viwoods/\" target=\"_blank\">#viwoods</a> <a rel=\"nofollow noopener\" class=\"hashtag u-tag u-category\" href=\"https://liliputing.com/tag/viwoods-ai-paper-go/\" target=\"_blank\">#ViwoodsAIPaperGo</a> <a rel=\"nofollow noopener\" class=\"hashtag u-tag u-category\" href=\"https://liliputing.com/tag/viwoods-ai-paper-pro/\" target=\"_blank\">#ViwoodsAIPaperPro</a> <a rel=\"nofollow noopener\" class=\"hashtag u-tag u-category\" href=\"https://liliputing.com/tag/wildcat-lake/\" target=\"_blank\">#wildcatLake</a>\n\nRead more: <a href=\"https://liliputing.com/mini-pcs-e-ink-tablets-and-a-linux-laptop-with-ryzen-ai-9-hx-470-liliputing-news-roundup/\" rel=\"nofollow noopener\" translate=\"no\" target=\"_blank\"><span class=\"invisible\">https://</span><span class=\"ellipsis\">liliputing.com/mini-pcs-e-ink-</span><span class=\"invisible\">tablets-and-a-linux-laptop-with-ryzen-ai-9-hx-470-liliputing-news-roundup/</span></a>",
+  "reblog": null,
+  "account": {
+   "id": "111342438099362588",
+   "username": "liliputing_",
+   "acct": "liliputing_@liliputing.com",
+   "display_name": "Brad Linder",
+   "locked": false,
+   "bot": false,
+   "discoverable": true,
+   "indexable": true,
+   "group": false,
+   "created_at": "2022-11-09T00:00:00.000Z",
+   "note": "",
+   "url": "https://liliputing.com/author/liliputing_/",
+   "uri": "https://liliputing.com/author/liliputing_/",
+   "avatar": "https://files.mastodon.social/cache/accounts/avatars/111/342/438/099/362/588/original/a12c6e2db7360f86.jpeg",
+   "avatar_static": "https://files.mastodon.social/cache/accounts/avatars/111/342/438/099/362/588/original/a12c6e2db7360f86.jpeg",
+   "avatar_description": "",
+   "header": "https://mastodon.social/headers/original/missing.png",
+   "header_static": "https://mastodon.social/headers/original/missing.png",
+   "header_description": "",
+   "followers_count": 337,
+   "following_count": 0,
+   "statuses_count": 2563,
+   "last_status_at": "2026-12-04",
+   "hide_collections": true,
+   "show_media": true,
+   "show_media_replies": true,
+   "show_featured": true,
+   "feature_approval": {
+    "automatic": [
+     "disabled"
+    ],
+    "manual": [],
+    "current_user": "denied"
+   },
+   "emojis": [],
+   "fields": [
+    {
+     "name": "Blog",
+     "value": "<p><a rel=\"nofollow noopener\" href=\"https://liliputing.com/\" target=\"_blank\">liliputing.com</a></p>",
+     "verified_at": null
+    },
+    {
+     "name": "Profile",
+     "value": "<p><a rel=\"nofollow noopener\" href=\"https://liliputing.com/author/liliputing_/\" target=\"_blank\">liliputing.com</a></p>",
+     "verified_at": null
+    },
+    {
+     "name": "Homepage",
+     "value": "<p><a rel=\"nofollow noopener\" href=\"https://www.liliputing.com\" target=\"_blank\">www.liliputing.com</a></p>",
+     "verified_at": null
+    }
+   ]
+  },
+  "media_attachments": [
+   {
+    "id": "117730148963071965",
+    "type": "unknown",
+    "url": "https://mastodon.social/media_proxy/117730148963071965/original",
+    "preview_url": "https://mastodon.social/media_proxy/117730148963071965/small",
+    "remote_url": "https://liliputing.com/wp-content/uploads/2026/12/preview-purism-to-bring-risc-v-k3-to-the-librem-5-780x439.webp",
+    "preview_remote_url": null,
+    "text_url": null,
+    "meta": null,
+    "description": "Purism to Bring RISC-V K3 to the Librem 5 v2 at no Additional Cost – Purism (Preview)",
+    "blurhash": "UB68ppIUtSxuWXayayfQ8w%MRiM{ayj[j[fQ"
+   },
+   {
+    "id": "117730086159942099",
+    "type": "unknown",
+    "url": "https://mastodon.social/media_proxy/117730086159942099/original",
+    "preview_url": "https://mastodon.social/media_proxy/117730086159942099/small",
+    "remote_url": "https://liliputing.com/wp-content/uploads/2026/12/preview-khadas-mind-pro-with-96gb-lpddr5x-memory-o.webp",
+    "preview_remote_url": null,
+    "text_url": null,
+    "meta": null,
+    "description": "Khadas Mind Pro with 96GB LPDDR5X memory opens for pre-orders - LinuxGizmos.com (Preview)",
+    "blurhash": "U_LEQcof-;oft7RjWBt7~qayfQj[xut7ofof"
+   },
+   {
+    "id": "117730086166246639",
+    "type": "unknown",
+    "url": "https://mastodon.social/media_proxy/117730086166246639/original",
+    "preview_url": "https://mastodon.social/media_proxy/117730086166246639/small",
+    "remote_url": "https://liliputing.com/wp-content/uploads/2026/12/preview-gigabyte-introduces-0-47-liter-brix-mini-p-780x439.webp",
+    "preview_remote_url": null,
+    "text_url": null,
+    "meta": null,
+    "description": "GIGABYTE introduces 0.47-liter BRIX mini PCs with Intel Wildcat Lake processors - VideoCardz.com (Preview)",
+    "blurhash": "UHRW0b%M~q%M-;oft7of?vWCf6of-;Rjj[t7"
+   }
+  ],
+  "mentions": [
+   {
+    "id": "106324488128898281",
+    "username": "bradlinder",
+    "url": "https://fosstodon.org/@bradlinder",
+    "acct": "bradlinder@fosstodon.org"
+   }
+  ],
+  "tags": [
+   {
+    "name": "gamercard",
+    "url": "https://mastodon.social/tags/gamercard"
+   },
+   {
+    "name": "GigabyteBrix",
+    "url": "https://mastodon.social/tags/GigabyteBrix"
+   },
+   {
+    "name": "gpdwinminiultra",
+    "url": "https://mastodon.social/tags/gpdwinminiultra"
+   },
+   {
+    "name": "khadas",
+    "url": "https://mastodon.social/tags/khadas"
+   },
+   {
+    "name": "khadasmindpro",
+    "url": "https://mastodon.social/tags/khadasmindpro"
+   },
+   {
+    "name": "linuxlaptopwithryenai9hx470",
+    "url": "https://mastodon.social/tags/linuxlaptopwithryenai9hx470"
+   },
+   {
+    "name": "minipcwithintelarcgraphics",
+    "url": "https://mastodon.social/tags/minipcwithintelarcgraphics"
+   },
+   {
+    "name": "minipc",
+    "url": "https://mastodon.social/tags/minipc"
+   },
+   {
+    "name": "raspberrypi",
+    "url": "https://mastodon.social/tags/raspberrypi"
+   },
+   {
+    "name": "RaspberryPiOS",
+    "url": "https://mastodon.social/tags/RaspberryPiOS"
+   },
+   {
+    "name": "securityupdates",
+    "url": "https://mastodon.social/tags/securityupdates"
+   },
+   {
+    "name": "TUXEDOInfinityBookPro14",
+    "url": "https://mastodon.social/tags/TUXEDOInfinityBookPro14"
+   },
+   {
+    "name": "viwoods",
+    "url": "https://mastodon.social/tags/viwoods"
+   },
+   {
+    "name": "viwoodsaipapergo",
+    "url": "https://mastodon.social/tags/viwoodsaipapergo"
+   },
+   {
+    "name": "viwoodsaipaperpro",
+    "url": "https://mastodon.social/tags/viwoodsaipaperpro"
+   },
+   {
+    "name": "wildcatlake",
+    "url": "https://mastodon.social/tags/wildcatlake"
+   },
+   {
+    "name": "librem5",
+    "url": "https://mastodon.social/tags/librem5"
+   },
+   {
+    "name": "librem5v2",
+    "url": "https://mastodon.social/tags/librem5v2"
+   },
+   {
+    "name": "linuxsmartphones",
+    "url": "https://mastodon.social/tags/linuxsmartphones"
+   },
+   {
+    "name": "mobilelinux",
+    "url": "https://mastodon.social/tags/mobilelinux"
+   },
+   {
+    "name": "purism",
+    "url": "https://mastodon.social/tags/purism"
+   },
+   {
+    "name": "purismlibrem5v2",
+    "url": "https://mastodon.social/tags/purismlibrem5v2"
+   }
+  ],
+  "emojis": [],
+  "tagged_collections": [],
+  "quote": null,
+  "card": null,
+  "poll": null,
+  "quote_approval": {
+   "automatic": [
+    "public"
+   ],
+   "manual": [],
+   "current_user": "denied"
+  }
+ }
+]

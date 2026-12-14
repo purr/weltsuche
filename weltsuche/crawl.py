@@ -1,4 +1,4 @@
-"""`crawl`: a site walked from one page, breadth first, and the links its
+"""links with depth: a site walked from one page, breadth first, and the links its
 pages hold. the way to find what a server keeps but does not link from its
 front page (manuals, datasheets, catalogues, price lists, part-number
 tables), and to list what an open directory holds, subdirectories included.
@@ -6,9 +6,10 @@ tables), and to list what an open directory holds, subdirectories included.
 how it walks:
 - every page is read by fetch as raw html: walls, rescues and the cache as
   for any fetch, and each page once. requests to one host are spaced by
-  fetch's host bucket (ENGINE_GAP_S plus jitter, about 6 s), so about 18
-  pages of one site fit in CRAWL_DEADLINE_S (115 s), which bounds the whole
-  walk, browser renders included; what was still queued then is named.
+  fetch's host bucket (ENGINE_GAP_S plus jitter, about 6 s), so about 16
+  pages of one site fit in CRAWL_DEADLINE_S (115 s, cut to CALL_DEADLINE_S
+  less 5 s, 105 s, in a tool call), which bounds the whole walk, browser
+  renders included; what was still queued then is named.
 - the walk never leaves the start page's host (with or without www.): links
   to other hosts are listed, never followed, and a page that redirects off
   the site is not walked on. only links that look like pages are followed
@@ -50,6 +51,7 @@ from . import fetch as fetch_mod
 from . import links as links_mod
 from . import net
 from .models import reply_json
+from .text import human_size
 
 log = logging.getLogger("weltsuche.crawl")
 
@@ -168,19 +170,6 @@ class Entry:
     is_dir: bool
     size: str = ""
     modified: str = ""
-
-
-def human_size(n):
-    """a byte count the way a person reads it: 1.2 MB, 340 KB, 812 B."""
-    if n is None:
-        return ""
-    if n < 1024:
-        return f"{n} B"
-    if n < 1024 ** 2:
-        return f"{n / 1024:.0f} KB"
-    if n < 1024 ** 3:
-        return f"{n / 1024 ** 2:.1f} MB"
-    return f"{n / 1024 ** 3:.2f} GB"
 
 
 def size_bytes(text):
@@ -695,7 +684,7 @@ async def _crawl(rt, url, match, depth, max_pages, same_site_only, max_links, la
         reply.error = f"not a url: {start[:200]} ({e})"
         return reply
     if private_host(start):
-        reply.error = f"refused: {start} is an address on this machine or the local network; crawl walks the public web only"
+        reply.error = f"refused: {start} is an address on this machine or the local network; links walks the public web only"
         return reply
     try:
         ok = links_mod.Matcher(match)
@@ -853,7 +842,7 @@ async def _crawl(rt, url, match, depth, max_pages, same_site_only, max_links, la
                 left = end - loop.time()
                 if left < RENDER_MIN_S:
                     page.error = (f"no links in the html, and {max(0.0, left):.0f}s left of the crawl's deadline are "
-                                  f"too few for a browser render (CRAWL_DEADLINE_S); crawl this page on its own")
+                                  f"too few for a browser render (CRAWL_DEADLINE_S); walk from this page on its own")
                 else:
                     rendered, final = await _render(rt, page_url, lang, left)
                     if rendered is None:
@@ -931,7 +920,7 @@ async def _crawl(rt, url, match, depth, max_pages, same_site_only, max_links, la
         first = ", ".join(u for u, *_ in queued[:3])
         cause = stopped or f"max_pages={max_pages} reached"
         notes.append(f"{cause}: {len(queued)} more pages were queued and not read (first: {first}); "
-                     f"raise max_pages, or crawl from one of them")
+                     f"raise max_pages, or walk from one of them")
     elif stopped:
         notes.append(stopped)
     if deeper:

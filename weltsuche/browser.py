@@ -67,18 +67,13 @@ from selectolax.parser import HTMLParser
 from tld import get_fld
 from tld.helpers import project_dir
 
-from . import net, state
+from . import net, state, tempdirs
 from .models import Page
 from .text import visible_text
 
 if TYPE_CHECKING:
     # for the type checker alone: playwright is imported lazily (start-up time)
     from playwright.async_api import Browser
-
-if sys.platform == "win32":
-    import msvcrt
-else:
-    import fcntl
 
 log = logging.getLogger("weltsuche.browser")
 
@@ -142,6 +137,10 @@ START_RETRY_S = 60
 # firefox of its own: 12 of 13.7 s, the launch itself 1.3 s (measured
 # 2026-11-24). the probe's answer is kept on disk (_cache_gpu_probe)
 START_TIMEOUT_S = 90
+# what a started browser and its install may take on disk, mb: a profile came
+# to 50 to 134 mb, the unpacked install to 2,468 (measured 2026-12-10)
+PROFILE_MB = 150
+INSTALL_MB = 2600
 
 # how long one read of the rendered html may take: a page script that never
 # yields keeps the browser from answering, and the read had no bound of its
@@ -588,45 +587,6 @@ def _followed(record):
         return None
 
 
-class _Lock:
-    """a lock between processes on one file, taken without waiting and held
-    until release() or the end of the process: the system lets go of a dead
-    process's locks, so a download killed midway leaves none behind."""
-
-    def __init__(self, path):
-        self.path, self._fd = Path(path), None
-
-    def take(self):
-        """True when this process holds the lock now, False while another one does."""
-        if self._fd is not None:
-            return True
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o644)
-        try:
-            if sys.platform == "win32":
-                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-            else:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            os.close(fd)
-            return False
-        self._fd = fd
-        return True
-
-    def release(self):
-        fd, self._fd = self._fd, None
-        if fd is None:
-            return
-        try:
-            if sys.platform == "win32":
-                os.lseek(fd, 0, os.SEEK_SET)
-                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
-            else:
-                fcntl.flock(fd, fcntl.LOCK_UN)
-        finally:
-            os.close(fd)
-
-
 def _download_files():
     """(the download's lock, its progress file): beside camoufox's own
     folder, which every weltsuche process shares whatever its data folder,
@@ -654,7 +614,7 @@ def _elsewhere(lock_path, progress_path):
     holds the lock; None when no other process downloads the browser."""
     if not progress_path.exists():
         return None
-    lock = _Lock(lock_path)
+    lock = tempdirs.Lock(lock_path)
     if lock.take():
         lock.release()  # a file a killed download left: nobody downloads
         return None
@@ -684,7 +644,7 @@ def _fetch(s, lock_path, progress_path):
     call, so a call that never runs (its task cancelled first) takes none;
     the progress file goes before the lock does, so the next process to take
     the lock reads no stale one."""
-    lock = _Lock(lock_path)
+    lock = tempdirs.Lock(lock_path)
     if not lock.take():
         return False
     try:
@@ -769,7 +729,7 @@ def running():
         return False
 
 
-async def ensure_installed(wait_s=DOWNLOAD_WAIT_S):
+async def ensure_installed(wait_s=DOWNLOAD_WAIT_S, keep_free_mb=0):
     """'' when the browser is ready, otherwise why not. one weltsuche process
     downloads it at a time (PROGRESS_WRITE_S): this one, in a worker thread,
     or the one that holds the download's lock, whose progress this one shows
@@ -778,7 +738,8 @@ async def ensure_installed(wait_s=DOWNLOAD_WAIT_S):
     call, which waits for it up to `wait_s` while its pace says it ends by
     then, and answers download_note's word on it when it will not. a browser
     that is in is ready once no other process downloads it: camoufox deletes
-    an install whose last step has not run yet."""
+    an install whose last step has not run yet. no download starts while its
+    drive has less than `keep_free_mb` free past the install's INSTALL_MB."""
     s = _shared()
     if s["ready"]:
         return ""
@@ -789,6 +750,10 @@ async def ensure_installed(wait_s=DOWNLOAD_WAIT_S):
         s["ready"] = True
         return ""
     if s["download"] is None or (s["download"].done() and s["download"].exception()):
+        short = await asyncio.to_thread(state.short_of_room, _download_files()[0].parent, keep_free_mb, INSTALL_MB)
+        if short:
+            # the 2.4 gb install could fill a drive (2026-12-10)
+            return f"the browser (camoufox) is not downloaded: {short}; free some space and retry"
         s["progress"] = _Download()
         s["download"] = asyncio.ensure_future(_obtain(s))
     task = s["download"]
@@ -891,10 +856,17 @@ async def _browser(rt, deadline):
         if failed and time.monotonic() - failed[0] < START_RETRY_S:
             raise BrowserError(failed[1])
         if s["starting"] is None:
+            short = await asyncio.to_thread(state.short_of_room, Path(rt.http.cookie_dir).parent,
+                                            rt.config.DISK_KEEP_FREE_MB, PROFILE_MB)
+            if short:
+                # a browser's profile filled what little was left of a full drive (2026-12-10)
+                raise BrowserError(f"the browser is not started: {short}; free some space and retry")
             # imported off the event loop, as _installed is (ensure_installed)
             camoufox_api = await asyncio.to_thread(importlib.import_module, "camoufox.async_api")
             AsyncCamoufox = camoufox_api.AsyncCamoufox
             await asyncio.to_thread(_cache_gpu_probe, Path(rt.http.cookie_dir).parent / "browser-gpu.json")
+            # profiles in the system's temp folder stayed there for good when the job killed node (2026-12-10)
+            await asyncio.to_thread(tempdirs.claim, Path(rt.http.cookie_dir).parent)
             cm = AsyncCamoufox(headless=True, humanize=False, block_webrtc=True, i_know_what_im_doing=True,
                                os=_host_os(), enable_cache=True, firefox_user_prefs=PREFS)
             task = asyncio.ensure_future(asyncio.wait_for(cm.__aenter__(), START_TIMEOUT_S))
@@ -987,6 +959,8 @@ async def close():
             await asyncio.wait_for(cm.__aexit__(None, None, None), 15)
         except Exception:  # shutting down; logged
             log.exception("browser: close failed")
+    # the driver's own cleanup leaves what it had not removed within the cap above (2026-12-10)
+    await asyncio.to_thread(tempdirs.release)
 
 
 # -- per-site contexts ----------------------------------------------------------
@@ -2068,7 +2042,7 @@ async def render(rt, url, lang=None, *, warmup=True, wait_s=None, budget_s=None,
     end = time.monotonic() + budget
     # the wait for a download leaves the start and the page their time: a
     # download that ended with the budget left them none
-    missing = await ensure_installed(min(DOWNLOAD_WAIT_S, budget - INSTALL_RESERVE_S))
+    missing = await ensure_installed(min(DOWNLOAD_WAIT_S, budget - INSTALL_RESERVE_S), rt.config.DISK_KEEP_FREE_MB)
     if missing:
         raise BrowserError(missing)
     s = _shared()

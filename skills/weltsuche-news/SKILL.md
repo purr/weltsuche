@@ -1,6 +1,6 @@
 ---
 name: weltsuche-news
-description: use when a task needs news or anything dated - what happened today, this week or in a period, recent coverage of a company, person or event, how different countries report a story, a press release, the date a page was published, an old or removed version of a page, an article that has since changed or gone (404), or a page as it looked on a given day in the wayback machine or archive.today. tools - search with engines news (google_news, bing_news, gdelt, tagesschau) and time, dork_search news preset, research, fetch with route wayback or archive_today, http_request on the wayback cdx api.
+description: use when a task needs news or anything dated - what happened today, this week or in a period, recent coverage of a company, person or event, how different countries report a story, a press release, the date a page was published, an old or removed version of a page, an article that has since changed or gone (404), or a page as it looked on a given day in the wayback machine or archive.today. tools - search with engines news (google_news, bing_news, gdelt, tagesschau) and time, dork_search news preset, fetch with route wayback or archive_today, http_request on the wayback cdx api.
 ---
 
 # weltsuche: news and archived pages
@@ -36,8 +36,8 @@ several (`"de"` with `region: "at"`, `"zh-TW"`). `dork_search` preset
 - a google news or bing news hit names its date in utc, converted from the
   feed's own offset.
 - results from a range: `after:2024-09-01 before:2024-12-31` in the query
-  (startpage and google read it); `dorks` shows what each other engine is
-  sent.
+  (startpage and google read it); [dorks.md](../weltsuche/dorks.md) says
+  what each other engine gets.
 - startpage snippets open with the page's date.
 
 ## archived pages
@@ -45,9 +45,9 @@ several (`"de"` with `region: "at"`, `"zh-TW"`). `dork_search` preset
 | need | call |
 |---|---|
 | a page that is gone or walled | `fetch` tries the archives itself; `route: "wayback"` or `"archive_today"` forces one |
-| the page as it was on a day | `fetch("https://web.archive.org/web/<yyyymmdd>/<url>")`, `via` names the capture taken |
+| the page as it was on a day | `fetch` on `https://web.archive.org/web/<yyyymmdd>/<url>`, `via` names the capture taken |
 | every capture with its date | `http_request` on `https://web.archive.org/cdx/search/cdx` |
-| archive.today's newest copy | `fetch("https://archive.ph/newest/<url>")` |
+| archive.today's newest copy | `fetch` on `https://archive.ph/newest/<url>` |
 | archive.today's capture list | `http_request(url="https://archive.ph/timemap/<url>", find="<year>")` |
 
 an archived copy says so in `notes` with its date: cite that date. a
@@ -64,7 +64,7 @@ fetch an older one by its date. the full recipe, with the cdx parameters
 a week of coverage in three countries:
 
 ```json
-{"tool": "research", "queries": [
+{"tool": "search", "queries": [
   {"query": "Volkswagen Werksschließung", "lang": "de", "engines": ["news"], "time": "week"},
   {"query": "Volkswagen plant closure", "lang": "en", "engines": ["news"], "time": "week"},
   {"query": "大众 工厂 关闭", "lang": "zh", "engines": ["news"], "time": "week"}], "read": 4, "focus": "auto"}
@@ -73,7 +73,7 @@ a week of coverage in three countries:
 a page as it was in june 2019:
 
 ```json
-{"tool": "fetch", "url": "https://web.archive.org/web/20190601/https://www.example.com/pricing"}
+{"tool": "fetch", "requests": [{"url": "https://web.archive.org/web/20190601/https://www.example.com/pricing"}]}
 ```
 
 one capture a month during 2023, to see when a fact changed:
@@ -85,7 +85,7 @@ one capture a month during 2023, to see when a fact changed:
 a removed article through archive.today:
 
 ```json
-{"tool": "fetch", "url": "https://www.example.com/news/2024/article", "route": "archive_today"}
+{"tool": "fetch", "requests": [{"url": "https://www.example.com/news/2024/article", "route": "archive_today"}]}
 ```
 
 ## reporting

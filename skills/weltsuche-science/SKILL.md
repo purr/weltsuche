@@ -1,6 +1,6 @@
 ---
 name: weltsuche-science
-description: use when a task depends on papers or biomedical data - a study, its full text, a doi, pmid, pmcid or arxiv id, a preprint, citation counts, supplementary tables or data files, clinical trials and their status or results, a drug label, boxed warning or eu authorisation, a drug's targets, affinities, interactions, pharmacogenomics or adverse event reports, a gene, protein or compound, a medical or scientific claim to check, the literature on a drug or topic, or what was known at a given date. tools - paper, search with engines science, medical and pharmacology (pubmed, europepmc, crossref, openalex, arxiv, dblp, inspire, zbmath, clinicaltrials, openfda, faers, ema, chembl, pubchem, iuphar, dgidb, clinpgx, opentargets, uniprot, ncbi_gene), research, links, fetch with focus.
+description: use when a task depends on papers or biomedical data - a study, its full text, a doi, pmid, pmcid or arxiv id, a preprint, citation counts, supplementary tables or data files, clinical trials and their status or results, a drug label, boxed warning or eu authorisation, a drug's targets, affinities, interactions, pharmacogenomics or adverse event reports, a gene, protein or compound, a medical or scientific claim to check, the literature on a drug or topic, or what was known at a given date. tools - paper, search with engines science, medical and pharmacology (pubmed, europepmc, crossref, openalex, arxiv, dblp, inspire, zbmath, clinicaltrials, openfda, faers, ema, chembl, pubchem, iuphar, dgidb, clinpgx, opentargets, uniprot, ncbi_gene) with read, links, fetch with focus.
 ---
 
 # weltsuche: science and medicine
@@ -31,7 +31,7 @@ description: use when a task depends on papers or biomedical data - a study, its
 | pubchem, uniprot, ncbi_gene | a compound by name (formula, weight, smiles); proteins, human first; the genes a query names by symbol, name or disease |
 | rxnorm, rxclass | us drug names: the concept a brand, misspelling or foreign name stands for ("Lipitor", "acetominophen", "Acetylsalicylsäure") with ingredients and dose forms; a drug's atc and pharmacologic class, mechanism and the diseases it may treat, or the drugs of a class or disease (colloquial class names too: "statin", "beta blocker") |
 
-these engines match keywords, so query `"erdafitinib FGFR3"` rather than a
+these engines match keywords, so query `erdafitinib FGFR3` rather than a
 question. pubmed, arxiv, openalex and crossref take `time`; the others do
 not, and `summary` names them. one paper that several engines list comes
 back as one hit with its `doi`, and so does one listed without a doi, by
@@ -43,7 +43,7 @@ reports that english search misses.
 
 to find it as completely as the engines allow:
 
-1. one `search_many` call with a keyword query per angle: the substance
+1. one `search` call with a keyword query per angle: the substance
    alone; the substance with each trial's name; with the indication; with
    the mechanism or resistance; with pharmacokinetics; with adverse events.
 2. each on `engines: ["pubmed", "europepmc", "crossref"]` with
@@ -55,8 +55,15 @@ to find it as completely as the engines allow:
 5. `paper` for each full text that matters. `fetch` on a pubmed hit returns
    the record first (abstract, mesh terms, trial registrations) and the
    open pmc full text after it, or a bookshelf chapter's text (livertox).
+6. grow from the papers that fit: their mesh terms go back to pubmed as
+   `term[mh]` (field tags in [operators.md](../weltsuche/operators.md)),
+   their references are read as below, and the papers that cite them come
+   from openalex: `fetch` on
+   `https://api.openalex.org/works?filter=cites:W2741809807&sort=publication_date:desc`
+   with the paper's openalex id (`https://api.openalex.org/works/doi:<doi>`
+   gives it), from https://help.openalex.org/how-to/api-recipes/.
 
-`research` reads papers the same way: `per_site` counts a doi link under
+`search` with `read` reads papers the same way: `per_site` counts a doi link under
 its registrant (`doi.org/10.1056` is nejm's), so `per_site: 2` reads two
 papers of each publisher, and a paper the searches list at several
 addresses (its pubmed page, its doi.org link) is read once, every listing
@@ -65,7 +72,7 @@ among them, gives its place to the next result as soon as it fails,
 passing over the results of any publisher that has walled a page by then.
 
 ```json
-{"tool": "search_many", "queries": [
+{"tool": "search", "queries": [
   {"query": "erdafitinib", "engines": ["pubmed", "europepmc", "crossref"], "max_results": 30},
   {"query": "erdafitinib THOR", "engines": ["pubmed", "europepmc", "crossref"], "max_results": 30},
   {"query": "erdafitinib urothelial carcinoma", "engines": ["pubmed", "europepmc", "crossref"], "max_results": 30},
@@ -109,7 +116,7 @@ what was known on a day: `time` on the search, a date range in the query
 (`after:2024-09-01 before:2024-12-31` for startpage and google), the
 `date` fetch returns (only when the page's metadata declares one: a meta
 tag, json-ld or a `<time datetime>` element), and the archived page as it
-was (`fetch("https://web.archive.org/web/<yyyymmdd>/<url>")`). the full
+was (`fetch` on `https://web.archive.org/web/<yyyymmdd>/<url>`). the full
 recipe with the wayback cdx call is "dated information" in the
 `weltsuche` skill's playbooks.md.
 
@@ -118,7 +125,7 @@ recipe with the wayback cdx call is "dated information" in the
 trials and labels for a drug in one call:
 
 ```json
-{"tool": "search", "query": "erdafitinib urothelial", "engines": ["medical"], "max_results": 20}
+{"tool": "search", "queries": [{"query": "erdafitinib urothelial", "engines": ["medical"], "max_results": 20}]}
 ```
 
 one paper, only the passages with the primary endpoint:
@@ -136,7 +143,7 @@ the supplement of a pmc article:
 a claim checked across languages, papers next to the web:
 
 ```json
-{"tool": "research", "queries": [
+{"tool": "search", "queries": [
   {"query": "vitamin d supplementation covid mortality meta-analysis", "engines": ["science"], "time": "year"},
   {"query": "维生素D 新冠 死亡率 荟萃分析", "lang": "zh"},
   {"query": "Vitamin D COVID Sterblichkeit Metaanalyse", "lang": "de"}], "read": 4, "focus": "auto"}

@@ -335,6 +335,9 @@ MAX_PARALLEL = 2
 # focus (see _focus): the text is cut into passages of about this many
 # characters, whole lines where the lines allow it
 FOCUS_PASSAGE_CHARS = 600
+# passages naming two or more words of a focus it takes before those naming
+# only one of them (and no word of `then`) are left out
+FOCUS_STRONG_MIN = 3
 
 # tolls (tolls.py) answered in one page load, anubis aside: a cookie check
 # can hand over to a meta refresh, a meta refresh to a page that sets a
@@ -2004,12 +2007,16 @@ def _rescue_routes(rt, url, lang, raw, short, first, thin=False):
         elif name not in _warned:
             _warned.add(name)
             log.warning("fetch: FETCH_RESCUE names %r, which is no rescue (known: %s); left out", name, ", ".join(RESCUES))
-    if _server_failure(first) or dead or _sent_away(first):
-        # the origin fails, cannot be reached, or sends every client to its sign-in form or its check for robots:
-        # what an archive kept, first
+    if _archives_first(first):
         archived = [r for r in out if r[0] in ("wayback", "archive.today")]
         out = archived + [r for r in out if r[0] not in ("wayback", "archive.today")]
     return out
+
+
+def _archives_first(first):
+    """the origin fails, cannot be reached, or sends every client to its
+    sign-in form or its check for robots: what an archive kept goes first."""
+    return _server_failure(first) or _dead(first) or _sent_away(first)
 
 
 def _tls_family(profile):
@@ -2052,7 +2059,13 @@ def _kept_back(url, to):
     tried, says why it was not asked."""
     page = Page(url=url, error=f"not asked: the url carries a login, a parameter named like a secret or a token in "
                                f"its path, which {to} is never sent")
-    return lambda captures=None: _given_page(page)
+
+    def stand_in(captures=None):
+        return _given_page(page)
+
+    # never learned or put first (_learned_first): it reads nothing
+    stand_in.kept_back = True
+    return stand_in
 
 
 # hosts on which every rescue profile failed, by monotonic time, per client
@@ -2121,8 +2134,12 @@ async def _rescue(rt, url, lang, raw, short, first, tried, beat=None):
     profile read the page thin, the other profiles are not asked for it. a
     rescue is not begun when the fetch's deadline is too close, and one
     still running at the deadline is stopped; both are named in `tried`.
-    a host on which every profile failed is remembered (_profiles_failed)."""
+    a host on which every profile failed is remembered (_profiles_failed).
+    the rescue that read a host's page is tried first on that host's next
+    refused page, for FETCH_LEARN_TTL_S (_learned_first)."""
     routes = _rescue_routes(rt, url, lang, raw, short, first, thin=beat is not None)
+    routes, learned = await _learned_first(rt, url, routes, first)
+    learned_failed = False
     if beat is not None:
         floor = max(THIN_CHARS, len(beat.text.strip()) + 1)
     else:
@@ -2193,16 +2210,20 @@ async def _rescue(rt, url, lang, raw, short, first, tried, beat=None):
                 if left is None or not bound.expired():
                     log.exception("fetch: rescue %s timed out on its own for %s", label, url)
                     tried.append(f"{label}: {net.bug(e)}")
+                    learned_failed = learned_failed or label == learned
                     continue
                 tried.append(f"{label}: stopped at the fetch's deadline ({_DEADLINE_NAME.get()})")
                 continue
             except Exception as e:  # a bug in one rescue must not lose the others; logged with its traceback
                 log.exception("fetch: rescue %s failed for %s", label, url)
                 tried.append(f"{label}: {net.bug(e)}")
+                learned_failed = learned_failed or label == learned
                 continue
             page, size, built, reads = judged(page)
             if reads:
-                return page.model_copy(update={"tried": [*tried, *page.tried]})
+                notes = await _learn(rt, url, label, learned)
+                return page.model_copy(update={"tried": [*tried, *page.tried], "notes": [*page.notes, *notes]})
+            learned_failed = learned_failed or label == learned
             if not page.error and size >= RESCUE_MIN_CHARS and size > (len(best.text.strip()) if best else 0):
                 best = page
             if label.startswith("profile "):
@@ -2218,10 +2239,56 @@ async def _rescue(rt, url, lang, raw, short, first, tried, beat=None):
             await asyncio.gather(*early.values(), return_exceptions=True)
     if profiles and profiles_failed == profiles:
         _PROFILES_FAILED.setdefault(rt.http, {})[_host(url)] = time.monotonic()
+    if learned_failed:
+        # it ran and failed with the rest: the next refused page of the host takes the default order again.
+        # one stopped at the deadline or never begun proved nothing and is kept
+        await rt.cache.put(_learned_key(url), "")
     if best is not None and best is not beat:
         return best.model_copy(update={"tried": [*tried, *best.tried], "partial": True,
                                        "notes": [*best.notes, "the fullest of the thin answers; no route read more of the page"]})
     return _proven_missing(first.model_copy(update={"tried": tried}))
+
+
+def _learned_key(url):
+    return f"rescue-route:{_host(url)}"
+
+
+async def _learned_first(rt, url, routes, first):
+    """(`routes` with the rescue that last read a page of the url's host
+    first, that rescue's label or ""): sites change their walls, so what is
+    learned lasts FETCH_LEARN_TTL_S (0 learns nothing), and a learned rescue
+    that fails is forgotten (_learn); the rest keep their order. a failure
+    that sends the archives first (_archives_first) keeps that order, and a
+    stand-in that sends nothing (_kept_back) is not put first."""
+    ttl = rt.config.FETCH_LEARN_TTL_S
+    if ttl <= 0 or _archives_first(first):
+        return routes, ""
+    label = await rt.cache.get(_learned_key(url), ttl)
+    run = dict(routes).get(label) if label else None
+    if run is None or getattr(run, "kept_back", False):
+        return routes, ""
+    return [r for r in routes if r[0] == label] + [r for r in routes if r[0] != label], label
+
+
+async def _learn(rt, url, label, learned):
+    """remember `label`, the rescue that read the url's page, for its host,
+    and answer the notes for the page: which rescue went first and why. an
+    archive's copy is old and says nothing about how the host's next live
+    page is read: it is not learned, and a learned rescue it stood in for is
+    forgotten."""
+    if rt.config.FETCH_LEARN_TTL_S <= 0:
+        return []
+    live = label not in ("wayback", "archive.today")
+    if live or learned:
+        # put again on every read, so a rescue that keeps reading the host is not forgotten at the ttl
+        await rt.cache.put(_learned_key(url), label if live else "")
+    if not learned:
+        return []
+    if label == learned:
+        return [f"rescue: {label} went first, as it read {_host(url)} before (FETCH_LEARN_TTL_S; route forces "
+                f"another)"]
+    return [f"rescue: {learned}, which read {_host(url)} before, did not read it this time"
+            + (f"; {label} read it and goes first next" if live else "; forgotten")]
 
 
 async def _warmup(rt, url, lang, raw, short):
@@ -2308,14 +2375,30 @@ def _named_secret(url):
                                       for k, _ in parse_qsl(parts.query, keep_blank_values=True))
 
 
-# a random token's shape in a path: 16 characters and more, letters and digits both
+# a random token's shape in a path segment: 16 characters and more, letters and digits both
 _TOKEN_SEGMENT = re.compile(r"(?=[^/]*\d)(?=[^/]*[A-Za-z])[\w.~%-]{16,}")
 # hyphen-joined words and numbers (getting-started-2024-guide) have a token's
 # shape too; a word is one case run, with a vowel once it is 4 letters long.
 # no re.I: it let a mixed-case token (QwErTyUiOpAsD) pass as one word (review 2026-12-01)
 _SLUG_WORD = re.compile(r"(?=.{0,3}$|.*[aeiouyAEIOUY])(?:[a-z]+|[A-Z][a-z]*|[A-Z]+)", re.S)
 _NOT_HEX = re.compile(r"[g-z]", re.I)
-_ONE_CASE = re.compile(r"[a-z]+|[A-Z][a-z]*|[A-Z]+")
+# a part number or model code (DLLA150P1566, STM32F103C8T6, 6ES7214) or a number behind a short
+# prefix (t20241017, ky19382) reads as a word; capitals at most 14, so a 16-character base32 token
+# alone stays a token.
+# shortcut: a token split by hyphens into parts of 6 characters at most and unequal length passes as a
+# slug; upgrade when a capability link of that shape turns up
+_PART_NO = re.compile(r"[A-Z0-9]{1,14}|[A-Za-z]{1,3}\d+")
+_LOWER_HEX = re.compile(r"(?=.*[a-f])[0-9a-f]{8,}")
+# a doi's suffix (s12903-026-08107-x, j.1600-0722.1989.tb01458.x) follows its 10.<registrant> segment
+_DOI_SEGMENT = re.compile(r"10\.\d{4,9}(?:\.\d+)*")
+# public ids of a token's shape: a wayback stamp with its flag (20090312000000id_), a pii
+# (S0022283609001234) or another number with a letter at an end
+_PUBLIC_ID = re.compile(r"\d{1,14}(?:id|im|js|cs|if|fw)_|[A-Z]?\d+[A-Z]?")
+# a git commit behind a code host's blob, tree or commit view is public
+_GIT_SHA = re.compile(r"[0-9a-f]{40}")
+_SHA_VIEWS = frozenset({"blob", "tree", "commit", "commits", "raw", "blame"})
+_DIGIT = re.compile(r"\d")
+_LETTER = re.compile(r"[A-Za-z]")
 # the path segment a one-time link puts its code after, words included (/invite/happy-tiger-42)
 _ONE_TIME = re.compile(r"invites?|invitations?|reset|magic(?:[-_]?link)?|verify|verification|confirm(?:ation)?|"
                        r"activat(?:e|ion)|unsubscribe", re.I)
@@ -2325,32 +2408,61 @@ _SHARE_PATH = re.compile(r"(?:^|\.)(?:dropbox\.com/(?:s|sh|scl/fi)/|(?:docs|driv
                          r"discord(?:app)?\.com/api/(?:v\d+/)?webhooks/)", re.I)
 
 
+def _plain(word):
+    """whether `word` reads as a word: 3 characters at most (v2, mp3), a part
+    number, or letters in one case run in any script (Bedienungsanleitung, 数据手册)."""
+    return len(word) <= 3 or bool(_PART_NO.fullmatch(word)) or word.isalpha() and (
+        word == word.lower() or word == word.upper() or word[1:] == word[1:].lower())
+
+
+def _key_groups(segment):
+    """whether `segment` is a licence key's shape: 3 hyphen groups and more of
+    one length (4 to 8), each with letters and digits (ABCD1-EFGH2-JKLM3)."""
+    groups = segment.split("-")
+    return len(groups) >= 3 and len({len(g) for g in groups}) == 1 and 4 <= len(groups[0]) <= 8 and all(
+        _DIGIT.search(g) and _LETTER.search(g) for g in groups)
+
+
 def _slug(segment):
     """whether `segment` is words and numbers joined by - _ . or ~, not a
-    random token: two parts and more, every part with letters one word or 3
-    characters at most (v2, mp3), and one word of 4 letters and more that is
-    no hex."""
+    random token: two parts and more, no part past 6 characters that reads as
+    no word (or a title's words around few of them), no hex run and no
+    licence key."""
     parts = [p for p in re.split(r"[-_.~]+", segment) if p]
+    if len(parts) < 2 or _key_groups(segment):
+        return False
     words = [p for p in parts if not p.isdigit()]
-    # a part mixing letters and digits past 3 characters is an id; a letters-only part of one case run is a word
-    odd = [w for w in words if len(w) > 3 and not (w.isalpha() and _ONE_CASE.fullmatch(w))]
-    strong = [w for w in words if len(w) > 3 and w not in odd and _SLUG_WORD.fullmatch(w) and _NOT_HEX.search(w)]
+    # short mixed parts (rev3, b650e, 00v4) were ids too, so a datasheet's or a reddit thread's address
+    # counted as a token and lost the archives and the reader (audit 2026-12-08: 909 of 943 real addresses)
+    odd = [w for w in words if len(w) > 6 and not _plain(w)]
+    if not odd:
+        return not any(_LOWER_HEX.fullmatch(w) for w in words)
+    strong = [w for w in words if len(w) > 3 and _SLUG_WORD.fullmatch(w) and _NOT_HEX.search(w)]
     # a title's words with one id at its end (medium's how-to-read-pdfs-1a2b3c4d5e6f) are a slug too: as a
     # token it lost the archive and reader rescues (2026-12-01)
     trailing_id = len(odd) == 1 and parts[-1] == odd[0] and len(words) >= 3
-    return len(parts) > 1 and bool(strong) and (not odd or trailing_id)
+    return bool(strong) and (trailing_id or len(strong) >= 2 * len(odd))
+
+
+def _token_segment(segment, before):
+    """whether one path segment (percent-decoded) is a token; `before` is the
+    segment ahead of it."""
+    return bool(_TOKEN_SEGMENT.fullmatch(segment)) and not _PUBLIC_ID.fullmatch(segment) and not (
+        before.lower() in _SHA_VIEWS and _GIT_SHA.fullmatch(segment)) and not _slug(segment)
 
 
 def _token_path(url):
     """whether the path of `url` holds a token: a segment of a token's shape
-    that is no slug, any segment after one a one-time link names, or a known
-    share link's key. archives and readers were sent such capability links
-    whole (google docs' /d/<id>, /reset/<token>; security review 2026-12-01)."""
+    that is no slug or public id, any segment after one a one-time link names,
+    or a known share link's key. archives and readers were sent such capability
+    links whole (google docs' /d/<id>, /reset/<token>; security review 2026-12-01)."""
     parts = urlsplit(url)
-    segments = [s for s in parts.path.split("/") if s]
+    # decoded, so a percent-encoded title (%E6%95%B0...) is judged by its words
+    segments = [unquote(s) for s in parts.path.split("/") if s]
+    doi = next((i for i, s in enumerate(segments) if _DOI_SEGMENT.fullmatch(s)), len(segments))
     return bool(_SHARE_PATH.search(f"{parts.hostname or ''}{parts.path}")) or any(
         _ONE_TIME.fullmatch(name) for name in segments[:-1]) or any(
-        _TOKEN_SEGMENT.fullmatch(s) and not _slug(s) for s in segments)
+        _token_segment(s, before) for before, s in zip(["", *segments[:doi]], segments[:doi]))
 
 
 def _local_name(host):
@@ -3019,6 +3131,9 @@ async def _onion(rt, url, lang, raw, route):
     through tor and only so, before any resolver, route, archive or cache
     sees it. read as a clear-web page is read (_document), every text of it
     judged by the csam filter and the abuse list (onion.Onion.cleaned)."""
+    if not rt.config.TORRENTS_AND_ONION:
+        return Page(url=url, error="refused: onion addresses are switched off (TORRENTS_AND_ONION in config.py, or the "
+                                   "plugin's setting \"torrents and onion\"); no other route reads one")
     if route not in ("auto", "direct"):
         return Page(url=url, error=f"refused: an onion address is read through tor only, never by route={route!r}: "
                                    f"no archive, reader or browser is shown one; leave route out")
@@ -3241,6 +3356,11 @@ def _focus(text, focus, max_chars, then=None, shown=()):
             scored.append((listed, hits, later, offset, passage))
     if not scored:
         return None, False, f"focus: no passage mentions {what}; the page follows as without focus"
+    matching = len(scored)
+    # "spark plug gap" filled its room with passages on fuel and batteries that
+    # named "plug" or "gap" alone, after the few that named the gap (fresh-agent trial 2026-12-06)
+    if sum(s[1] >= 2 for s in scored) >= FOCUS_STRONG_MIN:
+        scored = [s for s in scored if s[1] >= 2 or s[2]]
     # equal counts go by page order: by the sum of mentions, the tables of a
     # survey report that repeat the focus words outranked the passage with the
     # average asked for, which then did not fit (eval science-ja-salt-intake-2019-mhlw)
@@ -3262,9 +3382,12 @@ def _focus(text, focus, max_chars, then=None, shown=()):
         # not happen (weak-model trial 2026-10-30). past a lead the page from
         # its start would repeat the lead
         return None, False, f"focus {what}: every part of the page mentions it; the page follows from its start"
-    note = (f"focus {what}: {len(picked)} of the {len(scored)} passages that mention it; [at N] is where one "
-            f"starts in the page: fetch again with offset N and no focus to read on from there")
-    return "\n\n".join(p for _, p in sorted(picked)), len(picked) < len(scored), note
+    weak = matching - len(scored)
+    note = (f"focus {what}: {len(picked)} of the {matching} passages that mention it"
+            + (f" ({weak} that name only one of its words left out)" if weak else "")
+            + "; [at N] is where one starts in the page: fetch again with offset N and no focus to read on "
+              "from there")
+    return "\n\n".join(p for _, p in sorted(picked)), len(picked) < matching, note
 
 
 # -- the page: cache, one read for identical requests ------------------------------
@@ -3736,26 +3859,27 @@ async def fetch(rt, url, lang=None, max_chars=None, offset=0, raw=False, focus=N
 
 # -- fetch_many ------------------------------------------------------------------------
 
-# the page text one fetch_many call returns by default: four pages of the
-# default FETCH_MAX_CHARS. the tool exists because a tool shaped as a list
+# the page text one fetch call of several pages returns by default: about
+# ten pages of the default FETCH_MAX_CHARS (raised from 48,000 on 2026-12-09:
+# ten pages got about 4,800 characters each). the tool exists because a tool shaped as a list
 # gets batched and an instruction to call a single-url tool repeatedly does
 # not (found in review 2026-10-05: every past fetch call across real sessions
 # asked for one url, never several in one tool call, despite the skill
 # telling the model to send them together; search_many, which takes a list
 # directly, was always used correctly)
-FETCH_MANY_BUDGET_CHARS = 48000
+FETCH_MANY_BUDGET_CHARS = 130_000
 
 # the longest fetch_many reply claude code shows inline; server.py declares
 # it on the tool. the budget above counts page text only: each page's
 # envelope (url, title, notes: about 400 characters) and the json escaping
-# come on top, here with room for about 40 pages. without the declaration
+# come on top, here with room for about 50 pages. without the declaration
 # claude code saves a tool's reply to a file once it is longer than 50,000
 # characters, whatever its token count, and shows the model a 2 kb preview
 # instead. measured 2026-10-05 with long wikipedia pages: 49,652 characters
 # for 4 urls, 51,179 for 8, and of those 8 pages none arrived. the 25,000
 # tokens of MAX_MCP_OUTPUT_TOKENS were not what cut it: 48,000 characters of
 # chinese came through inline
-FETCH_MANY_REPLY_MAX_CHARS = 64000
+FETCH_MANY_REPLY_MAX_CHARS = 150_000
 # the reply is measured as sent (reply_json) and the budget lowered until it
 # fits this far under FETCH_MANY_REPLY_MAX_CHARS
 FETCH_MANY_REPLY_MARGIN = 2000
@@ -4068,9 +4192,9 @@ async def fetch_many(rt, requests, concurrency=FETCH_MANY_CONCURRENCY, replace=N
     auto = [i for i, p in enumerate(plan) if p[3] is None and p[5]]
     owned = [i for i, p in enumerate(plan) if p[3] is not None and p[5]] if cut_own else []
     budget = max(FETCH_MANY_MIN_CHARS * len(auto), FETCH_MANY_BUDGET_CHARS - sum(p[5] * p[7] for p in plan if p[3]))
-    limit = f"the budget of this fetch_many ({len(every)} pages; alone, a page gets more)"
+    limit = f"the budget of this fetch ({len(every)} pages; alone, a page gets more)"
     cut = (f"FETCH_MANY_REPLY_MAX_CHARS ({FETCH_MANY_REPLY_MAX_CHARS:,} for the {len(every)} pages of this "
-           f"fetch_many; their own max_chars cut in proportion)")
+           f"fetch; their own max_chars cut in proportion)")
     scale, out = 1.0, []
     for _ in range(FETCH_MANY_PASSES):
         alloc = dict(zip(auto, _shares([int(plan[i][5] * plan[i][7]) for i in auto], budget)))

@@ -18,7 +18,7 @@ on 2026-10-03.
 | engine | operators | checked |
 |---|---|---|
 | `startpage` (google's index) | `"exact"`, `-word`, `site:` (several with `OR`), `filetype:`, `before:` / `after:` (`2024`, `2024-05-01`); `intitle:`, `inurl:` work though google documents only the others | `filetype:pdf`, `site:`, `intitle:`; eight `site:` joined by `OR` (2026-10-12) |
-| `duckduckgo` | `"exact"`, `-word`, `+word`, `site:`, `-site:`, `filetype:` (pdf, doc(x), xls(x), ppt(x), html), `intitle:`, `inurl:` | `filetype:pdf`, `intitle:`; eight `site:` joined by `OR` (2026-10-12); `(site:a OR site:b) -site:c` gave nothing, the same without brackets did (2026-10-30) |
+| `duckduckgo` | `"exact"`, `-word`, `+word`, `site:`, `-site:`, `filetype:` (pdf, doc(x), xls(x), ppt(x), html); its help lists `intitle:` and `inurl:`, but the 2026-11-24 matrix ([dorks.md](dorks.md)) saw it lose an `intitle:` term and ignore `inurl:`, so weltsuche sends it the plain word | `filetype:pdf`; eight `site:` joined by `OR` (2026-10-12); `(site:a OR site:b) -site:c` gave nothing, the same without brackets did (2026-10-30) |
 | `brave` | `"exact"`, `+` / `-`, `site:`, `filetype:` / `ext:`, `intitle:`, `inbody:`, `inpage:`, `lang:` (iso 639-1), `loc:` (country), `AND` / `OR` / `NOT` | eight `site:` joined by `OR` (2026-10-12) |
 | `yahoo` (bing's index) | `site:` (several with `OR`), `-site:`, `filetype:`, `-word`; drops a word nothing matches without saying so | three `site:` joined by `OR` kept every hit on the sites (2026-10-30) |
 | `bing` (no default) | `site:` (several with `OR`), `filetype:` / `ext:`, `intitle:`, `inbody:`, `inanchor:`, `contains:`, `language:`, `loc:`, `feed:` | |

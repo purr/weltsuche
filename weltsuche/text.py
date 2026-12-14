@@ -360,3 +360,16 @@ def head_meta(html):
         "title": " ".join(title.text().split()) if title else "",
         "description": (desc.attributes.get("content") or "").strip() if desc else "",
     }
+
+
+def human_size(n):
+    """a byte count the way a person reads it: 1.2 MB, 340 KB, 812 B."""
+    if n is None:
+        return ""
+    if n < 1024:
+        return f"{n} B"
+    if n < 1024 ** 2:
+        return f"{n / 1024:.0f} KB"
+    if n < 1024 ** 3:
+        return f"{n / 1024 ** 2:.1f} MB"
+    return f"{n / 1024 ** 3:.2f} GB"

@@ -8,16 +8,27 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from tests.helpers import OpenBreakers, config, run
 from weltsuche import angles, search
+from weltsuche import fetch as fetch_mod
 from weltsuche import research as research_mod
-from weltsuche.models import EngineStatus, Hit, Query, SearchReply
+from weltsuche.models import EngineStatus, FetchReply, Hit, Query, SearchReply
 
 PAGES = Path(__file__).parent / "pages" / "angles"
 THREAD = "https://www.reddit.com/r/BodyHackGuide/comments/1srwxlr/i_tested_the_10_best_peptide_nasal_sprays_over_90/"
 ROUNDUP = "https://www.bodyhackguide.co/blog/best-peptide-nasal-sprays-2026"
 FORUM_THREAD = "https://forum.example.org/threads/nasal-spray-peptides.46703/"
 
+
+
+@pytest.fixture(autouse=True)
+def _pages(monkeypatch):
+    """angles run only for a search that reads: research's reads answer at once."""
+    async def pages(rt, requests, replace=None):
+        return [FetchReply(url=r.url, text="page", chars_total=4, chars_returned=4) for r in requests]
+    monkeypatch.setattr(fetch_mod, "fetch_many", pages)
 
 def _round1():
     """the first 30 results of "semax oxytocin nasal spray" on the default
@@ -112,6 +123,25 @@ def test_reciprocal_rank_fusion_keeps_the_first_lists_order_on_a_tie():
     assert [h.title for h in angles.fuse([_hits("a", "b"), _hits("c", "d"), _hits("d")], 2)] == ["d", "a"]
 
 
+def test_a_fusion_tie_goes_to_the_hit_that_shows_the_query():
+    own = [Hit(title="Penny angelbedarf", url="https://penny.example/", engines=["google"])]
+    angle = [Hit(title="dishwasher drain pump keeps humming", url="https://reddit.example/r/appliance/1",
+                 engines=["reddit"])]
+    # both 1/61: the own list's off-topic first hit won the tie (2026-12-09)
+    assert [h.url for h in angles.fuse([own, angle], query="dishwasher drain pump")] == [
+        "https://reddit.example/r/appliance/1", "https://penny.example/"]
+    # without a query the first list's order stands
+    assert angles.fuse([own, angle])[0].url == "https://penny.example/"
+
+
+def test_a_fusion_tie_does_not_go_to_the_hit_that_shows_an_excluded_word():
+    own = [Hit(title="Budget laptop guide", url="https://guide.example/laptops", engines=["google"])]
+    angle = [Hit(title="Chromebook or budget laptop?", url="https://reddit.example/r/laptops/1", engines=["reddit"])]
+    # both 1/61: -chromebook counted as a term and the thread about it won the tie (review 2026-12-09)
+    assert [h.url for h in angles.fuse([own, angle], query="budget laptop -chromebook")] == [
+        "https://guide.example/laptops", "https://reddit.example/r/laptops/1"]
+
+
 def test_research_asks_the_angles_of_a_product_query_and_fuses_them_in(monkeypatch):
     query, hits = _round1()
     asked = []
@@ -134,7 +164,7 @@ def test_research_asks_the_angles_of_a_product_query_and_fuses_them_in(monkeypat
     monkeypatch.setattr(search, "search_many", searches)
     monkeypatch.setattr(search, "search", one)
     rt = SimpleNamespace(config=config(), breakers=OpenBreakers(paced={"startpage"}))
-    r = run(research_mod.research(rt, [Query(query=query), Query(query=query, engines=["science"])], read=0))
+    r = run(research_mod.research(rt, [Query(query=query), Query(query=query, engines=["science"])], read=1))
     year = datetime.date.today().year
     # google first, then the next fast engine that is not paced up (startpage is): duckduckgo; the experience
     # angle on the discussion lane; the search whose engines were named gets none
@@ -177,7 +207,7 @@ def test_research_reads_the_category_in_the_whole_pool_of_a_search(monkeypatch):
     monkeypatch.setattr(search, "search_many", searches)
     monkeypatch.setattr(search, "search", one)
     rt = SimpleNamespace(config=config(), breakers=OpenBreakers())
-    r = run(research_mod.research(rt, [Query(query=query, max_results=3)], read=0))
+    r = run(research_mod.research(rt, [Query(query=query, max_results=3)], read=1))
     # the three hits shown name no category; the pool names "peptide nasal sprays"
     assert asked[0] == f"best peptide nasal sprays {datetime.date.today().year}"
     # the angles found nothing: the search's own first results stay first
@@ -200,10 +230,10 @@ def test_research_asks_no_angles_of_a_search_limited_to_sites_or_when_turned_off
     monkeypatch.setattr(search, "search", one)
     rt = SimpleNamespace(config=config(), breakers=OpenBreakers())
     run(research_mod.research(rt, [Query(query=query, sites=["reddit.com"]), Query(query=f"{query} filetype:pdf")],
-                              read=0))
+                              read=1))
     assert asked == []
     monkeypatch.setattr(research_mod, "ANGLE_SEARCHES", 0)
-    run(research_mod.research(rt, [Query(query=query)], read=0))
+    run(research_mod.research(rt, [Query(query=query)], read=1))
     assert asked == []
 
 
@@ -224,17 +254,17 @@ def test_the_web_angles_fall_back_to_a_slower_engine_and_say_when_every_one_rest
     # google, startpage and yahoo rest, duckduckgo is paced up: ecosia carries google's index, then duckduckgo
     resting = {"google": "429", "startpage": "captcha", "yahoo": "reset"}
     rt = SimpleNamespace(config=config(), breakers=OpenBreakers(resting, paced={"duckduckgo"}))
-    run(research_mod.research(rt, [Query(query=query)], read=0))
+    run(research_mod.research(rt, [Query(query=query)], read=1))
     assert asked[0][1] == ["ecosia", "duckduckgo"]
     asked.clear()
     # ecosia rests too: duckduckgo and brave (wider apart) still serve
     rt = SimpleNamespace(config=config(), breakers=OpenBreakers({**resting, "ecosia": "x"}, paced={"duckduckgo"}))
-    run(research_mod.research(rt, [Query(query=query)], read=0))
+    run(research_mod.research(rt, [Query(query=query)], read=1))
     assert asked[0][1] == ["duckduckgo", "brave"]
     asked.clear()
     rt = SimpleNamespace(config=config(), breakers=OpenBreakers(
         {**resting, "ecosia": "x", "duckduckgo": "x", "brave": "x"}))
-    r = run(research_mod.research(rt, [Query(query=query)], read=0))
+    r = run(research_mod.research(rt, [Query(query=query)], read=1))
     assert [e for _, e in asked] == [["reddit"]]
     assert f"'best peptide nasal sprays {datetime.date.today().year}' (no engine): not asked: every engine for it " \
            f"rests" in r.searches[0].summary
@@ -267,7 +297,7 @@ def test_no_discussion_angle_when_the_lane_is_turned_off(monkeypatch):
     monkeypatch.setattr(search, "search_many", searches)
     monkeypatch.setattr(search, "search", one)
     rt = SimpleNamespace(config=config(DISCUSSION_ENGINES={"*": []}), breakers=OpenBreakers())
-    r = run(research_mod.research(rt, [Query(query=query)], read=0))
+    r = run(research_mod.research(rt, [Query(query=query)], read=1))
     # startpage serves google's index: the second web engine is one of another index
     assert asked == [["google", "duckduckgo"]] * 4 and "experience" not in r.searches[0].summary
 
@@ -297,7 +327,7 @@ def _angled_research(monkeypatch, lang, region, pool):
     monkeypatch.setattr(search, "search_many", searches)
     monkeypatch.setattr(search, "search", one)
     rt = SimpleNamespace(config=config(), breakers=OpenBreakers())
-    return asked, run(research_mod.research(rt, [Query(query="x y")], read=0))
+    return asked, run(research_mod.research(rt, [Query(query="x y")], read=1))
 
 
 def test_a_search_in_another_language_keeps_its_own_results_over_reddit_threads(monkeypatch):
@@ -312,3 +342,48 @@ def test_a_traditional_chinese_search_gets_the_traditional_angle_words(monkeypat
     asked, _ = _angled_research(monkeypatch, "zh", "tw", [Hit(title=f"s{k}", url=f"https://s{k}.example/")
                                                           for k in range(8)])
     assert asked == ["x y 論壇", "x y 評測"]
+
+
+def test_a_query_that_names_a_manual_in_its_language_or_english_wants_the_pdf():
+    assert angles.names_document("Honda GX160 Werkstatthandbuch Anzugsmomente", "de")
+    assert angles.names_document("Honda GX160 shop manual torque values", "de")
+    assert angles.names_document("STM32F103 说明书", "zh")
+    assert not angles.names_document("ремень ГРМ Приора", "ru")
+    assert not angles.names_document("semax oxytocin nasal spray", "en")
+    # a whole word outside compounding languages: "manually" and "manuellement" name no manual
+    assert not angles.names_document("how to manually reset a router", "en")
+    assert not angles.names_document("reset routeur manuellement", "fr")
+    assert angles.names_document("Honda GX160 manuals", "en")
+    assert angles.names_document("Bosch PSR 18 mode d'emploi", "fr")
+    assert angles.names_document("Лада Приора инструкцию по эксплуатации", "ru")
+
+
+def test_research_asks_the_pdf_of_a_manual_on_the_fast_engines_and_only_with_read(monkeypatch):
+    asked = []
+
+    async def searches(rt, queries, concurrency=8, deadline=None):
+        return [SearchReply(query=q.query, lang="ru", region="ru", summary="", engines=[],
+                            results=[Hit(title=f"h{n}", url=f"https://h.org/{n}") for n in range(5)]) for q in queries]
+
+    async def one(rt, text, lang=None, region=None, engines_arg=None, *args, **kwargs):
+        asked.append((text, engines_arg))
+        return SearchReply(query=text, lang=lang, region=region, summary="", results=[], engines=[])
+
+    monkeypatch.setattr(search, "search_many", searches)
+    monkeypatch.setattr(search, "search", one)
+    rt = SimpleNamespace(config=config(), breakers=OpenBreakers())
+    run(research_mod.research(rt, [Query(query="ремень ГРМ Приора"), Query(query="ремень ГРМ Приора руководство"),
+                                   Query(query="руководство Приора", engines=["shopping"])], read=1))
+    # the pdf leads the angles of the search that names a manual; the search whose engines were named gets none
+    pdf = [(t, e) for t, e in asked if "filetype" in t]
+    assert pdf == [("ремень ГРМ Приора руководство filetype:pdf", ["google", "duckduckgo"])]
+    assert asked.index(pdf[0]) == 2
+    asked.clear()
+    rt.config.ANGLE_PDF = False
+    run(research_mod.research(rt, [Query(query="ремень ГРМ Приора руководство")], read=1))
+    assert asked and not [t for t, _ in asked if "filetype" in t]
+    # read=0 asks no angle
+    asked.clear()
+    rt.config.ANGLE_PDF = True
+    run(research_mod.research(rt, [Query(query="ремень ГРМ Приора руководство")], read=0))
+    assert asked == []

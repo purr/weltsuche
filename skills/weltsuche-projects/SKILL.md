@@ -1,6 +1,6 @@
 ---
 name: weltsuche-projects
-description: use when a task needs software that exists outside this repository - a library, tool, app or framework for an idea, alternatives to a named project, which projects are maintained, stars and last push, a package on npm, pypi or crates.io, or what is inside someone else's repository, archive or published package (its readme, file tree, a file, where a function or string appears) without cloning it, or where an exact identifier or error message appears in public code, including chinese projects on gitee. tools - find_projects (query, like), repo (overview, tree, files, read, grep), search with engines code, codesearch, packages, dev.
+description: use before writing code for a job others have solved (a parser, a file format, an api client, a protocol, a named algorithm, a tool), and when a task needs software that exists outside this repository - a library, tool, app or framework for an idea, alternatives to a named project, which projects are maintained, stars and last push, a package on npm, pypi or crates.io, or what is inside someone else's repository, archive or published package (its readme, file tree, a file, where a function or string appears) without cloning it, or where an exact identifier or error message appears in public code, including chinese projects on gitee. tools - find_projects (query, like), repo (overview, tree, files, read, grep), search with engines code, codesearch, packages, dev.
 ---
 
 # weltsuche: projects and code
@@ -76,7 +76,7 @@ an error string in public code and in what developers write, english and
 chinese in one call:
 
 ```json
-{"tool": "search_many", "queries": [
+{"tool": "search", "queries": [
   {"query": "\"cannot reuse already awaited coroutine\"", "engines": ["codesearch"]},
   {"query": "cannot reuse already awaited coroutine", "lang": "en", "engines": ["dev"]},
   {"query": "cannot reuse already awaited coroutine 报错", "lang": "zh", "engines": ["dev"]}]}

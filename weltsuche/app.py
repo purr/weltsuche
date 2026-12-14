@@ -26,12 +26,12 @@ from pathlib import Path
 
 from mcp.server.fastmcp.exceptions import ToolError
 
-from . import drift, engines, ocr, proc, settings, ui
+from . import boot, drift, engines, ocr, proc, settings, state, ui
 from .engines import github
 from .fetch import fetch
 from .runtime import Runtime
 from .search import search
-from .server import build, serve
+from .server import build, log_moved, open_log, serve
 
 log = logging.getLogger("weltsuche.app")
 
@@ -47,9 +47,11 @@ OK, FAILED, CONFIG = 0, 1, 2
 # claude code keeps only the startup lines of an mcp server's stderr, so a
 # failure mid-session used to leave nothing but a breaker's one-line reason
 # (the startpage toll failures of 2026-09 could not be traced). every process
-# appends to weltsuche.log in the data directory too; the file is rotated at
-# start once it passes this size.
+# appends to weltsuche.log in the data directory too; the writer that sees
+# it pass this size renames it to weltsuche.log.1 (SharedLog).
 LOG_ROTATE_BYTES = 5_000_000
+# windows: another process holds the file without FILE_SHARE_DELETE
+_ERROR_SHARING_VIOLATION = 32
 
 
 def _param(text):
@@ -59,6 +61,18 @@ def _param(text):
     if not sep or not name.strip():
         raise argparse.ArgumentTypeError(f"{text!r} is not NAME=VALUE")
     return name.strip(), value
+
+
+def _setting(text):
+    """KEY=VALUE as (key, value), the value read as json (true, 3, "x") and
+    else kept as text; settings.load checks its shape against the default."""
+    key, sep, value = text.partition("=")
+    if not sep or not key.strip():
+        raise argparse.ArgumentTypeError(f"{text!r} is not KEY=VALUE")
+    try:
+        return key.strip(), json.loads(value)
+    except ValueError:
+        return key.strip(), value
 
 
 def _arguments(text):
@@ -74,8 +88,10 @@ def _arguments(text):
 
 def _parser():
     p = argparse.ArgumentParser(prog="weltsuche", description="multilingual web search and page reading, as an mcp server for claude code")
-    p.add_argument("--data", metavar="DIR", help=f"data directory: config.py, state, cache, cookies, ocr models, log (default: {settings.DEFAULT_DATA})")
+    p.add_argument("--data", metavar="DIR", help=f"data directory: config.py, state, cache, cookies, ocr models, log (default: {boot.DEFAULT_DATA})")
     p.add_argument("--debug", action="store_true", help="log everything, and to stderr too")
+    p.add_argument("--set", action="append", default=[], type=_setting, metavar="KEY=VALUE",
+                   help="a setting of config.py for this run, over the file (repeatable)")
     sub = p.add_subparsers(dest="command", required=True, metavar="COMMAND")
     sub.add_parser("serve", help="run the mcp server over stdio (claude code starts this)")
     s = sub.add_parser("search", help="one search, results as text")
@@ -94,7 +110,7 @@ def _parser():
     f.add_argument("--raw", action="store_true", help="the html source instead of the text")
     f.add_argument("--focus", help="only the passages that mention these words")
     c = sub.add_parser("call", help="one mcp tool with its json arguments, its reply exactly as a model gets it")
-    c.add_argument("tool", help="the tool's name, as the mcp server lists it (search, fetch_many, research, ...)")
+    c.add_argument("tool", help="the tool's name, as the mcp server lists it (search, fetch, links, ...)")
     c.add_argument("arguments", nargs="?", default="{}", type=_arguments,
                    help="the arguments as one json object, e.g. '{\"query\": \"uv workspaces\"}'")
     sub.add_parser("status", help="engines resting, cache size, where the data lives")
@@ -113,20 +129,64 @@ def _utf8_streams():
             reconfigure(encoding="utf-8", errors="replace")
 
 
+# rotated only at start and only if no other server held the file: with overlapping servers it never ran (2026-12-10)
+class SharedLog(logging.FileHandler):
+    """weltsuche.log, which every running weltsuche process appends to. the
+    writer whose file passes LOG_ROTATE_BYTES renames it to weltsuche.log.1
+    under a lock; every other writer sees at its next record that the name
+    points at a new file, and opens that."""
+
+    blocked = False  # the last rotation failed; warned once, every record tries again
+
+    def _open(self):
+        return open_log(self.baseFilename)
+
+    def emit(self, record):
+        try:
+            if self.stream is not None and (log_moved(self.stream, self.baseFilename) or self._rotated()):
+                # a close that fails (a full disk) left the closed stream here, and the next fstat raised (2026-12-11)
+                stream, self.stream = self.stream, None  # FileHandler.emit opens the file the name points at now
+                stream.close()
+        except OSError:
+            self.handleError(record)
+        super().emit(record)
+
+    def _rotated(self):
+        """true when this writer's file passed LOG_ROTATE_BYTES and is now
+        weltsuche.log.1, renamed by this writer or by another."""
+        if os.fstat(self.stream.fileno()).st_size < LOG_ROTATE_BYTES:
+            return False
+        path, backup = self.baseFilename, self.baseFilename + ".1"
+        try:
+            with state.file_lock(path):
+                if log_moved(self.stream, path):
+                    return True  # another writer rotated it while this one waited for the lock
+                try:
+                    os.replace(path, backup)
+                except PermissionError as e:
+                    # windows refuses to replace a backup that another server still writes to, but deletes it (it
+                    # shares delete, server.open_log); a writer without that share on the log itself keeps both
+                    if getattr(e, "winerror", None) == _ERROR_SHARING_VIOLATION or not os.path.exists(backup):
+                        raise
+                    os.remove(backup)
+                    os.replace(path, backup)
+        except OSError as e:
+            if not self.blocked:
+                log.warning("log: could not rotate %s, trying again at each record: %s", path, e)
+            self.blocked = True
+            return False
+        self.blocked = False
+        return True
+
+
 def _setup_logging(config, debug, data_dir, to_stderr):
     """logs to weltsuche.log, and to stderr when `to_stderr`, written by a
     listener thread: a log call on the event loop only queues the record,
     and the file and the pipe are written off the loop. returns the
     listener, which `run` stops, and so flushes, on the way out."""
     level = "DEBUG" if debug else str(config.LOG_LEVEL).upper()
-    log_file = data_dir / "weltsuche.log"
-    try:
-        if log_file.exists() and log_file.stat().st_size > LOG_ROTATE_BYTES:
-            os.replace(log_file, log_file.with_name(log_file.name + ".1"))
-    except PermissionError:
-        pass  # another weltsuche process holds the file open (windows); a later start rotates it
     formatter = logging.Formatter("%(asctime)s %(process)d %(levelname).1s %(name)s: %(message)s", datefmt="%Y-%m-%d %H:%M:%S")
-    writers = [logging.FileHandler(log_file, encoding="utf-8"), *([logging.StreamHandler(sys.stderr)] if to_stderr else [])]
+    writers = [SharedLog(data_dir / "weltsuche.log"), *([logging.StreamHandler(sys.stderr)] if to_stderr else [])]
     for writer in writers:
         writer.setFormatter(formatter)
     listener = logging.handlers.QueueListener(queue.SimpleQueue(), *writers)
@@ -325,12 +385,16 @@ def _top_error(text):
 
 
 def run(argv=None):
+    # numpy's openblas reserves buffers for a thread per cpu as it loads: private memory 8 -> 499 MB with 16 cpus,
+    # 8 -> 17 MB with one thread (measured 2026-12-08), and weltsuche's numpy work is ocr's small arrays. with 10 to
+    # 16 servers alive a machine ran out of commit (2026-12-03). set before anything imports numpy; workers inherit it
+    os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
     args = _parser().parse_args(argv)
     _utf8_streams()
-    data_dir = Path(args.data) if args.data else settings.DEFAULT_DATA
+    data_dir = Path(args.data) if args.data else boot.DEFAULT_DATA
     first_start = not (data_dir / "config.py").exists()
     try:
-        config, config_path, unknown = settings.load(data_dir)
+        config, config_path, unknown = settings.load(data_dir, dict(args.set))
     except (settings.ConfigError, OSError) as e:
         sys.stderr.write(f"weltsuche: {e}\n")
         return CONFIG

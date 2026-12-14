@@ -75,6 +75,7 @@ from . import net, nextcalls
 from . import search as search_mod
 from .engines.common import query_tokens
 from .models import FetchReply, NextCall, reply_json
+from .text import human_size
 
 log = logging.getLogger("weltsuche.files")
 
@@ -892,8 +893,8 @@ async def _find(rt, query, filetypes, langs, sites, max_results, crawl_dirs, rea
         return FilesReply(query=str(query or ""), error="not searched: the query is empty (give the words a "
                                                         "document would contain: a part number, a model, a title)")
     if re.fullmatch(r"https?://\S+", text) and valid_url(text):
-        # the engines would look for the address as words; the files it holds are crawl's to list
-        return FilesReply(query=text, error="not searched: the query is an address, not words. crawl it to list the "
+        # the engines would look for the address as words; links lists the files it holds
+        return FilesReply(query=text, error="not searched: the query is an address, not words. links with depth=0 lists the "
                                             "files that page or directory links to (match=\"\\.pdf$\"), fetch it to "
                                             "read one file, or give find_files the words the document carries "
                                             "with sites=[its domain]")
@@ -1175,7 +1176,7 @@ async def _discover(rt, text, types, exts, langs, sites, max_results, crawl_dirs
         if ext:
             pool.add(p.final, ext, how=labels(hit, item, *how, "checked"), title=hit.title, snippet=hit.snippet,
                      lang=item.lang, engines=hit.engines, variant=item.variant, rank=rank,
-                     size=crawl_mod.human_size(p.size), content_type=p.content_type)
+                     size=human_size(p.size), content_type=p.content_type)
             ask_folder(p.final, item.lang, late=True)
             return
         final = p.final or target
@@ -1223,12 +1224,12 @@ async def _discover(rt, text, types, exts, langs, sites, max_results, crawl_dirs
         """walk the listing `d` (from `start`, the url its question read,
         so the walk's first page comes from fetch's cache)."""
         if walks["left"] <= 0:
-            d.notes.append(f"not walked: {DIR_CRAWL_MAX} directories are walked per call (crawl it on its own)"
-                           if crawl_dirs else "not walked (crawl_dirs=false): crawl it to list its files")
+            d.notes.append(f"not walked: {DIR_CRAWL_MAX} directories are walked per call (links with depth=1 walks it on its own)"
+                           if crawl_dirs else "not walked (crawl_dirs=false): links with depth=1 lists its files")
             return
         seconds = room()
         if seconds < MIN_WALK_S:
-            d.notes.append(f"not walked: {max(0.0, left()):.0f}s were left of {within}; crawl it on its own")
+            d.notes.append(f"not walked: {max(0.0, left()):.0f}s were left of {within}; links with depth=1 walks it on its own")
             passing.append(f"{_short(d.url, 60)}: not walked for time")
             return
         walks["left"] -= 1
@@ -1256,7 +1257,7 @@ async def _discover(rt, text, types, exts, langs, sites, max_results, crawl_dirs
         d.files_listed = max(len(here), r.total_links)
         if r.total_links > len(r.links):
             d.notes.append(f"the walk listed {r.total_links} links of the types; the first {len(r.links)} were "
-                           f"judged for files (crawl.MAX_LINKS); crawl it with match to see the rest")
+                           f"judged for files (crawl.MAX_LINKS); links with depth=1 and match shows the rest")
         how = "listing" if d.found_by == "search" else "sibling listing"
         # the positions of the files the engines found here: an archive's
         # neighbours of a found file are its likeliest kin
@@ -1307,8 +1308,8 @@ async def _discover(rt, text, types, exts, langs, sites, max_results, crawl_dirs
                            f"a found file are in files")
         if unlisted:
             d.notes.append(f"{len(unlisted)} of its {len(here)} files name none of the query's words (like "
-                           f"{', '.join(_short(link.text, 40) for link in unlisted[:2])}): not in files; crawl it to "
-                           f"list them all")
+                           f"{', '.join(_short(link.text, 40) for link in unlisted[:2])}): not in files; links with depth=1 "
+                           f"lists them all")
 
     sibling_lines, folders, per_host, running = [], [], {}, set()
     # directories of found files the caps left unasked, said in the notes
@@ -1374,7 +1375,7 @@ async def _discover(rt, text, types, exts, langs, sites, max_results, crawl_dirs
             return
         if r.total_links > len(r.links):
             phase_notes.append(f"{_short(hit.url, 70)}: {r.total_links - len(r.links)} more of its file links not "
-                               f"read (the first {len(r.links)} taken; crawl the page with match for them)")
+                               f"read (the first {len(r.links)} taken; links with depth=0 and match on the page lists them)")
         listed = 0
         context = f"linked from {_short(hit.title, 120)}" if hit.title else ""
         unsure = []
@@ -1397,13 +1398,13 @@ async def _discover(rt, text, types, exts, langs, sites, max_results, crawl_dirs
             if found:
                 listed += 1
                 pool.add(p.final, found, how=["page link", "checked"], title=link.text, snippet=context,
-                         source=hit.url, lang=item.lang, size=crawl_mod.human_size(p.size),
+                         source=hit.url, lang=item.lang, size=human_size(p.size),
                          content_type=p.content_type)
             else:
                 may_pass(link.url, p.error)
         if len(unsure) > SCAN_PROBES:
             phase_notes.append(f"{_short(hit.url, 70)}: {len(unsure) - SCAN_PROBES} more download links not checked "
-                               f"(SCAN_PROBES={SCAN_PROBES}; crawl the page with match to list them)")
+                               f"(SCAN_PROBES={SCAN_PROBES}; links with match on the page lists them)")
         if listed:
             phase_notes.append(f"{_short(hit.url, 80)}: {listed} file links")
 
@@ -1457,7 +1458,7 @@ async def _discover(rt, text, types, exts, langs, sites, max_results, crawl_dirs
                     spawn(walk(d, langs[0]))
                 else:
                     d.notes.append("not walked: its address, title and snippet name none of the query's words (an "
-                                   "engine's loose match); crawl it if it should hold them")
+                                   "engine's loose match); walk it with links depth=1 if it should hold them")
             for hit, item, rank in sorted(redirects, key=lambda r: -r[2])[:RESOLVE_MAX]:
                 spawn(unredirect(hit, item, rank))
             for hit, item, ext, rank in maybes[:PROBE_MAX]:
@@ -1497,7 +1498,7 @@ async def _discover(rt, text, types, exts, langs, sites, max_results, crawl_dirs
                      + ("; " + "; ".join(sibling_lines) if sibling_lines else ""))
     if unasked:
         notes.append(f"{len(unasked)} more directories of found files not asked (SIBLING_MAX={SIBLING_MAX}, "
-                     f"{SIBLING_PER_HOST} per host; like {_short(min(unasked), 80)}): crawl one to see whether "
+                     f"{SIBLING_PER_HOST} per host; like {_short(min(unasked), 80)}): links with depth=0 on one shows whether "
                      f"it lists itself")
     for host, whys in unresolved.items():
         notes.append(f"{len(whys)} {host} redirect link{'s' if len(whys) > 1 else ''} left unresolved: {_short(whys[0], 120)}")
@@ -1529,7 +1530,7 @@ async def _discover(rt, text, types, exts, langs, sites, max_results, crawl_dirs
     kept = [c for c in ranked if c.engines or c.keep or relevant(c, words, codes)]
     if len(kept) < len(ranked):
         notes.append(f"{len(ranked) - len(kept)} more files of the walked directories and pages name none of the "
-                     f"query's words: left out (`directories` says where; crawl one to see everything it holds)")
+                     f"query's words: left out (`directories` says where; links with depth=1 on one shows everything it holds)")
     files = [FoundFile(url=c.url, filetype=c.filetype, title=_short(c.title, 200), snippet=_short(c.snippet, 300),
                        size=c.size, modified=c.modified, content_type=c.content_type, found_by=c.found_by,
                        source=c.source, lang=c.lang) for c in kept]
@@ -1543,7 +1544,7 @@ async def _discover(rt, text, types, exts, langs, sites, max_results, crawl_dirs
         reply.error = (f"no {'/'.join(types)} file found for {text!r}"
                        + (" on " + ", ".join(sites) if sites else "")
                        + ": try the words the document itself would carry (a part number, a model, its title), "
-                         "another language in langs, or crawl a site that should hold it")
+                         "another language in langs, or walk a site that should hold it (links with depth)")
         if not answered:
             reply.error += "; and no engine answered (see queries_run): worth a retry later"
     return reply, whole

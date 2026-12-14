@@ -12,6 +12,7 @@ needs a fix, not that the web is empty. an api engine (github, velog, ...)
 reads json through `api_json`.
 """
 
+import html
 import logging
 import math
 import re
@@ -27,7 +28,7 @@ from selectolax.parser import HTMLParser
 
 from .. import browser, jsonshape, net
 from ..models import SNIPPET_MAX_CHARS, Hit
-from ..text import _INLINE_SET, NO_MARKS
+from ..text import _INLINE_SET, NO_MARKS, human_size
 
 log = logging.getLogger("weltsuche.engines")
 
@@ -94,6 +95,54 @@ def check_params(engine, allowed, params):
 # the days each `time` value reaches back. a month is 31 days, so a month
 # asked on the 31st still keeps the 1st of the month before
 SINCE_DAYS = {"day": 1, "week": 7, "month": 31, "year": 365}
+
+
+def epoch_date(epoch):
+    """an api's unix time as yyyy-mm-dd (utc), "" when it cannot be dated."""
+    if not isinstance(epoch, int) or epoch <= 0:
+        return ""
+    try:
+        return f"{datetime.fromtimestamp(epoch, timezone.utc):%Y-%m-%d}"
+    # a pubdate past what the platform can date (windows: past the year 3000,
+    # OSError; 10**20, OverflowError) failed the whole search as a weltsuche bug
+    except (OverflowError, ValueError, OSError):
+        return ""
+
+
+def clock(seconds):
+    """a video's length in seconds as "m:ss" or "h:mm:ss", "" without one."""
+    if not isinstance(seconds, (int, float)) or seconds <= 0:
+        return ""
+    minutes, secs = divmod(int(seconds), 60)
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours}:{minutes:02d}:{secs:02d}" if hours else f"{minutes}:{secs:02d}"
+
+
+def iso_day(value):
+    """the yyyy-mm-dd an api's iso 8601 time starts with, "" otherwise."""
+    return value[:10] if isinstance(value, str) and re.match(r"\d{4}-\d{2}-\d{2}", value) else ""
+
+
+# a torrent's hit points at its .torrent file in itorrents' cache, the same
+# address for every torrent engine, so the merge joins the engines that list
+# one torrent; it served the files of 3 of 3 infohashes tried (2026-12-04)
+TORRENT_FILE = "https://itorrents.net/torrent/{}.torrent"
+_INFOHASH = re.compile(r"[0-9A-Fa-f]{40}")
+
+
+def torrent_hit(name, infohash, size, seeders, leechers, date="", page=""):
+    """a torrent as a hit: its name, size, peers, date, the page that lists
+    it and its magnet link. None without a v1 infohash (40 hex digits)."""
+    infohash = str(infohash or "").upper()
+    # the trackers' names carry html entities ("Rapha&euml;l"), as apibay and knaben pass them on
+    name = html.unescape(name)
+    if not name or not _INFOHASH.fullmatch(infohash):
+        return None
+    # an api's null, string or object is no count (knaben's missing peers read "None leechers")
+    peers = f"{seeders} seeders, {leechers} leechers" if type(seeders) is int and type(leechers) is int else ""
+    magnet = f"magnet:?xt=urn:btih:{infohash}&dn={quote(name)}"
+    facts = [human_size(size) if type(size) is int and size > 0 else "", peers, date, page, magnet]
+    return {"title": name, "url": TORRENT_FILE.format(infohash), "snippet": " · ".join(f for f in facts if f)}
 
 
 def since_date(value, today=None):
@@ -416,6 +465,18 @@ def query_tokens(query):
     return tokens
 
 
+# a -word or -"phrase" is no term a page has to name: counted, it refused searxng's on-topic answers to
+# "laptop -apple -dell ...", and the tie-breaks of search.merge and angles.fuse put the very hits the query
+# excludes first (review 2026-12-09)
+EXCLUDED = re.compile(r'(?:^|(?<=\s))-(?:"[^"]*"|\S+)')
+
+
+def wanted_tokens(query):
+    """query_tokens of `query` without its exclusions (-word, -"phrase"):
+    the terms a result is worth more for showing."""
+    return query_tokens(EXCLUDED.sub(" ", query))
+
+
 # "showing results for X" and "including results for X" (bing) are how
 # search engines report an auto-corrected query; X is the corrected form
 _CORRECTION_RE = re.compile(
@@ -513,6 +574,11 @@ def tokens_shown(tokens, text):
     words = list(_words(text))
     return sum(t in text or _stem_shown(t, words) if len(t) >= 5 or not t.isalpha() or _UNSPACED.match(t)
                else any(w.startswith(t) for w in words) for t in map(_fold, tokens))
+
+
+def hit_shows(tokens, hit):
+    """how many of a query's `tokens` a hit's title, snippet and address show."""
+    return tokens_shown(tokens, f"{hit.title} {hit.snippet} {hit.url}".lower())
 
 
 # the fingerprint of a session that sends the real browser's cookies:

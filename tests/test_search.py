@@ -86,8 +86,10 @@ def test_unknown_name_beside_a_known_one(calls):
 def test_wikipedia_left_out_of_long_default_queries(calls):
     r = run_search("best budget headphones for running", "en")
     assert "wikipedia" not in [c[0] for c in calls] and "startpage" in [c[0] for c in calls]
+    # a short status, and no "left out" in the summary
     note = {s.engine: s.note for s in r.engines}["wikipedia"]
-    assert note == "query too long: it finds only pages holding every word; name it with at most 4 words"
+    assert note == "not asked: it finds only pages holding every word, so only queries of at most 4 words"
+    assert "wikipedia" not in r.summary
     calls.clear()
     run_search("best budget headphones for running", "en", ["wikipedia"])
     assert [c[0] for c in calls] == ["wikipedia"]
@@ -386,7 +388,7 @@ def test_a_search_no_engine_answered_names_its_next_calls(monkeypatch):
     rt = SimpleNamespace(config=config(SEARCH_ESCALATION=[]), http=None, breakers=OpenBreakers(), cache=None)
     r = asyncio.run(search.search(rt, "tokio runtime", "en", None, None, 5))
     assert r.results == []
-    assert calls_of(r.next) == [("search", {"query": "tokio runtime", "lang": "en", "engines": ["deep"]}),
+    assert calls_of(r.next) == [("search", {"queries": [{"query": "tokio runtime", "lang": "en", "engines": ["deep"]}]}),
                                 ("suggest", {"query": "tokio runtime", "lang": "en"})]
 
 
@@ -411,7 +413,7 @@ def test_a_long_query_on_the_deep_set_is_not_sent_back_to_it(monkeypatch):
     monkeypatch.setattr(engines_mod, "run", empty)
     r = run_search("obscure five word query here", "en", ["deep"])
     # wikipedia, left out for the long query, counts as asked
-    assert [s.engine for s in r.engines][-1] == "wikipedia" and r.engines[-1].note.startswith("query too long")
+    assert [s.engine for s in r.engines][-1] == "wikipedia" and r.engines[-1].note.startswith("not asked")
     assert calls_of(r.next) == [("suggest", {"query": "obscure five word query here", "lang": "en"})]
 
 
@@ -483,7 +485,7 @@ def test_every_web_engine_failed_asks_the_deep_set(monkeypatch):
     assert r.next == []
 
 
-_TOO_LONG = "query too long: it finds only pages holding every word; name it with at most 4 words"
+_TOO_LONG = "not asked: it finds only pages holding every word, so only queries of at most 4 words"
 
 
 @pytest.mark.parametrize("engines, sent, wikipedia, step", [
@@ -495,6 +497,7 @@ _TOO_LONG = "query too long: it finds only pages holding every word; name it wit
      "every engine of the deep set was asked already"),
     (["startpage"], ["startpage", "google", "ecosia", "duckduckgo", "brave", "yahoo", "bing"], [],
      "the deep set's google, ecosia, duckduckgo, brave, yahoo, bing were asked: 0 results")])
+
 def test_the_deep_step_leaves_wikipedia_out_of_a_long_query_as_the_deep_set_does(monkeypatch, engines, sent,
                                                                                   wikipedia, step):
     asked = []
@@ -627,7 +630,7 @@ def test_a_search_only_an_engine_that_ignored_site_answered_does_not_name_the_de
                          f"the site operators (google); escalation deep: the deep set's {_DEEP_EN} were asked: 0 results")
     # the deep set was asked in the escalation
     assert calls_of(r.next) == [("site_search", {"site": "stats.example.org", "query": "salt intake survey"}),
-                                ("search", {"query": "salt intake survey", "lang": "en"}),
+                                ("search", {"queries": [{"query": "salt intake survey", "lang": "en"}]}),
                                 ("suggest", {"query": "salt intake survey", "lang": "en"})]
 
 
@@ -1184,6 +1187,23 @@ def _statin_myopathy():
         ("pubmed", [Hit(title="Muscle symptoms in patients on lipid-lowering drugs", url="https://pubmed.ncbi.nlm.nih.gov/1/")])]
 
 
+def test_a_merge_tie_goes_to_the_hit_that_shows_the_query():
+    per_engine = [("google", [Hit(title="Penny angelbedarf", url="https://penny.example/")]),
+                  ("bing", [Hit(title="dishwasher drain pump humming", url="https://fix.example/pump")])]
+    # each engine's first hit scores 1.0: the first engine's off-topic one led (2026-12-09)
+    assert [h.url for h in search.merge(per_engine, 10, query="dishwasher drain pump")] == [
+        "https://fix.example/pump", "https://penny.example/"]
+
+
+def test_a_merge_tie_does_not_go_to_the_hit_that_shows_an_excluded_word():
+    per_engine = [("bing", [Hit(title="Budget laptop guide", url="https://guide.example/laptops")]),
+                  ("google", [Hit(title="Chromebook deals", url="https://deals.example/chromebook",
+                                  snippet="budget laptop: chromebook picks")])]
+    # -chromebook counted as a term, and the hit about it showed three terms to the guide's two (review 2026-12-09)
+    assert [h.url for h in search.merge(per_engine, 2, query="budget laptop -chromebook")] == [
+        "https://guide.example/laptops", "https://deals.example/chromebook"]
+
+
 def test_a_record_counts_by_the_words_of_a_query_it_shows_and_a_name_keeps_its_order(monkeypatch):
     _records(monkeypatch, "chembl", "pubchem", "ema")
     per_engine = _statin_myopathy()
@@ -1191,9 +1211,10 @@ def test_a_record_counts_by_the_words_of_a_query_it_shows_and_a_name_keeps_its_o
     assert [h.title for h in search.merge(per_engine, 10, query="statin myopathy")] == [
         "Muscle symptoms in patients on lipid-lowering drugs", "Simvastatin", "Pravafenix",
         "Epidermal growth factor-like protein 7", "Sialic acid"]
-    # a name: every record counts by its rank, one found by a synonym too
+    # a name: every record counts by its rank, one found by a synonym too; of the tied first ones the record
+    # that shows the name leads, the others keep the engines' order
     assert [h.title for h in search.merge(per_engine, 10, query="simvastatin")] == [
-        "Epidermal growth factor-like protein 7", "Simvastatin", "Pravafenix",
+        "Simvastatin", "Epidermal growth factor-like protein 7", "Pravafenix",
         "Muscle symptoms in patients on lipid-lowering drugs", "Sialic acid"]
 
 
@@ -1326,6 +1347,10 @@ def test_a_search_answers_a_grace_after_its_other_engines_when_one_still_waits_f
     assert notes["fast"].ok and not notes["queued"].ok
     assert notes["queued"].note.startswith("still queued: its turn behind other searches of queued had not come "
                                            "0.3s after the other engines answered (SEARCH_QUEUE_GRACE_S)")
+    # the advice comes once, in the summary, and in no engine's note
+    assert r.summary.endswith("; queued had no turn in time (spacing): the others carried the query; ask again "
+                              "later or with fewer searches")
+    assert "the others carried" not in notes["queued"].note
     assert [h.url for h in r.results] == ["https://fast.org/q"]
     # its run goes on into the cache
     assert going == ["queued"]
@@ -1464,6 +1489,18 @@ def test_no_discussion_lane_for_named_engines_sites_a_file_type_or_when_turned_o
     args = {"query": "semax nasal spray", "engines_arg": None, "discuss": True, **kwargs}
     r = run(search.search(rt, args.pop("query"), "en", None, args.pop("engines_arg"), 5, **args))
     assert "reddit" not in asked and "discussion lane" not in r.summary
+
+
+@pytest.mark.parametrize("kwargs", [dict(sites=["reddit.com"]), dict(sites=["example.org", "www.reddit.com"]),
+                                    dict(query="semax nasal spray site:reddit.com")])
+def test_a_search_limited_to_the_lanes_own_site_still_asks_it(monkeypatch, kwargs):
+    asked = []
+    _shops_and_threads(monkeypatch, asked)
+    rt = SimpleNamespace(config=config(), http=None, breakers=OpenBreakers(), cache=None)
+    args = {"query": "semax nasal spray", "discuss": True, **kwargs}
+    r = run(search.search(rt, args.pop("query"), "en", None, None, 5, **args))
+    assert "reddit" in asked
+    assert [h.url for h in r.results if "/comments/" in h.url] == _THREADS
 
 
 def test_the_discussion_lanes_answer_does_not_keep_a_search_whose_web_engines_failed_from_escalating(monkeypatch):

@@ -12,8 +12,9 @@ from tests.helpers import config, run
 from weltsuche import fetch as fetch_mod
 from weltsuche import forums
 from weltsuche import research as research_mod
-from weltsuche import search
-from weltsuche.models import FetchReply, FetchRequest, Hit, Page, Query, SearchReply
+from weltsuche import search, server
+from weltsuche.models import (UNTRUSTED, EngineStatus, FetchReply, FetchRequest, Hit, Page, Query, ResearchReply,
+                               SearchReply)
 from weltsuche.sites import codehosts, hn
 
 # -- research ----------------------------------------------------------------------------
@@ -21,6 +22,15 @@ from weltsuche.sites import codehosts, hn
 def _reply(q, urls):
     return SearchReply(query=q, lang="en", region="", engines=[], summary="",
                        results=[Hit(title=u, url=u) for u in urls])
+
+
+@pytest.fixture(autouse=True)
+def page_sizes_of_the_fixtures(request, monkeypatch):
+    # the pages and threads below were written against these sizes (until 2026-12-09 the defaults), to cut
+    # leads and passages at known points; the tests of the reply's size run at the real ones
+    if "real_budgets" not in request.node.name:
+        monkeypatch.setattr(research_mod, "PAGES_BUDGET_CHARS", 78000)
+        monkeypatch.setattr(research_mod, "PAGE_MAX_CHARS", 6000)
 
 
 @pytest.fixture(autouse=True)
@@ -889,11 +899,29 @@ def test_research_counts_the_skipped_entries_it_does_not_list(monkeypatch):
     async def searches(rt, queries, concurrency=3, deadline=None):
         return [SearchReply(query="q", lang="en", region="", engines=[], summary="", results=_hits(45))]
 
+    async def pages(rt, requests, replace=None):
+        return [FetchReply(url=r.url, text="t", chars_total=1, chars_returned=1) for r in requests]
+
+    monkeypatch.setattr(search, "search_many", searches)
+    monkeypatch.setattr(fetch_mod, "fetch_many", pages)
+    reply = run(research_mod.research(SimpleNamespace(config=config()), [Query(query="q")], read=1))
+    assert len(reply.skipped) == 41
+    assert reply.skipped[39] == "https://s40.example.com/p: past read=1"
+    assert reply.skipped[40] == "... and 4 more"
+
+
+def test_search_without_reads_lists_its_hits_and_skips_nothing(monkeypatch):
+    # read=0 listed every hit again as skipped and cut its snippets to 280 characters
+    async def searches(rt, queries, concurrency=3, deadline=None):
+        hits = _hits(3)
+        hits[0].snippet = "s" * 400
+        return [SearchReply(query="q", lang="en", region="", engines=[], summary="", results=hits)]
+
     monkeypatch.setattr(search, "search_many", searches)
     reply = run(research_mod.research(SimpleNamespace(config=config()), [Query(query="q")], read=0))
-    assert len(reply.skipped) == 41
-    assert reply.skipped[39] == "https://s39.example.com/p: past read=0"
-    assert reply.skipped[40] == "... and 5 more"
+    assert (reply.skipped, reply.pages) == ([], [])
+    assert reply.summary == "1 searches, 3 results; none read (read=0)"
+    assert len(reply.searches[0].results[0].snippet) == 400
 
 
 # -- pages that could not be read --------------------------------------------------------
@@ -1165,9 +1193,14 @@ def test_research_widens_a_thin_search_with_the_deep_set(monkeypatch):
 
     monkeypatch.setattr(search, "search_many", searches)
     monkeypatch.setattr(search, "search", one)
+    async def pages(rt, requests, replace=None):
+        return [FetchReply(url=r.url, text="page", chars_total=4, chars_returned=4) for r in requests]
+
+    monkeypatch.setattr(fetch_mod, "fetch_many", pages)
     rt = SimpleNamespace(config=config())
+    # angles run only for a search that reads
     r = run(research_mod.research(rt, [Query(query="thin"), Query(query="full"), Query(query="named", engines=["code"])],
-                                  read=0))
+                                  read=1))
     # only the thin search of the default engines is widened, by what the deep set adds; finnish has no angle
     # words, so the deep set is its only angle
     assert asked == [("thin", ["deep"])]
@@ -1176,3 +1209,119 @@ def test_research_widens_a_thin_search_with_the_deep_set(monkeypatch):
         "angles: 'thin' (the deep set, as 1 results were few): 2 results; 1 of the 2 results came from them "
         "(reciprocal rank fusion); 0 of the 2 are discussions")
     assert len(r.searches[1].results) == 5 and "angles" not in r.searches[1].summary + r.searches[2].summary
+
+
+def test_research_reads_no_more_of_a_page_than_fetch_gives(monkeypatch):
+    # a literal 12,000 read past FETCH_MAX_CHARS=5000, which fetch keeps to (review 2026-12-09)
+    async def searches(rt, queries, concurrency=3, deadline=None):
+        return [_reply("q", ["https://a.example/1", "https://b.example/2"])]
+
+    async def pages(rt, requests, replace=None):
+        return [FetchReply(url=r.url, text="w" * r.max_chars, chars_total=r.max_chars, chars_returned=r.max_chars)
+                for r in requests]
+
+    monkeypatch.setattr(search, "search_many", searches)
+    monkeypatch.setattr(fetch_mod, "fetch_many", pages)
+    reply = run(research_mod.research(SimpleNamespace(config=config(FETCH_MAX_CHARS=5000)), [Query(query="q")], read=2))
+    assert [len(p.text) for p in reply.pages] == [5000, 5000]
+
+
+# -- the reply's size, at the real page budgets ------------------------------------------
+
+_ENGINES = ("google", "bing", "brave", "duckduckgo", "startpage", "mojeek", "yahoo")
+
+
+def _many(query, hits):
+    """a search of `hits` results with snippets of SNIPPET_MAX_CHARS, as seven engines answer a broad query."""
+    return SearchReply(query=query, lang="en", region="us", summary=f"7 engines answered '{query}' with {hits} results",
+                       engines=[EngineStatus(engine=e, ok=True, count=hits) for e in _ENGINES],
+                       results=[Hit(title=f"{query}: a long result title that runs on for a while, number {i}",
+                                    url=f"https://site{i}.example/{query.replace(' ', '-')}/article/{i}",
+                                    snippet=" ".join(["a snippet that says a lot about the page"] * 20),
+                                    engines=list(_ENGINES)) for i in range(hits)])
+
+
+def _sent(monkeypatch, hits, **kwargs):
+    """the search tool's reply as server sends it, for 8 queries of `hits` results each, every page as long as it
+    is asked to be: (its length, the reply)."""
+    async def searches(rt, qs, concurrency=3, deadline=None):
+        return [_many(q.query, hits) for q in qs]
+
+    async def pages(rt, requests, replace=None):
+        return [FetchReply(url=r.url, title="a page", text="word " * (r.max_chars // 5), chars_total=r.max_chars,
+                           chars_returned=r.max_chars) for r in requests]
+
+    async def fetch(rt, url, lang, max_chars, focus=None):
+        return FetchReply(url=url, title="a page", text="word " * (max_chars // 5), chars_returned=max_chars)
+
+    monkeypatch.setattr(search, "search_many", searches)
+    monkeypatch.setattr(fetch_mod, "fetch_many", pages)
+    monkeypatch.setattr(fetch_mod, "fetch", fetch)
+    queries = [Query(query=f"broad question number {i}", max_results=hits) for i in range(8)]
+    text = run(server._answer("search", research_mod.research(SimpleNamespace(config=config()), queries, **kwargs)))
+    return len(text), json.loads(text)
+
+
+def test_research_keeps_its_reply_under_what_server_declares():
+    # research cannot import server; its own limit leaves room for the untrusted line server puts in front
+    assert research_mod.REPLY_MAX_CHARS + len(json.dumps({"untrusted": UNTRUSTED})) <= server.REPLY_MAX_CHARS
+
+
+def test_research_sends_hits_whole_while_they_fit_real_budgets(monkeypatch):
+    size, reply = _sent(monkeypatch, 8, read=0)
+    assert size < server.REPLY_MAX_CHARS
+    assert [len(s["results"]) for s in reply["searches"]] == [8] * 8
+    assert {len(h["snippet"]) for s in reply["searches"] for h in s["results"]} == {600}
+    assert reply["summary"] == "8 searches, 64 results; none read (read=0)"
+
+
+def test_research_cuts_the_snippets_of_hits_past_the_reply_size_real_budgets(monkeypatch):
+    # 8 queries of 30 hits with 600-character snippets went past server.REPLY_MAX_CHARS (review 2026-12-09)
+    size, reply = _sent(monkeypatch, 30, read=0)
+    assert size <= server.REPLY_MAX_CHARS
+    assert [len(s["results"]) for s in reply["searches"]] == [30] * 8
+    assert {len(h["snippet"]) for s in reply["searches"] for h in s["results"]} == {280}
+    assert reply["summary"] == ("8 searches, 240 results; none read (read=0); to keep the reply under REPLY_MAX_CHARS "
+                                "(198,000 characters): 240 snippets cut to 280 characters")
+
+
+@pytest.mark.parametrize("hits, read, max_chars, page_chars, pages_cut", [
+    (100, 0, None, None, 0), (20, 10, None, 12000, 0), (100, 10, None, 12000, 0), (100, 30, None, 4000, 0),
+    (100, 30, 20000, None, 30)])
+def test_research_keeps_the_most_its_call_can_ask_under_the_reply_size_real_budgets(
+        monkeypatch, hits, read, max_chars, page_chars, pages_cut):
+    # 8 queries of 100 hits made 683,000 characters, and of 20 with read=10 224,000 (review 2026-12-09)
+    size, reply = _sent(monkeypatch, hits, read=read, max_chars=max_chars)
+    assert size <= server.REPLY_MAX_CHARS
+    assert len(reply["pages"]) == read
+    # the pages keep their share; each search's last hits go first, down to HITS_KEPT
+    if page_chars:
+        assert {len(p["text"]) for p in reply["pages"]} == {page_chars}
+    kept = [len(s["results"]) for s in reply["searches"]]
+    assert min(kept) >= 10 and sum(kept) < 8 * hits
+    assert all(s["summary"].endswith(f"{hits - len(s['results'])} more results left out to keep the reply under "
+                                     f"REPLY_MAX_CHARS (198,000 characters)") for s in reply["searches"])
+    assert f"{8 * hits - sum(kept)} results left out (see the searches' summaries)" in reply["summary"]
+    assert (f"{pages_cut} pages cut (see their notes)" in reply["summary"]) == bool(pages_cut)
+
+def test_a_cut_page_reads_on_from_where_the_cut_left_it():
+    # a slice kept fetch's next_offset=20000 after the cut, and reading on skipped what the cut took (review 2026-12-09)
+    sliced = FetchReply(url="https://a.example/long", text="w" * 20000, chars_total=50000, chars_returned=20000,
+                        truncated=True, next_offset=20000,
+                        notes=["cut at max_chars 20000: 0-20000 of 50000 characters; offset=20000 reads on"])
+    cut = research_mod._cut_page(sliced, 6197)
+    assert (len(cut.text), cut.chars_returned, cut.next_offset) == (6197, 6197, 6197)
+    assert cut.notes[-1] == ("research: cut from 20,000 to 6,197 characters to keep the reply under REPLY_MAX_CHARS "
+                             "(198,000); offset=6197 reads on (in place of offset=20000)")
+    # a focused page has no slice to read on from
+    focused = FetchReply(url="https://b.example/long", text="f" * 20000, chars_returned=20000)
+    assert research_mod._cut_page(focused, 6197).next_offset is None
+    assert research_mod._cut_page(focused, 6197).notes[-1].endswith("(198,000); fetch it for the rest")
+    # and fit cuts each page that way
+    fitted = research_mod.fit(ResearchReply(searches=[], summary="1 search", pages=[
+        sliced.model_copy(update={"text": "w" * 300000, "chars_total": 500000, "chars_returned": 300000,
+                                  "next_offset": 300000}), focused.model_copy(update={"text": "f" * 300000})]))
+    first, second = fitted.pages
+    assert first.next_offset == first.chars_returned == len(first.text) < 100000
+    assert first.notes[-1].endswith(f"offset={len(first.text)} reads on (in place of offset=300000)")
+    assert second.next_offset is None and second.truncated

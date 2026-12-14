@@ -19,20 +19,22 @@ the plain mcp server and the terminal commands: [docs/install.md](docs/install.m
 - **searches** google, ecosia, duckduckgo, brave, bing, yahoo, startpage and
   each language's own engines (baidu, so.com, yandex, naver, daum, seznam),
   merged and ranked, plus sets for science, medicine, law, news, video,
-  books, code, packages and shops.
+  social posts, books, code, packages and shops.
 - **reads** articles, forum threads, pdfs (ocr for scans) and office files.
   reddit, x, youtube transcripts, instagram, tiktok and bluesky go through
   their apis or public frontends. a page that refuses gets other browser
   profiles, a reader, a real browser (camoufox) and the archives, and the
   reply names every route that failed.
-- **research** in one call: up to 8 searches, then the best pages read,
-  only the passages that matter.
+- **searches and reads** in one call: up to 8 searches, then the best
+  pages read, only the passages that matter.
 - **finds** a paper's full text from a doi, documents on web servers, the
   inside of any repository or package, places, routes and flights, and the
   api calls a page makes.
 
 claude writes the queries in the languages worth asking; weltsuche never
-translates.
+translates. a session hook and the server's instructions tell claude to
+search before answering from memory and to look for an existing project
+before writing code for a job others have solved.
 
 ## against bot walls
 
@@ -66,15 +68,16 @@ and bing, whose text holds results but not the phrase as written.
 
 | tool | does |
 |---|---|
-| `research` | up to 8 searches and the best pages they found, read, in one call |
-| `search`, `search_many` | one or several searches across engines, merged and ranked |
-| `fetch`, `fetch_many` | one page or up to 10 as text, `focus` for the passages about a few words |
+| `search` | up to 8 searches across engines, merged and ranked; with `read`, the best pages they found read in the same call |
+| `fetch` | up to 10 pages as text, `focus` for the passages about a few words |
 | `paper` | a paper's metadata and full text from a doi, pmid, pmcid, arxiv id or url |
-| `links`, `crawl`, `find_files` | a page's links or sitemap, a walk over a site, documents on web servers |
-| `site_search`, `dork_search`, `dorks`, `suggest` | a site's own search, operator sets, autocomplete from 21 engines |
+| `links`, `find_files` | a page's links or sitemap, with `depth` a walk over a site or an open directory; documents on web servers |
+| `site_search`, `dork_search`, `suggest` | a site's own search, operator sets, autocomplete from 21 engines |
 | `places`, `place_details`, `route`, `distance_matrix`, `flights` | maps, directions and fares |
 | `find_projects`, `repo` | software for an idea; files and grep inside any repository or package |
 | `http_request`, `inspect` | one raw request through the same sessions; the api calls a page makes |
+| `download` | files through aria2c, with progress and sha256, listed, paused, resumed and removed by `action`; magnet links and torrents, with file picks, once switched on |
+| `browse` | click, type and scroll through a page in the real browser by the refs of its snapshot |
 | `engines_status` | what rests after a rate limit, the cache, the browser, tor |
 
 every call answers within 110 s and names what did not finish, with the
@@ -82,7 +85,20 @@ calls for the rest. every parameter and failure: [docs/reference.md](docs/refere
 
 ## safety and privacy
 
-- every tool reads; only `http_request` can send POST, PUT, PATCH or DELETE.
+- every tool reads, except `download`, which saves files into the folder
+  the model picks on this machine (else `~/Downloads/weltsuche`) and never
+  opens or runs them (with `action` remove and `delete_files` it deletes a
+  download's own files and nothing else in its folder), and `browse`, whose
+  clicks can submit a form. only `http_request` can send POST, PUT,
+  PATCH or DELETE itself.
+- a finished download carries windows' mark of the web, and a program among
+  its files is flagged in the reply.
+- `browse` types into no password field (`BROWSE_PASSWORDS` is off) and
+  never clicks or types into a captcha.
+- torrents, the onion engines and onion pages are off until you switch them
+  on: the plugin's setting "torrents and onion" in `/config`, or
+  `TORRENTS_AND_ONION = True` in config.py. torrent peers see your ip
+  address: bittorrent never goes through tor.
 - only public http and https addresses, checked on every redirect hop and
   in the browser.
 - one client that behaves like one person: spacing per engine and site,

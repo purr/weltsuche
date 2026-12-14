@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 
 import pytest
 
-from tests.helpers import resp, run
+from tests.helpers import config, resp, run
 from weltsuche import engines, net, settings
 from weltsuche.engines import google
 from weltsuche.engines.common import ParseError
@@ -145,7 +145,7 @@ def test_google_is_a_default_web_engine():
     assert example["ENGINES_BY_LANG"]["*"][0] == "google"
     assert all("google" in members for members in example["ENGINE_SETS"]["deep"].values())
     assert example["FILES_ENGINE_BUDGET"]["google"] == 2
-    assert "google" not in engines.left_out()
+    assert "google" not in engines.left_out(config())
 
 
 def test_the_query_goes_to_the_element_and_nowhere_else():

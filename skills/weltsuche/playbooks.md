@@ -24,18 +24,18 @@ to a plain client. measured 2026-11-24; sites change.
   independent tool calls in one turn), then compare the cheapest.
 - budget airlines missing from google (ryanair sometimes): `search` the
   airline's site with `sites: ["ryanair.com"]`, or `fetch` its fare page.
-- trains and buses: `research` in the country's language (de: bahn.de,
+- trains and buses: `search` with `read` in the country's language (de: bahn.de,
   flixbus; it: trenitalia, italo; fr: sncf-connect; jp: jorudan, navitime).
 
 ## travel: stays
 
-- `search(query="<place>", engines=["airbnb"], params={checkin, checkout,
-  adults, children, price_min, price_max, room_type})`: the query is the
+- `search` with the query `{query: "<place>", engines: ["airbnb"], params:
+  {checkin, checkout, adults, children, price_min, price_max, room_type}}`: the query is the
   place. the prices are totals for the stay, also without dates (airbnb then
   picks the stay), and each snippet names the nights and the price of one
   (`7 nights x €127.29`); `price_min` and `price_max` are per night.
 - `fetch` a room url (`/rooms/<id>`) for its facts, rules, reviews summary.
-- hotels: `research` with `sites: ["booking.com"]` plus the local language;
+- hotels: `search` with `read`, `sites: ["booking.com"]` plus the local language;
   booking pages are read through the rescue chain (often the browser route).
 - for a shortlist: research the neighbourhood (safety, noise, transport) in
   the local language on forums; reddit `r/<city>` threads.
@@ -70,7 +70,7 @@ to a plain client. measured 2026-11-24; sites change.
 
 ## science and medicine
 
-- `research` with `engines: ["science"]` (pubmed, arxiv, openalex, crossref,
+- `search` with `read` and `engines: ["science"]` (pubmed, arxiv, openalex, crossref,
   europe pmc, dblp, inspire, zbmath; the language's own journals for ja, ru,
   fr, es and pt) plus a web query; openalex gives citation counts and
   open-access links. a drug, gene or condition: `["medical"]` (trials, us
@@ -117,14 +117,14 @@ to a plain client. measured 2026-11-24; sites change.
   for instagram's cookies, then returns each match with its context.
 - tiktok, threads, bluesky, telegram (`t.me/<channel>/<id>`): `fetch` the
   url.
-- videos: `engines: ["video"]` searches youtube (and bilibili for zh), with
-  `time` as the upload date; `fetch` a hit for its transcript.
+- videos: `engines: ["video"]` searches youtube, tiktok, dailymotion, peertube (sepiasearch), odysee, rumble, vimeo, bitchute and brighteon; niconico for ja, bilibili for zh, with
+  `time` as the upload date where the platform filters by it; `fetch` a hit for its transcript.
 - linkedin: company and job pages read directly; profiles and posts mostly
   need a login: use search snippets.
 
 ## china, korea, japan, russia
 
-- zh: `research` with lang zh (baidu, so.com, startpage); `["dev"]` for
+- zh: `search` with lang zh (baidu, so.com, startpage); `["dev"]` for
   juejin/csdn/v2ex. zhihu question pages need a login (403 to every client
   and the browser): use the search snippets, zhuanlan articles via the
   browser route, or the same topic on other sites. bilibili: the `video`
@@ -169,7 +169,7 @@ checked live 2026-11-25.
   metadata or, when the page names none, the extractor's guess: check it in
   the text before citing it. an archived copy's `notes` give the capture's
   date.
-- a page as it was on a day: `fetch("https://web.archive.org/web/<yyyymmdd>/<url>")`
+- a page as it was on a day: `fetch` on `https://web.archive.org/web/<yyyymmdd>/<url>`
   reads the capture nearest that day, and `via` names the one taken
   (`/web/20050601/http://www.python.org/` came back as `20050602021327`).
   `/web/<yyyy>/<url>` takes a year.
@@ -181,7 +181,7 @@ checked live 2026-11-25.
   `[timestamp, original, statuscode]` row per capture. `collapse:
   "timestamp:6"` keeps one capture a month (8: one a day), `from` and `to`
   take yyyy up to yyyymmddhhmmss, `limit: "-3"` the newest three.
-- archive.today: `fetch("https://archive.ph/newest/<url>")` reads its
+- archive.today: `fetch` on `https://archive.ph/newest/<url>` reads its
   newest capture (`via` carries its timestamp);
   `http_request(url="https://archive.ph/timemap/<url>")` lists every
   capture as a link-format line with `datetime="..."`, oldest first

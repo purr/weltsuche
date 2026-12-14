@@ -42,8 +42,9 @@ measured 2026-11-24:
              web_profile_info api answered 404 to every client tried; the
              embed page; kittygram
   tiktok     the page's own data (__UNIVERSAL_DATA_FOR_REHYDRATION__): a
-             video's caption, author, counts and sound; a profile's bio and
-             counts. tiktok's oembed now answers without the caption
+             video's caption, author, counts, sound and the transcript of its
+             caption track; a profile's bio and counts. tiktok's oembed now
+             answers without the caption
   threads    the embed page of a post (/@user/post/ or /t/); a profile from
              its page's data (the latest posts)
   bluesky    bluesky's public api: a post with its replies, a profile with

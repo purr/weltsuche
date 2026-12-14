@@ -5,7 +5,7 @@ import asyncio
 import logging
 from pathlib import Path
 
-from . import browser, engines, extractworker, fetch, net, onion, search, settings, state
+from . import browse, browser, downloads, engines, extractworker, fetch, net, onion, search, settings, state, tempdirs
 
 log = logging.getLogger("weltsuche.runtime")
 
@@ -23,13 +23,15 @@ class Runtime:
         self.config = config
         self.data_dir = Path(data_dir)
         self.breakers = state.Breakers(self.data_dir / "state.db")
-        self.cache = state.Cache(self.data_dir / "cache", int(config.CACHE_MAX_MB * 1e6))
+        self.cache = state.Cache(self.data_dir / "cache", int(config.CACHE_MAX_MB * 1e6), config.DISK_KEEP_FREE_MB)
         self.http = net.Http(config, self.breakers, self.data_dir / "cookies")
         # the cache too: the reddit engine reads the frontend instance list
         # that fetch keeps there (frontends.py) through the client it is handed
         self.http.cache = self.cache
         # tor and the abuse list; the onion engines reach them through http
         self.onion = self.http.onion = onion.Onion(config, self.data_dir, self.http)
+        self.downloads = downloads.Downloads(config, self.data_dir, self.http)
+        self.browse = browse.Browsing(self)
 
     async def start(self):
         """the first work of a process: keep the cache within CACHE_MAX_MB.
@@ -37,6 +39,10 @@ class Runtime:
         3 x CACHE_TTL_S deleted geocodes kept 30 days and site search methods
         kept 7 (review 2026-11-25); the oldest go first when the cap is hit."""
         await self.cache.trim()
+        # a killed process's browser profile stayed on disk until something removed it (2026-12-10)
+        tempdirs.start_sweep(self.data_dir)
+        # the cookies folder kept every jar and lock it was ever given (2026-12-12)
+        net.start_cookie_sweep(self.http.cookie_dir)
 
     async def engine_breakers(self):
         """breaker state for the engines only; the state file also holds one
@@ -72,9 +78,13 @@ class Runtime:
                 await self.http.close()
             finally:
                 try:
+                    await self.browse.close_all()
                     await browser.close()
                 finally:
                     try:
                         await self.onion.close()
                     finally:
-                        await self.breakers.close()
+                        try:
+                            await self.downloads.close()
+                        finally:
+                            await self.breakers.close()

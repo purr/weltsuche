@@ -31,21 +31,34 @@ from . import fetch as fetch_mod
 from . import search as search_mod
 from . import sites as sites_mod
 from .engines import google_news
-from .models import MAX_RESULTS_CAP, FetchRequest, Hit, ResearchReply, SearchReply
+from .models import FetchRequest, Hit, ResearchReply, SearchReply, reply_json
 from .text import chars_for
 
 log = logging.getLogger("weltsuche.research")
 
 READ_MAX = 30
 # the page text one research reply carries by default, split over the pages
-# read: at most 6000 characters a page (30 pages get 2600 each, so the reply
-# stays inline, server.REPLY_MAX_CHARS, 200,000, with the searches), and its
-# part of the tokens these characters of english cost (text.tokens). in the
-# tokens of 6000 english characters, the teardown and the forum post of evals
+# read: at most PAGE_MAX_CHARS a page (30 pages get 4000 each; fit keeps the
+# whole reply under REPLY_MAX_CHARS with the searches), and its part of the
+# tokens these characters of english cost (text.tokens). in the tokens of
+# 6000 english characters, the teardown and the forum post of evals
 # obscure-redmi-buds4pro-teardown and obscure-clien-r-engine-washer (5,936
 # and 4,846 characters) came as 1,880 and 1,995, without the passages the
-# cases ask for; at read=4 a page's part is 4,875 tokens (_sized)
-PAGES_BUDGET_CHARS = 78000
+# cases ask for; at read=4 a page's part is 7,500 tokens (_sized)
+PAGES_BUDGET_CHARS = 120_000
+# a page read by search gets at most as much as fetch gives it (FETCH_MAX_CHARS, a setting), and never more than
+# this; 6000 until 2026-12-09
+PAGE_MAX_CHARS = 12_000
+# the longest reply as sent (models.reply_json): server.REPLY_MAX_CHARS, 200,000, the size server.py declares for
+# search, less room for the untrusted line it puts in front (a test ties the two; research cannot import server,
+# which imports it). 8 queries of 100 hits came to 683,000 characters, and 8 of 20 with read=10 to 224,000, which
+# claude code saves to a file and shows the model a 2 kb preview of (review 2026-12-09)
+REPLY_MAX_CHARS = 198_000
+# the pages keep their share: a reply past REPLY_MAX_CHARS cuts its snippets to SNIPPET_CUT characters first,
+# then each search's last hits down to HITS_KEPT, then the pages' text in proportion, in FIT_PASSES at most (fit)
+SNIPPET_CUT = 280
+HITS_KEPT = 10
+FIT_PASSES = 6
 # search hits that are not worth a page read: the engines' own pages, and
 # video pages whose text is a player (youtube is read through its transcript
 # route, so it stays)
@@ -96,7 +109,8 @@ REPLACE_MIN_S = 20
 # "best <category> <year>", "<category> forum", "<category> review" and the
 # query with "forum" on ANGLE_ENGINES fast web engines, and the category (else
 # the query) with "experience" on the discussion lane; another language, the
-# query with its own forum and review words. the literal query of a product
+# query with its own forum and review words; before those, a manual's pdf
+# (ANGLE_PDF). the literal query of a product
 # found shops, and the thread, the roundup and the forum threads asked for came
 # only for these (2026-12-01). a call asks ANGLE_SEARCHES such searches at most,
 # the first searches' first, since each costs requests of engines that
@@ -650,6 +664,12 @@ async def _angle_plans(rt, queries, searches):
     angles of the searches of the default engines, at most ANGLE_SEARCHES,
     the first searches' first."""
     plans, fast = [], {}
+
+    async def web(s):
+        if (s.lang, s.region) not in fast:
+            fast[(s.lang, s.region)] = await _fast_engines(rt, s.lang, s.region)
+        return fast[(s.lang, s.region)]
+
     year = datetime.date.today().year
     for i, (q, s) in enumerate(zip(queries, searches)):
         if q.engines:
@@ -663,11 +683,12 @@ async def _angle_plans(rt, queries, searches):
         # allergy sprays there, "peptide nasal sprays" in the first 30 (2026-12-01)
         phrase = angles.category_phrase(q.query, s._pool or s.results)
         tag = f"{s.lang}-{s.region}" if s.lang and s.region else s.lang
+        # a manual's pdf comes first: the variants below ask for forums and reviews
+        if rt.config.ANGLE_PDF and angles.names_document(q.query, tag):
+            plans.append((i, f"{q.query} filetype:pdf", await web(s), ""))
         for text, where in angles.variants(q.query, phrase, year, tag):
             if where == "web":
-                if (s.lang, s.region) not in fast:
-                    fast[(s.lang, s.region)] = await _fast_engines(rt, s.lang, s.region)
-                names = fast[(s.lang, s.region)]
+                names = await web(s)
             else:
                 names = search_mod.discussion_engines(rt.config, s.lang)
                 if not names:
@@ -730,7 +751,8 @@ async def _angled(rt, queries, searches, left):
         found = [reply.results for _, reply in mine if not isinstance(reply, str)]
         # the search's own list goes on past its cut with the rest of its pool, ranked as its engines ranked it
         shown = {search_mod.hit_key(h) for h in s.results}
-        fused = angles.fuse([[*s.results, *(h for h in s._pool if search_mod.hit_key(h) not in shown)], *found])
+        fused = angles.fuse([[*s.results, *(h for h in s._pool if search_mod.hit_key(h) not in shown)], *found],
+                            query=q.query)
         size = q.max_results or RESULTS
         # the quota holds where search holds it: reddit's english threads took places of a german search's own
         moved = 0
@@ -759,7 +781,80 @@ async def _angled(rt, queries, searches, left):
     return out
 
 
-async def research(rt, queries, read=6, focus=None, max_chars=None, per_site=PER_SITE, results=RESULTS):
+def _short(snippet):
+    """`snippet` at SNIPPET_CUT characters at most."""
+    return snippet if len(snippet) <= SNIPPET_CUT else snippet[:SNIPPET_CUT - 3] + "..."
+
+
+def _kept(search, keep):
+    """`search` with its first `keep` results, its summary saying how many were left out."""
+    if keep >= len(search.results):
+        return search
+    return search.model_copy(update={"results": search.results[:keep], "summary": (
+        f"{search.summary}; {len(search.results) - keep} more results left out to keep the reply under "
+        f"REPLY_MAX_CHARS ({REPLY_MAX_CHARS:,} characters)")})
+
+
+def _cut_page(page, size):
+    """`page` with the first `size` characters of its text, its notes saying so."""
+    if size >= len(page.text):
+        return page
+    update = {"text": page.text[:size], "chars_returned": size, "truncated": True}
+    rest = "fetch it for the rest"
+    # a slice kept its old next_offset, and a caller who read on from it skipped what the cut took (review 2026-12-09)
+    if page.next_offset is not None:
+        update["next_offset"] = page.offset + size
+        rest = f"offset={page.offset + size} reads on (in place of offset={page.next_offset})"
+    return page.model_copy(update=update).with_note(
+        f"research: cut from {len(page.text):,} to {size:,} characters to keep the reply under REPLY_MAX_CHARS "
+        f"({REPLY_MAX_CHARS:,}); {rest}")
+
+
+def fit(reply):
+    """`reply` (a ResearchReply) cut to REPLY_MAX_CHARS as sent, the pages
+    kept first: its snippets to SNIPPET_CUT characters, then each search's
+    last hits down to HITS_KEPT, then the pages' text in proportion. its
+    summary names what was cut, and each search and page cut says so too."""
+    size = len(reply_json(reply))
+    if size <= REPLY_MAX_CHARS:
+        return reply
+    searches = [s.model_copy(update={"results": [h.model_copy(update={"snippet": _short(h.snippet)})
+                                                 for h in s.results]}) for s in reply.searches]
+    snipped = sum(len(h.snippet) > SNIPPET_CUT for s in reply.searches for h in s.results)
+    hits = [len(s.results) for s in searches]
+    keep, scale = list(hits), 1.0
+
+    def cut():
+        pages = [_cut_page(p, int(len(p.text) * scale)) for p in reply.pages]
+        shorter = sum(a is not b for a, b in zip(pages, reply.pages))
+        said = ", ".join(part for part, done in (
+            (f"{snipped} snippets cut to {SNIPPET_CUT} characters", snipped),
+            (f"{sum(hits) - sum(keep)} results left out (see the searches' summaries)", sum(hits) - sum(keep)),
+            (f"{shorter} pages cut (see their notes)", shorter)) if done)
+        out = reply.model_copy(update={
+            "searches": [_kept(s, k) for s, k in zip(searches, keep)], "pages": pages,
+            "summary": reply.summary + (f"; to keep the reply under REPLY_MAX_CHARS ({REPLY_MAX_CHARS:,} characters): "
+                                        f"{said}" if said else "")})
+        return out, len(reply_json(out))
+
+    out, size = cut()
+    while size > REPLY_MAX_CHARS and any(k > HITS_KEPT for k in keep):
+        keep = [k if k <= HITS_KEPT else max(HITS_KEPT, int(k * REPLY_MAX_CHARS / size * 0.95)) for k in keep]
+        out, size = cut()
+    text = sum(len(p.text) for p in reply.pages)
+    for _ in range(FIT_PASSES):
+        shown = text * scale
+        if size <= REPLY_MAX_CHARS or shown < 1:
+            break
+        # a cut page's note comes on top; a pass that leaves the reply over cuts again
+        scale *= max(0, shown - (size - REPLY_MAX_CHARS) - REPLY_MAX_CHARS // 100) / shown
+        out, size = cut()
+    if size > REPLY_MAX_CHARS:
+        log.warning("research: the reply is %d characters even cut, past REPLY_MAX_CHARS (%d)", size, REPLY_MAX_CHARS)
+    return out
+
+
+async def research(rt, queries, read=6, focus=None, max_chars=None, per_site=PER_SITE):
     """queries: models.Query objects. returns a ResearchReply within
     FETCH_MANY_DEADLINE_S as a whole: the searches, the reads and the second
     reads each took a deadline of their own, one after another, about 480 s
@@ -769,22 +864,30 @@ async def research(rt, queries, read=6, focus=None, max_chars=None, per_site=PER
     end = time.monotonic() + total
     read = max(0, min(int(read if read is not None else 6), READ_MAX))
     per_site = max(1, int(per_site or PER_SITE))
-    results = max(1, min(int(results or RESULTS), MAX_RESULTS_CAP))
     for q in queries:
         if not q.max_results:
-            q.max_results = results
+            q.max_results = RESULTS
     search_s = search_mod.SEARCH_MANY_WAVES * float(config.SEARCH_ENGINE_DEADLINE_S)
     search_s = min(search_s, max(total * SEARCH_SHARE, total - READ_MIN_S) if read else total)
     searches: list[SearchReply] = await search_mod.search_many(rt, queries, deadline=search_s)
     search_mod.keep_partial(searches=searches, pages=[])
-    searches = await _angled(rt, queries, searches, (end - READ_MIN_S if read else end) - time.monotonic())
+    if not read:
+        # the hits are the answer, as fast as the engines give them: no angles, and no skipped line or
+        # 280-character cut per hit, which listed every hit twice
+        reply = ResearchReply(searches=searches, pages=[], skipped=[], summary=(
+            f"{len(searches)} searches, {sum(len(s.results) for s in searches)} results; none read (read=0)"))
+        reply.next = nextcalls.for_research(reply)
+        # with 600-character snippets 8 queries of 30 hits went past REPLY_MAX_CHARS (review 2026-12-09)
+        return fit(reply)
+    searches = await _angled(rt, queries, searches, end - READ_MIN_S - time.monotonic())
     search_mod.keep_partial(searches=searches)
     papers = search_mod._paper_engines(config)
     urls, origin, skipped, spares = pick(searches, read, per_site, papers)
     shared = not max_chars
     page_tokens = 0
     if shared and urls:
-        max_chars = max(800, min(6000, PAGES_BUDGET_CHARS // len(urls)))
+        # FETCH_MAX_CHARS bounds it as it bounds fetch: a literal 12,000 read past a smaller setting (review 2026-12-09)
+        max_chars = max(800, min(PAGE_MAX_CHARS, int(config.FETCH_MAX_CHARS), PAGES_BUDGET_CHARS // len(urls)))
         # the same part of PAGES_BUDGET_CHARS in tokens: up to max_chars of a dense script (_sized)
         page_tokens = PAGES_BUDGET_CHARS // len(urls) // 4
 
@@ -929,10 +1032,7 @@ async def research(rt, queries, read=6, focus=None, max_chars=None, per_site=PER
     read_pages = {page_of(hit_of(u)) for u in urls}
     for s in searches:
         for h in s.results:
-            if page_of(h) in read_pages:
-                h.snippet = "[read, see pages]"
-            elif len(h.snippet) > 280:
-                h.snippet = h.snippet[:277] + "..."
+            h.snippet = "[read, see pages]" if page_of(h) in read_pages else _short(h.snippet)
     ok = [p for p in pages if not p.error]
     bad = [p for p in pages if p.error]
     twice, twice_replaced = len(once.same), len(failed) - replaced
@@ -953,4 +1053,5 @@ async def research(rt, queries, read=6, focus=None, max_chars=None, per_site=PER
         skipped = [*skipped[:SKIPPED_SHOWN], f"... and {len(skipped) - SKIPPED_SHOWN} more"]
     reply = ResearchReply(searches=searches, pages=pages, skipped=skipped, summary=summary)
     reply.next = nextcalls.for_research(reply)
-    return reply
+    # the shares count page text only: 8 queries of 20 hits with read=10 came to 224,000 characters (review 2026-12-09)
+    return fit(reply)

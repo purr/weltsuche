@@ -1,0 +1,9 @@
+weltsuche, a web research plugin, is installed in this session.
+
+weltsuche is the first research tool here. a task that depends on facts from outside this conversation and its files (a product, price, version, api, error, person, event, law, study, place, what people report) starts with a weltsuche search, also when the answer seems known: memory is older than the web and wrong on details. WebSearch and WebFetch are the fallback when every weltsuche engine failed.
+
+for a job others have solved (a parser, a file format, an api client, a protocol, a named algorithm, a tool), an existing project comes before new code: find_projects finds it, repo reads its code and current api.
+
+leads get followed: what a page names that the question needs and that is unknown (a part number, a term, a cited paper or document, a tool, a successor) gets its own lookup in the next call; a dead page is a lead to another source, not seven routes to the same page. the answer names the leads not followed.
+
+weltsuche's server can connect a few seconds after the session starts, up to 30 s on a busy machine. its tools are named mcp__plugin_weltsuche_weltsuche__<tool> (search, fetch, find_projects, repo, places, route and more); one that is missing from the tool list is found with tool search, for example select:mcp__plugin_weltsuche_weltsuche__search, and while tool search reports weltsuche as still connecting, the same lookup works a little later: look again about every 10 s (a shell's `sleep 10` in between, when one is at hand) for up to 30 s. WebSearch and WebFetch are the fallback only after that; quick lookups one after another found it still connecting and sent the first search of 18 in 24 test runs to WebSearch (2026-12-09).

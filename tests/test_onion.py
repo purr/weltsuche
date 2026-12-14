@@ -327,7 +327,8 @@ def test_an_onion_engine_never_sends_a_query_the_filter_refuses():
         raise AssertionError("the query went out")
 
     breakers = SimpleNamespace(status=None)
-    hits, status = run(engines.run("ahmia", SimpleNamespace(), breakers, None, config(), "jailbait", "en", "us", 10))
+    hits, status = run(engines.run("ahmia", SimpleNamespace(), breakers, None, config(TORRENTS_AND_ONION=True),
+                                   "jailbait", "en", "us", 10))
     assert hits == [] and status.ok is False
     assert status.note == ("refused: the query matches weltsuche's filter for child sexual abuse material; nothing was "
                            "searched on onion services")
@@ -417,3 +418,25 @@ def test_an_onion_engines_clear_web_hit_is_screened(tmp_path):
     kept, note = asyncio.run(site.screen(hits, onion_engine=True))
     assert [h.title for h in kept] == ["a privacy guide"]
     assert note == "1 onion results left out: on ahmia's abuse list or matching the filter for child sexual abuse material"
+
+
+def test_tor_fetches_its_pin_again_when_a_newer_pins_sweep_removed_its_folder(tmp_path, monkeypatch):
+    exe = tmp_path / "tor" / "16.0.2" / "tor" / "tor.exe"
+    calls = []
+
+    async def ensure():
+        calls.append("ensure")
+        exe.parent.mkdir(parents=True, exist_ok=True)
+        exe.write_bytes(b"program")
+        return exe, ""
+
+    t = tor.Tor(config(), tmp_path, SimpleNamespace(headers=lambda lang: {}))
+    monkeypatch.setattr(t.bundle, "ensure", ensure)
+
+    async def twice():
+        first = await t._program(None)
+        exe.unlink()  # what pinned.sweep of a newer pin does to an idle older folder
+        return first, await t._program(None)
+
+    assert run(twice()) == (exe, exe)
+    assert calls == ["ensure", "ensure"] and exe.is_file()

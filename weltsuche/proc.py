@@ -157,3 +157,27 @@ def child_options():
     # shortcut: no tie on macos (no PR_SET_PDEATHSIG); upgrade with a kqueue
     # NOTE_EXIT watcher when weltsuche is run on macos
     raise OSError(f"a child cannot be tied to this process on {sys.platform}")
+
+
+def alive(pid):
+    """whether process `pid` still runs (a pid reused since counts too)."""
+    # a stray name like 99999999999-abcd0123-1.png made ctypes (windows, a dword) or os.kill (posix, a signed pid_t) raise into clear_shots and the server start (2026-12-11)
+    if not isinstance(pid, int) or not 0 < pid < (2**32 if os.name == "nt" else 2**31):
+        return False
+    if os.name == "nt":
+        kernel = ctypes.windll.kernel32
+        handle = kernel.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return False
+        code = wintypes.DWORD()
+        try:
+            return bool(kernel.GetExitCodeProcess(handle, ctypes.byref(code))) and code.value == 259  # STILL_ACTIVE
+        finally:
+            kernel.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True  # it runs under another user
+    return True
