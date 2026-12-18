@@ -94,16 +94,18 @@ def _untitled(schema):
 
 
 class _Request(BaseModel):
-    """what a model sends. a null counts as the field left out, since models
-    send one for an optional field as readily as they omit it. a field it
-    does not know is refused: dropped without a word, {"engine": "github"}
+    """what a model sends. a null omits an optional field. an unknown
+    field is refused: dropped without a word, {"engine": "github"}
     ran the default engines and {"raw": true} gave text (review 2026-10-30)."""
     model_config = ConfigDict(json_schema_extra=_untitled, extra="forbid")
 
     @model_validator(mode="before")
     @classmethod
     def _nulls_left_out(cls, data):
-        return {k: v for k, v in data.items() if v is not None} if isinstance(data, dict) else data
+        if not isinstance(data, dict):
+            return data
+        fields = cls.model_fields
+        return {k: v for k, v in data.items() if v is not None or k not in fields or fields[k].is_required()}
 
 
 class Query(_Request):
@@ -111,7 +113,7 @@ class Query(_Request):
     query: str = Field(max_length=QUERY_MAX_CHARS, description="2 to 6 words the answering page contains, one subject, written in the language you want results in")
     lang: str | None = Field(None, max_length=WORD_MAX_CHARS, description="language code (zh, ru, de) or name; set it whenever the query is not in the default language (en unless configured): only ja, ko, zh, he, el, th and any cyrillic (as ru) or arabic script (as ar) are guessed from the query")
     region: str | None = Field(None, max_length=WORD_MAX_CHARS, description="country code (tw, at, br); from lang when left out")
-    engines: list[Word] | None = Field(None, max_length=WORDS_MAX, description="engine or set names instead of the defaults; left out for a web search")
+    engines: list[Word] | None = Field(None, max_length=WORDS_MAX, description="engine or set names. Omit for automatic selection. Use local alone for offline search, docs alone for public documentation indexes.")
     max_results: int | None = Field(None, ge=1, le=MAX_RESULTS_CAP, description="results to return (8 when omitted); up to 100 for a survey or an obscure post, where google and reddit page on")
     params: dict[str, str | int | float | bool] | None = Field(None, description="engine filters, e.g. price_max, sort (engines_status with detail engines lists them)")
     sites: list[Line] | None = Field(None, max_length=WORDS_MAX, description="only results on these domains (sent as site:, and held on every hit whose address is known)")
@@ -177,6 +179,7 @@ class Hit(BaseModel):
     snippet: str = ""
     engines: list[str] = Field(default_factory=list)
     doi: str = ""
+    _carrier: str = PrivateAttr(default="")  # the index behind a site alias or fallback
 
     @field_validator("snippet")
     @classmethod
@@ -233,6 +236,8 @@ class SearchReply(BaseModel):
     # every hit the engines gave, ranked, before the cut to max_results: research's angles read the category
     # in it and fuse it whole; never sent
     _pool: list[Hit] = PrivateAttr(default_factory=list)
+    # A direct catalog answered. Extra web angles would defeat the selection.
+    _direct: bool = PrivateAttr(False)
 
 
 class Page(BaseModel):

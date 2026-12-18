@@ -16,8 +16,10 @@ import posixpath
 import re
 from urllib.parse import urlsplit
 
+from pydantic import ValidationError
+
 from . import net
-from .models import NextCall
+from .models import WORD_MAX_CHARS, FetchToolRequest, NextCall, Query
 
 MAX = 4
 
@@ -39,6 +41,16 @@ def calls(*entries):
         if not entry:
             continue
         tool, args = _as_tool_args(*entry)
+        try:
+            if tool == "search":
+                for query in args["queries"]:
+                    Query.model_validate(query)
+            elif tool == "fetch":
+                for request in args["requests"]:
+                    FetchToolRequest.model_validate(request)
+        except ValidationError:
+            # a URL or query derived from a page can exceed the tool's input limits.
+            continue
         key = json.dumps([tool, args], sort_keys=True, ensure_ascii=False)
         if key not in seen:
             seen.add(key)
@@ -124,28 +136,38 @@ def for_page(page, *, rescue=True, route="auto", private=False, jina=True):
 
 
 def for_search(reply, *, searched=True, deep_asked=False, sites=(), exclude_sites=(), filetype=None, time=None,
-               unknown_only=False):
+               params=None, max_results=None, unknown_only=False):
     """the next calls for a search that found nothing. `searched`: some
     engine was asked; `deep_asked`: the deep set's engines were among them;
-    the filters as the search was called; `unknown_only`: nothing was
-    searched because every engine name was unknown."""
+    the filters as the search was called, carried into the deep retry and
+    the english variant; `unknown_only`: nothing was searched because every
+    engine name was unknown."""
     if reply.results or not reply.query.strip():
         return []
     # every engine refused the query itself (the csam filter of the onion
     # engines): its fix is in the arguments, and the clear web was offered it (review 2026-11-27)
     if reply.engines and all(s.note.startswith(_NOT_SENT) for s in reply.engines):
         return []
-    base = {"query": reply.query, "lang": reply.lang}
+    # An omitted region restores the language's default on replay.
+    base = {"query": reply.query, "lang": reply.lang, "region": reply.region or "all"}
     if not searched:
         return calls(("search", base)) if unknown_only else []
-    filtered = bool(sites or exclude_sites or filetype or time)
+    filters = {k: v for k, v in dict(sites=sites, exclude_sites=exclude_sites, filetype=filetype, time=time,
+                                     params=params).items() if v}
+    size = {"max_results": max_results} if max_results else {}
+    # these tools import search. read their limits here to avoid an import cycle.
+    from . import files, sitesearch, suggest
+    length = len(reply.query)
+    # the leads beside the retry: an empty filtered search was a dead end with only the deep retry left
     return calls(
-        ("site_search", {"site": sites[0], "query": reply.query}) if len(sites) == 1 else None,
-        ("find_files", {"query": reply.query, "filetypes": [filetype]}) if filetype else None,
-        ("search", base) if filtered else None,
-        ("search", {**base, "engines": ["deep"]}) if not deep_asked else None,
-        ("search", {"query": reply.query, "lang": "en"}) if reply.lang != "en" else None,
-        ("suggest", base),
+        ("site_search", {"site": sites[0], "query": reply.query})
+        if len(sites) == 1 and length <= sitesearch.QUERY_MAX_CHARS else None,
+        ("find_files", {"query": reply.query, "filetypes": [filetype]})
+        if filetype and len(filetype) <= WORD_MAX_CHARS and length <= files.MAX_QUERY_CHARS else None,
+        ("search", base) if filters else None,
+        ("search", {**base, **filters, "engines": ["deep"], **size}) if not deep_asked else None,
+        ("search", {"query": reply.query, "lang": "en", **filters, **size}) if reply.lang != "en" else None,
+        ("suggest", base) if length <= suggest.MAX_QUERY_CHARS else None,
     )
 
 

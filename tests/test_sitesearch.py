@@ -570,6 +570,20 @@ def discourse_answer(title):
                        "topics": [{"id": 5, "title": title, "slug": "s"}], "grouped_search_result": {}})
 
 
+def test_site_search_ignores_replies_from_before_anonymous_discovery(env, monkeypatch):
+    env.serve({"https://d.org/": page("https://d.org/", DISCOURSE_HOME),
+               "https://d.org/search.json?q=asyncio": page("u", discourse_answer("asyncio"), ctype="application/json")})
+
+    def lookup():
+        return run(ss.site_search(env.rt, "d.org", "asyncio"))
+
+    with monkeypatch.context() as old:
+        old.setattr(ss.run, "DOC_VERSION", 2)
+        assert lookup().results and lookup().cached
+    assert not lookup().cached
+    assert lookup().cached
+
+
 def test_site_search_discourse_and_cached_method(env):
     site = env.serve({
         "https://d.org/": page("https://d.org/", DISCOURSE_HOME),
@@ -676,6 +690,26 @@ def test_site_search_forced_method_and_web(env):
     assert r.how == "site: fallback (web engines)" and r.error.startswith("the web engines found nothing")
     assert env.web_calls[-1] == ("zz", ["f.org"], ["deep"])
     assert all(u != "https://f.org/search.json?q=zz" for u, _, _ in site.asked)
+
+
+def test_site_search_reads_web_results_without_a_github_login(env, monkeypatch):
+    url = "https://github.com/demo/orchids"
+    env.rt.config.GITHUB_AUTH = "gh"
+    reads = []
+
+    async def web(rt, query, *args, **kw):
+        return SearchReply(query=query, lang="en", region="", engines=[], summary="",
+                           results=[Hit(title="orchids", url=url, engines=["google"])])
+
+    async def read(rt, requests, **kw):
+        reads.extend((r.url, rt.config.GITHUB_AUTH) for r in requests)
+        return [FetchReply(url=r.url, text="orchids") for r in requests]
+
+    monkeypatch.setattr(search_mod, "search", web)
+    monkeypatch.setattr(fetch_mod, "fetch_many", read)
+    for _ in range(2):
+        assert run(ss.site_search(env.rt, "github.com", "orchids", method="web", read=1)).pages
+    assert reads == [(url, "none")] * 2 and env.rt.config.GITHUB_AUTH == "gh"
 
 
 def test_site_search_local_index_and_read(env, monkeypatch):

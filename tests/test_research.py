@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tests.helpers import config, run
+from tests.helpers import GN_LINK, QuietBreakers, config, run
 from weltsuche import fetch as fetch_mod
 from weltsuche import forums
 from weltsuche import research as research_mod
@@ -39,6 +39,71 @@ def no_angles(request, monkeypatch):
     tests below) would ask the engines past their stand-in searches."""
     if "widen" not in request.node.name and "angle" not in request.node.name:
         monkeypatch.setattr(research_mod, "ANGLE_SEARCHES", 0)
+
+
+def test_sensitive_hits_never_become_initial_spare_or_later_reads():
+    private = "https://example.org/invite/hidden"
+    public = "https://example.org/intro"
+    for pair in ([private, public], [public, private]):
+        s = _reply("q", pair)
+        picked, origin, skipped, spares = research_mod.pick([s], read=1, per_site=2)
+        assert picked == [public] and not spares and private not in origin
+        assert private not in str(skipped)
+        more = research_mod._next_hits([(s, ["example.org"])], 2, lambda h: h.url, lambda h: True)
+        assert [h.url for h, _, _ in more] == [public]
+
+
+def test_research_angles_and_all_automatic_reads_are_anonymous(monkeypatch):
+    seen = []
+
+    async def searches(rt, *args, **kwargs):
+        s = _reply("orchids", ["https://github.com/example/project"])
+        s.lang = "fi"
+        return [s]
+
+    async def one(rt, *args, **kwargs):
+        seen.append(("angle", rt.config.GITHUB_AUTH))
+        return _reply("orchids", [])
+
+    async def source(rt, url, *args, **kwargs):
+        seen.append(("read", rt.config.GITHUB_AUTH))
+        return Page(url=url, text="public readme\n\n" * 3000, status=200), True
+
+    monkeypatch.setattr(search, "search_many", searches)
+    monkeypatch.setattr(search, "search", one)
+    monkeypatch.setattr(fetch_mod, "_page", source)
+    rt = SimpleNamespace(config=config(GITHUB_AUTH="gh"))
+    reply = run(research_mod.research(rt, [Query(query="orchids")], read=1, max_chars=400))
+    assert reply.pages and seen[0] == ("angle", "none")
+    assert len(seen) >= 3 and all(item == ("read", "none") for item in seen[1:])
+    assert rt.config.GITHUB_AUTH == "gh"
+
+
+@pytest.mark.parametrize("engine", ["github", "github_code"])
+@pytest.mark.parametrize("status", [404, 503])
+def test_github_search_results_stay_on_github_when_an_anonymous_read_fails(monkeypatch, engine, status):
+    urls = ["https://github.com/demo/hidden", "https://github.com/demo/open"]
+    seen = []
+
+    async def searches(rt, *args, **kwargs):
+        reply = _reply("orchids", urls)
+        for hit in reply.results:
+            hit.engines = [engine]
+        return [reply]
+
+    async def read(rt, url, lang, raw, route, rescue, fresh):
+        seen.append((url, rt.config.GITHUB_AUTH, rescue))
+        if url == urls[0]:
+            return Page(url=url, status=status, error=f"http {status}"), False
+        return Page(url=url, status=200, text="orchids"), False
+
+    monkeypatch.setattr(search, "search_many", searches)
+    monkeypatch.setattr(fetch_mod, "_page", read)
+    rt = SimpleNamespace(config=config(GITHUB_AUTH="gh"))
+    reply = run(research_mod.research(rt, [Query(query="orchids", engines=[engine])], read=2))
+    assert any(p.text == "orchids" for p in reply.pages)
+    assert all(not p.next for p in reply.pages)
+    assert sorted(seen) == [(u, "none", False) for u in urls]
 
 
 def test_research_pick_round_robin_and_caps():
@@ -145,10 +210,30 @@ def test_research_counts_a_google_news_link_under_its_publisher():
     assert skipped == ["https://news.google.com/rss/articles/CBMi4abc?oc=5: per_site=2 already read from news-b.example"]
 
 
+def test_research_reads_public_google_news_ids_but_withholds_secret_links():
+    links = [GN_LINK, GN_LINK + "&token=private", GN_LINK.replace("://", "://user@"),
+             GN_LINK.replace("news.google.com", "news.example.org"), GN_LINK.replace("/rss/", "/other/")]
+    urls, _, skipped, _ = research_mod.pick([_reply("news", links)], read=5, per_site=5)
+    assert urls == [GN_LINK] and len(skipped) == 4
+    assert all("private" not in msg and "CBMi" not in msg for msg in skipped)
+
+
 def test_research_reads_on_past_a_hit_whose_address_has_no_host():
     a = _reply("a", ["http://[::1/x", "https://e.org/1"])
     urls, _, skipped, _ = research_mod.pick([a], read=6, per_site=2)
-    assert urls == ["http://[::1/x", "https://e.org/1"] and skipped == []
+    assert urls == ["https://e.org/1"]
+    assert skipped == ["a link that does not parse: not read"]
+
+
+def test_a_link_left_out_of_the_reads_is_named_once_without_its_token():
+    notion = "https://www.notion.so/Guide-0123456789abcdef0123456789abcdef"
+    doc = "https://docs.google.com/document/d/1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcd/edit"
+    a = _reply("a", [notion, "https://e.org/1"])
+    b = _reply("b", [notion, doc])
+    urls, _, skipped, _ = research_mod.pick([a, b], read=6, per_site=2)
+    assert urls == ["https://e.org/1"]
+    assert skipped == ["www.notion.so/…: not read, its address carries a login, a secret or a token",
+                       "docs.google.com/document/…: not read, its address carries a login, a secret or a token"]
 
 
 def test_research_reads_a_baijiahao_article_and_skips_baidus_results_pages():
@@ -1187,7 +1272,7 @@ def test_research_widens_a_thin_search_with_the_deep_set(monkeypatch):
                 for q in queries]
 
     async def one(rt, query, lang=None, region=None, engines_arg=None, *args, **kwargs):
-        asked.append((query, engines_arg))
+        asked.append((query, engines_arg, region))
         return SearchReply(query=query, lang="fi", region="", engines=[], summary="2 results",
                            results=[Hit(title="a", url="https://a.org/1"), Hit(title="c", url="https://c.org/3")])
 
@@ -1199,16 +1284,74 @@ def test_research_widens_a_thin_search_with_the_deep_set(monkeypatch):
     monkeypatch.setattr(fetch_mod, "fetch_many", pages)
     rt = SimpleNamespace(config=config())
     # angles run only for a search that reads
-    r = run(research_mod.research(rt, [Query(query="thin"), Query(query="full"), Query(query="named", engines=["code"])],
+    r = run(research_mod.research(rt, [Query(query="thin", region="all"), Query(query="full"),
+                                      Query(query="named", engines=["code"])],
                                   read=1))
     # only the thin search of the default engines is widened, by what the deep set adds; finnish has no angle
     # words, so the deep set is its only angle
-    assert asked == [("thin", ["deep"])]
+    assert asked == [("thin", ["deep"], "all")]
     assert [h.url for h in r.searches[0].results] == ["https://a.org/1", "https://c.org/3"]
     assert r.searches[0].summary.endswith(
         "angles: 'thin' (the deep set, as 1 results were few): 2 results; 1 of the 2 results came from them "
         "(reciprocal rank fusion); 0 of the 2 are discussions")
     assert len(r.searches[1].results) == 5 and "angles" not in r.searches[1].summary + r.searches[2].summary
+
+
+@pytest.mark.parametrize("answered", [False, True, "off-site"])
+def test_research_widened_by_deep_keeps_its_retry_until_a_deep_engine_answered(monkeypatch, answered):
+    # a deep angle whose every engine failed dropped the deep retry, the one lead past the saved pages (review
+    # 2026-12-17)
+    root = "https://docs.example.org/"
+
+    class Saved:
+        def __init__(self):
+            self.sources = {root: ("pages", "en", ["sample"])}
+
+        async def pages(self, words, roots, limit, filetype=""):
+            return [Hit(title="saved", url=root + "a", engines=["local"])], EngineStatus(engine="local", ok=True,
+                                                                                          count=1)
+
+    async def provider(rt, name, *args):
+        if name == "brave" and answered == "off-site":
+            return [Hit(title="sample api", url="https://elsewhere.example.org/wrong")], \
+                EngineStatus(engine=name, ok=True, count=1)
+        ok = answered and name == "brave"
+        return [], EngineStatus(engine=name, ok=ok, count=0, note="" if ok else "timed out")
+
+    async def read(rt, requests, *args):
+        return [FetchReply(url=r.url, error="unavailable") for r in requests]
+
+    cfg = config(SEARCH_ESCALATION=[], ENGINES_BY_LANG={"*": ["google"]},
+                 ENGINE_SETS={"deep": {"*": ["google", "brave"]}}, DISCUSSION_ENGINES={"*": []})
+    rt = SimpleNamespace(config=cfg, corpus=Saved(), http=None, cache=None, breakers=QuietBreakers())
+    monkeypatch.setattr(research_mod, "_read", read)
+    monkeypatch.setattr(search, "_run_engine", provider)
+    s, = run(research_mod.research(rt, [Query(query="sample api", sites=["docs.example.org"])], read=3)).searches
+    assert "(the deep set, as 1 results were few): 0 results" in s.summary
+    deep = [c for c in s.next if c.tool == "search" and c.args["queries"][0].get("engines") == ["deep"]]
+    assert bool(deep) == (answered is not True)
+    if answered == "off-site":
+        assert "no answer from google, brave" in s.summary
+
+
+@pytest.mark.parametrize("rescue", [False, True])
+def test_research_rereads_a_page_with_its_own_rescue_flag(monkeypatch, rescue):
+    # a refocus or resize read that missed the cache could take a private github path to readers and archives,
+    # with no test holding rescue=request.rescue (review 2026-12-17)
+    asked = []
+
+    async def fetch(rt, url, lang=None, max_chars=None, offset=0, raw=False, focus=None, **kw):
+        asked.append(kw.get("rescue"))
+        return FetchReply(url=url, text=f"[at 51200] {focus}: 280.5 g", chars_total=76417, offset=0,
+                          chars_returned=20, truncated=False)
+
+    monkeypatch.setattr(fetch_mod, "fetch", fetch)
+    req = FetchRequest(url="https://github.com/token-of-alice/notes/blob/main/a.md", max_chars=6000, rescue=rescue)
+    head = FetchReply(url=req.url, text="word " * 1200, chars_total=76417, offset=0, chars_returned=6000,
+                      truncated=True)
+    asyncio.run(research_mod._refocused(None, req, head, "orchid watering", "a.md"))
+    asyncio.run(research_mod._sized(None, req, head, 500))
+    assert len(asked) >= 2 and set(asked) == {rescue}
 
 
 def test_research_reads_no_more_of_a_page_than_fetch_gives(monkeypatch):
@@ -1251,7 +1394,7 @@ def _sent(monkeypatch, hits, **kwargs):
         return [FetchReply(url=r.url, title="a page", text="word " * (r.max_chars // 5), chars_total=r.max_chars,
                            chars_returned=r.max_chars) for r in requests]
 
-    async def fetch(rt, url, lang, max_chars, focus=None):
+    async def fetch(rt, url, lang, max_chars, focus=None, rescue=True):
         return FetchReply(url=url, title="a page", text="word " * (max_chars // 5), chars_returned=max_chars)
 
     monkeypatch.setattr(search, "search_many", searches)

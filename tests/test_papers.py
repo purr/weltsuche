@@ -16,6 +16,7 @@ from tests.helpers import MemCache, NullCache, QueueHttp, QuietBreakers, config,
 from weltsuche import net, papers
 from weltsuche.engines import openalex
 from weltsuche.models import Page
+from weltsuche.sites import codehosts
 
 PAGES = Path(__file__).parent / "pages" / "papers"
 
@@ -383,8 +384,33 @@ def test_paper_slices_the_text_like_fetch(monkeypatch):
         300, 10, 250, True, 260)
     assert reply.text.startswith("030040050060") and reply.text.endswith("208308408508")
     assert reply.fulltext_url == "https://repo.example/p.pdf"
-    assert rt.cache.puts == [f"paper|v2|doi|{DOI}"]
+    assert rt.cache.puts == [f"paper|v3|doi|{DOI}"]
 
+
+def test_paper_reads_a_github_candidate_without_the_login(monkeypatch):
+    # a registry or a search hit picks the candidate: read signed in, a private repository's text was kept under
+    # paper|v2|doi|... (v3 since), which no login scopes, and an anonymous call was served it (review 2026-12-17)
+    sent = []
+
+    async def read_api(rt, api, *args, headers=None, **kw):
+        sent.append((headers or {}).get("Authorization"))
+        if api.endswith("/readme"):
+            raise codehosts.ApiError("http 404", 404)
+        return {"full_name": "demo/project", "description": "MARKER " * 40}
+
+    async def resolve(rt, ident, read, read_raw=None, skip=(), found=None):
+        page = await read("https://github.com/demo/project", False)
+        found.text, found.source = page.text, page.url
+        return found
+
+    monkeypatch.setattr(codehosts, "_json", read_api)
+    monkeypatch.setattr(codehosts.github, "_token", {"value": "token-of-alice", "at": time.monotonic()})
+    monkeypatch.setattr(papers, "resolve", resolve)
+    rt = SimpleNamespace(config=config(GITHUB_AUTH="gh"), cache=MemCache())
+    reply = run(papers.paper(rt, DOI))
+    assert "MARKER" in reply.text
+    assert sent == [None, None]
+    assert not any(k.startswith("member-") for k in rt.cache.data)
 
 # -- fetch's open copy ------------------------------------------------------------------------
 

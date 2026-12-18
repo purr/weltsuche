@@ -11,6 +11,7 @@ from tests.helpers import config, run
 from weltsuche import browser, extractworker, fetch, net, settings, tempdirs
 from weltsuche import runtime as runtime_mod
 from weltsuche import search as search_mod
+from weltsuche.models import Page
 from weltsuche.runtime import Runtime
 
 
@@ -73,6 +74,41 @@ def test_close_cancels_its_engine_runs(tmp_path, monkeypatch):
         await asyncio.wait_for(rt.close(), 5)
         return engine_run.cancelled()
     assert asyncio.run(scenario()) is True
+
+
+def test_engine_breakers_include_only_the_configured_private_port(tmp_path):
+    rt = Runtime(config(LOCAL_SEARXNG_PORT=8123), tmp_path)
+    try:
+        for name in ("searxng_local:8123", "searxng_local:8124", "fetch:example.org", "amazon:amazon.de"):
+            run(rt.breakers.open(name, 300, "http 429"))
+        assert set(run(rt.engine_breakers())) == {"searxng_local:8123", "amazon:amazon.de"}
+    finally:
+        run(rt.close())
+
+
+def test_close_lets_the_queued_index_writes_finish(tmp_path, monkeypatch):
+    root = "https://docs.example.org/stable/"
+    rt = Runtime(config(LOCAL_SOURCES={root: ("mkdocs", "en", ["sample"])}), tmp_path)
+    rt.corpus.node = "node"
+    written = []
+
+    def write(item, lang):
+        time.sleep(.2)
+        written.append(item.url.removeprefix(root))
+
+    async def quiet():
+        return None
+    monkeypatch.setattr(rt.corpus, "_write", write)
+    monkeypatch.setattr(rt.http, "close", quiet)
+    monkeypatch.setattr(browser, "close", quiet)
+
+    async def scenario():
+        for name in ("a.html", "b.html"):
+            await rt.corpus.remember(Page(url=root + name, text="sample text", status=200,
+                                          content_type="text/html"), "en")
+        await asyncio.wait_for(rt.close(), 5)
+    asyncio.run(scenario())
+    assert written == ["a.html", "b.html"]
 
 
 def test_close_waits_a_bounded_time_for_a_cleanup_that_hangs(tmp_path, monkeypatch):

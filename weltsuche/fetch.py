@@ -91,7 +91,7 @@ from trafilatura.settings import Document
 
 from . import anubis, browser, formats, forums, frontends, jsonshape, net, nextcalls, ocr, onion, pdftext, sites, tolls
 from . import extractworker, papers
-from .engines import google_news
+from .engines import github, google_news
 from .engines.common import query_tokens
 from .models import FetchReply, Page, reply_json
 from .search import flight_owner, lang_code
@@ -1832,6 +1832,8 @@ def _data_instead(page):
 
 # fetch(rescue=False) turns the rescues off for one call, through every route
 _RESCUE = contextvars.ContextVar("weltsuche_rescue", default=True)
+# A viewer's file is read anonymously, but can still carry a private repository path.
+_PRIVATE_VIEWER = contextvars.ContextVar("weltsuche_private_viewer", default=False)
 # the event loop's clock time by which this fetch's routes and rescues stop
 # (see DEADLINE_MARGIN_S); None outside a fetch (tests, direct calls)
 _DEADLINE = contextvars.ContextVar("weltsuche_fetch_deadline", default=None)
@@ -1973,7 +1975,13 @@ def _rescue_routes(rt, url, lang, raw, short, first, thin=False):
     # address that holds an onion address (archive.org held old gateways'
     # copies of flagged onion pages; 2026-10-31 copy's review)
     onion = net.holds_onion(url)
-    private = onion or _local_name(host)
+    # nor a github address read with the login (github.pinned): a private repo's path went to
+    # jina and the archives when its signed-in read failed (review 2026-12-17)
+    private = onion or _local_name(host) or _PRIVATE_VIEWER.get()
+    # the stand-in says so in tried: a signed-in user lost the archives of a deleted public repo
+    # without a word (fix review 2026-12-17)
+    signed = not private and _github(url) and bool(github.current(rt.config))
+    private = private or signed
     for name in rt.config.FETCH_RESCUE:
         if name == "warmup":
             if refused and not js and not dead and not _is_origin(url):
@@ -1986,18 +1994,24 @@ def _rescue_routes(rt, url, lang, raw, short, first, thin=False):
                 for profile in [] if failed else _rescue_profiles(rt):
                     out.append((f"profile {profile}", lambda p=profile: _profile_load(rt, url, lang, raw, short, p)))
         elif name == "wayback":
-            if "archive.org" not in host and not private:
+            if signed:
+                out.append(("wayback", _kept_back(url, "web.archive.org", route="wayback")))
+            elif "archive.org" not in host and not private:
                 # asked_as leaves out a secret query parameter, never a token in the path (security review 2026-12-01)
                 out.append(("wayback", _kept_back(url, "web.archive.org") if _token_path(url)
                             else lambda captures=None: _wayback(rt, url, raw, captures)))
         elif name == "archive_today":
-            if not host.startswith("archive.") and not private:
+            if signed:
+                out.append(("archive.today", _kept_back(url, "archive.today", route="archive_today")))
+            elif not host.startswith("archive.") and not private:
                 out.append(("archive.today", _kept_back(url, "archive.today") if _token_path(url)
                             else lambda: _archive_today(rt, url, raw)))
         elif name == "jina":
             # jina needs a token in the address to load the page, and is not
             # handed one: such an address is not sent there at all
-            if not raw and "jina.ai" not in host and not gone and not private:
+            if signed and not raw and not gone:
+                out.append(("jina reader", _kept_back(url, "the jina reader", route="jina")))
+            elif not raw and "jina.ai" not in host and not gone and not private:
                 out.append(("jina reader", _kept_back(url, "the jina reader") if _holds_secret(url)
                             else lambda: _jina(rt, url)))
         elif name == "browser":
@@ -2054,11 +2068,15 @@ async def _given_page(page):
     return page
 
 
-def _kept_back(url, to):
+def _kept_back(url, to, route=None):
     """a rescue's stand-in for a url `to` is never sent: its error, in
-    tried, says why it was not asked."""
-    page = Page(url=url, error=f"not asked: the url carries a login, a parameter named like a secret or a token in "
-                               f"its path, which {to} is never sent")
+    tried, says why it was not asked. `route` marks a GitHub url read with
+    the login, which the caller may still send there on purpose."""
+    why = (f"it was read with the GitHub login, so its path goes to {to} only when asked: "
+           f'fetch it with route "{route}"') if route else (
+          "the url carries a login, a parameter named like a secret or a token in "
+          f"its path, which {to} is never sent")
+    page = Page(url=url, error=f"not asked: {why}")
 
     def stand_in(captures=None):
         return _given_page(page)
@@ -2162,7 +2180,10 @@ async def _rescue(rt, url, lang, raw, short, first, tried, beat=None):
 
     def head_start(after):
         for label, run in routes[after:]:
-            if label in _OFF_ORIGIN and label not in early:
+            # a stand-in (kept_back) asks nobody: the head start called wayback's index itself, so a signed-in
+            # github path or a token path went to archive.org whenever an earlier route ran past HEDGE_AFTER_S
+            # (follow-up review 2026-12-17)
+            if label in _OFF_ORIGIN and label not in early and not getattr(run, "kept_back", False):
                 early[label] = asyncio.ensure_future(_wayback_captures(rt, url) if label == "wayback" else run())
 
     async def turn(i, label, run):
@@ -2991,7 +3012,13 @@ async def _read(rt, url, lang, raw):
         return await _brave_redirect(rt, url, lang, raw)
     viewed = _viewed_pdf(url)
     if viewed:
-        page = await _read(rt, viewed, lang, raw)
+        protected = _PRIVATE_VIEWER.get() or (_github(url) and bool(github.current(rt.config)))
+        token = _PRIVATE_VIEWER.set(protected)
+        try:
+            with github.pinned(""):
+                page = await _read(rt, viewed, lang, raw)
+        finally:
+            _PRIVATE_VIEWER.reset(token)
         return page.model_copy(update={"url": url, "via": page.via or viewed, "notes": [
             f"the pdf that the pdf.js viewer at this address shows, read from {viewed[:160]}", *page.notes]})
     site = sites.match(url)
@@ -3001,7 +3028,7 @@ async def _read(rt, url, lang, raw):
         handed = None if raw else await _handed_over(rt, url, first, lang)
         if handed is not None:
             return handed
-        if not raw and _RESCUE.get() and rescuable(first) and papers.wants_copy(url, first):
+        if not raw and not _PRIVATE_VIEWER.get() and _RESCUE.get() and rescuable(first) and papers.wants_copy(url, first):
             return await _article_race(rt, url, lang, first)
         page = await _rescued(rt, url, lang, raw, False, first)
         # a paywalled, thin or script-shell article page (a doi link, a
@@ -3009,7 +3036,7 @@ async def _read(rt, url, lang, raw):
         # else a shadow library's), when there is one. it gets what the load
         # left of the fetch's time: past the deadline, the page the load had
         # read gave way to "timed out" (review 2026-11-27)
-        if not raw and papers.wants_copy(url, page):
+        if not raw and not _PRIVATE_VIEWER.get() and papers.wants_copy(url, page):
             left = _time_left()
             if left is not None and left < RESCUE_MIN_LEFT_S:
                 # partial, so not cached: such a page was kept a day without its open copy (review 2026-11-28)
@@ -3117,6 +3144,8 @@ async def _google_news(rt, url, lang, raw):
         # the google news link (review 2026-11-27). not named, as vet_url names none
         return Page(url=url, error="refused: the google news link leads to an onion address, which is read through "
                                    "tor only when it is asked for itself")
+    if private_url(target):
+        return Page(url=url, error="refused: the google news link leads to a private or sensitive address")
     page = await _read(rt, target, lang, raw)
     return page.with_note(f"the publisher's page behind the google news link {url}")
 
@@ -3432,8 +3461,27 @@ def _normalized(url, lang, route):
     return url, lang, route
 
 
-def _cache_key(url, lang, raw, route):
-    return f"fetch|v{DOC_VERSION}|{int(bool(raw))}|{lang}|{route if route != 'auto' else ''}|{url}"
+def _github(url):
+    return _host(url) in {"github.com", "www.github.com", "api.github.com"}
+
+
+def _share_page(url, page=None):
+    # a github url's key carries the login it was read with (_cache_key). a
+    # redirect or a viewer can put a github answer, private content too, under
+    # another url, whose key carries none, and older caches did so too
+    return _github(url) or page is None or not (_github(page.url) or _github(page.via))
+
+
+# how the cache scope of a github page read with a login starts (github.cache_scope):
+# never served to an anonymous read or to another login
+_MEMBER = "member-"
+
+
+def _cache_key(url, lang, raw, route, login=""):
+    key = f"fetch|v{DOC_VERSION}|{int(bool(raw))}|{lang}|{route if route != 'auto' else ''}|{url}"
+    # scoped by the login sent: kept out of the cache, every github page read repeated its api calls.
+    # by which login, not whether one: an account switch served the previous account's private pages
+    return github.cache_scope(login) + "|" + key if _github(url) else key
 
 
 def _archive_key(key):
@@ -3479,8 +3527,10 @@ async def _read_page(rt, key, url, lang, raw, route, rescue, waited_s=0.0):
         async with asyncio.timeout(left):
             page = await (_read(rt, url, lang, raw) if route == "auto" else _forced(rt, url, lang, raw, route))
     except TimeoutError:
-        page = Page(url=url, error=f"timed out: no route answered within {deadline:.0f}s ({named}); "
-                                   f"worth one retry, or route='wayback' / 'jina' / 'browser', or another source")
+        hint = "worth one retry"
+        if _suggest_external(config, url, rescue, route):
+            hint += ", or route='wayback' / 'jina' / 'browser', or another source"
+        page = Page(url=url, error=f"timed out: no route answered within {deadline:.0f}s ({named}); {hint}")
     except Exception as e:  # the tool reply names the failure; the log keeps the traceback
         log.exception("fetch: %s", net.cut_onions(url))
         page = Page(url=url, error=net.bug(e))
@@ -3499,7 +3549,7 @@ async def _read_page(rt, key, url, lang, raw, route, rescue, waited_s=0.0):
         # judged by the page's own address too: a link that led to an onion
         # page was cached under the link (review 2026-11-27)
         pass
-    elif not page.partial:
+    elif not page.partial and _share_page(url, page):
         # not cached when it failed or came back incomplete for a reason
         # that may pass (a slow download, a failed side request): a
         # refusal, a wall or a network error is worth trying again later,
@@ -3508,13 +3558,18 @@ async def _read_page(rt, key, url, lang, raw, route, rescue, waited_s=0.0):
         if route == "auto" and _archive_copy(page):
             key = _archive_key(key)
         try:
-            await rt.cache.put(key, page.model_dump())
+            retrieved = time.time()
+            stored = await rt.cache.put(key, page.model_dump())
+            # a page read with the github login stays out of the local index
+            if (stored is not False and not raw and page.url == url and route in ("auto", "direct")
+                    and not key.startswith(_MEMBER) and getattr(rt, "corpus", None) is not None):
+                await rt.corpus.remember(page, lang, stamp=retrieved)
         except Exception as e:  # noqa: BLE001 - the page is read; only the next call misses it
             log.warning("fetch: %s could not be cached (%s: %s)", url, type(e).__name__, e)
     return page
 
 
-# reads running now, by (runtime, cache key, rescue): a second request for a
+# reads running now, by (runtime, cache key, rescue, GitHub login mode): a second request for a
 # page that is being read waits for that read instead of reading it again.
 # two slices of one long page asked together were two reads of it, neither
 # finding the other's page in the cache yet (found in review 2026-10-05)
@@ -3549,38 +3604,28 @@ def _turns(rt):
 
 
 async def _in_turn(rt, turns, url, read):
-    """read(waited_s) in one of the PAGES_IN_FLIGHT turns, which it gives up
-    after TIMEOUT_S and goes on without. held to its end, the turns of eight
-    slow pages kept every later read waiting for as long as they ran
-    (2026-10-30 copy's review). FETCH_DEADLINE_S counts from the request,
-    the wait for a turn included: counted from the turn, a fetch ran about
-    195 s behind 32 queued reads (review 2026-11-25)."""
-    work = None
+    """hold the slot through cleanup. time spent waiting counts against the fetch deadline,
+    and the wait ends while a read still has at least TIMEOUT_S (a quarter of the deadline
+    at most) left: waiting until the deadline, a queued read began with 1 s and timed out
+    behind slow pages that held every turn (review 2026-12-17)."""
     loop = asyncio.get_running_loop()
     asked = loop.time()
     deadline = float(rt.config.FETCH_DEADLINE_S)
+    wait = deadline - min(float(rt.config.TIMEOUT_S), deadline / 4)
     try:
-        try:
-            async with asyncio.timeout(deadline):
-                await turns.semaphore.acquire()
-        except TimeoutError:
-            return Page(url=url, error=f"rate limited: all {turns.size} turns for page reads (PAGES_IN_FLIGHT) stayed "
-                                       f"taken for {deadline:.0f}s ({limit_name(rt.config, 'FETCH_DEADLINE_S')}); call "
-                                       f"again later, with fewer pages")
-        try:
-            work = asyncio.ensure_future(read(loop.time() - asked))
-            await asyncio.wait({work}, timeout=float(rt.config.TIMEOUT_S))
-        finally:
-            turns.semaphore.release()
-        return await work
-    except asyncio.CancelledError:
-        # asyncio.wait leaves what it waits for running
-        if work is not None:
-            work.cancel()
-        raise
+        async with asyncio.timeout(wait):
+            await turns.semaphore.acquire()
+    except TimeoutError:
+        return Page(url=url, error=f"rate limited: all {turns.size} turns for page reads (PAGES_IN_FLIGHT) stayed "
+                                   f"taken for {wait:.0f}s of the {deadline:.0f}s a read has "
+                                   f"({limit_name(rt.config, 'FETCH_DEADLINE_S')}); call again later, with fewer pages")
+    try:
+        return await read(loop.time() - asked)
+    finally:
+        turns.semaphore.release()
 
 
-# the pages one tool call read (one_call), by (cache key, rescue): a page
+# the pages one tool call read (one_call), by (cache key, rescue, GitHub login mode): a page
 # asked again within the call is not read again. a page that failed is not
 # cached, so one paper call read a publisher's walled page three times, and
 # 435 reads of a url came within 90 s of a read of it (log, 2026-11-30)
@@ -3607,15 +3652,19 @@ async def _page(rt, url, lang, raw, route, rescue, fresh):
     """(page, from the cache) for a normalized request. `fresh` skips the
     cache; it still joins a read already running, which is fresh too, and
     takes a page this tool call read before (one_call)."""
-    key = _cache_key(url, lang, raw, route)
+    # only a direct GitHub address may select a login. a viewer or redirect cannot choose it.
+    login = await github.token(rt.config) if _github(url) else ""
+    key = _cache_key(url, lang, raw, route, login)
+    scope = (key, bool(rescue), rt.config.GITHUB_AUTH)
     called = _CALL_PAGES.get()
-    if called is not None and (key, bool(rescue)) in called:
-        return called[key, bool(rescue)], False
-    page, cached = await _page_once(rt, url, lang, raw, route, rescue, fresh, key)
+    if called is not None and scope in called:
+        return called[scope], False
+    with github.pinned(login):
+        page, cached = await _page_once(rt, url, lang, raw, route, rescue, fresh, key)
     # a turn not given now is no answer about the page; an onion page is kept nowhere (_read_page)
     if (called is not None and not page.error.startswith("rate limited: ") and not net.holds_onion(url)
             and not net.holds_onion(page.url)):
-        called[key, bool(rescue)] = page
+        called[scope] = page
     return page, cached
 
 
@@ -3628,9 +3677,9 @@ async def _page_once(rt, url, lang, raw, route, rescue, fresh, key):
         page = await _cached(rt.cache, key, rt.config.CACHE_TTL_S)
         if page is None and route == "auto" and rescue:
             page = await _cached(rt.cache, _archive_key(key), ARCHIVE_CACHE_TTL_S)
-        if page is not None:
+        if page is not None and _share_page(url, page):
             return page, True
-    flight = (flight_owner(rt), key, bool(rescue))
+    flight = (flight_owner(rt), key, bool(rescue), rt.config.GITHUB_AUTH)
     task = _INFLIGHT.get(flight)
     if task is None or task.get_loop() is not asyncio.get_running_loop():
         turns = _turns(rt)
@@ -3817,10 +3866,20 @@ def private_url(url):
         return True
 
 
-def _with_next(rt, page, rescue, route):
-    """`page` with the calls worth making after it (nextcalls.for_page)."""
+def _suggest_external(config, url, rescue, route):
+    # A queued or cancelled GitHub read may have no login context left.
+    return (rescue and route == "auto" and not _github(url) and not private_url(url)
+            and "jina" in config.FETCH_RESCUE and "wayback" in config.FETCH_RESCUE)
+
+
+def _with_next(rt, page, rescue, route, signed_in=False):
+    """`page` with the calls worth making after it (nextcalls.for_page).
+    `signed_in`: read with the github login, so its path goes to no third party."""
+    # Both the transport and the outer deadline can time out on a direct-only read.
+    if route == "direct" or (not rescue and (_github(page.url) or page.error.startswith(("timed out:", "network error")))):
+        return page.model_copy(update={"next": []})
     return page.model_copy(update={"next": nextcalls.for_page(page, rescue=rescue, route=route,
-                                                              private=private_url(page.url),
+                                                              private=signed_in or private_url(page.url),
                                                               jina="jina" in rt.config.FETCH_RESCUE)})
 
 
@@ -3839,7 +3898,11 @@ async def fetch(rt, url, lang=None, max_chars=None, offset=0, raw=False, focus=N
         if focus and net.holds_onion(url) and onion.address_refused(url, focus):
             return FetchReply(url=url, error=onion.address_refused(url, focus))
         offset = max(0, int(offset or 0))
-        page, cached = await _page(rt, url, lang, raw, route, rescue, fresh)
+        # looked up once: a 401 during the read clears the login (github.reject), and a private repo's
+        # failed read then suggested wayback, archive_today and jina for its path (review 2026-12-17)
+        login = await github.token(rt.config) if _github(url) else ""
+        with github.pinned(login):
+            page, cached = await _page(rt, url, lang, raw, route, rescue, fresh)
         # a caller's max_chars is a hard cap in characters; without one a
         # page in a dense script gets fewer (_default_chars)
         max_chars = max(200, int(max_chars)) if max_chars else max(200, _default_chars(rt.config, page.text))
@@ -3849,7 +3912,7 @@ async def fetch(rt, url, lang=None, max_chars=None, offset=0, raw=False, focus=N
         if shaped and focus:
             focused = (None, False, "")
         if page.error or not page.text.strip():
-            page = _with_next(rt, page, rescue, route)
+            page = _with_next(rt, page, rescue, route, signed_in=bool(login))
         return await _replied(page, cached, offset, max_chars, focused)
     except Exception as e:  # the tool reply names the failure; the log keeps the traceback
         log.exception("fetch: %s", net.cut_onions(str(url)))
@@ -4032,18 +4095,26 @@ async def _run_jobs(rt, jobs, concurrency, deadline, landed=None):
             await asyncio.gather(*running, return_exceptions=True)
 
 
-def _unfinished(r, job, deadline, jobs, named):
+def _unfinished(r, job, deadline, jobs, named, config):
     """the reply of a request whose page was not read within `deadline`
     seconds, which `named` names (limit_name)."""
     if job.state == "running":
         why = (f"not finished within the call's {deadline:.0f}s ({named}): still loading when the others were done; "
-               f"fetch it again on its own, or with route='jina' / 'wayback'")
+               "fetch it again on its own")
+        if _suggest_external(config, job.url, job.rescue, job.route):
+            why += ", or with route='jina' / 'wayback'"
     else:
         same = sum(1 for j in jobs if j.host == job.host and j is not job)
         why = (f"not started within the call's {deadline:.0f}s ({named}): {same} other pages of {job.host} came "
                f"first, read one at a time; fetch it again")
+    retry = {"url": r.url}
+    # A 401 can discard the login before the retry, leaving a private path unprotected.
+    if not job.rescue or (job.route == "auto" and _github(job.url)):
+        retry["rescue"] = False
+    if job.route != "auto":
+        retry["route"] = job.route
     return FetchReply(url=r.url, error=why, chars_total=0, offset=0, chars_returned=0, truncated=False,
-                      next=nextcalls.calls(("fetch", {"url": r.url})))
+                      next=nextcalls.calls(("fetch", retry)))
 
 
 # how often fetch_many measures its reply and cuts it again: the shares go
@@ -4201,7 +4272,7 @@ async def fetch_many(rt, requests, concurrency=FETCH_MANY_CONCURRENCY, replace=N
         out = []
         for i, (r, job, offset, own, focused, need, default, weight) in enumerate(plan):
             if job.reply is None:
-                out.append(_unfinished(r, job, deadline, all_jobs, named))
+                out.append(_unfinished(r, job, deadline, all_jobs, named, config))
                 continue
             cached = job.reply.cached
             if own is not None:

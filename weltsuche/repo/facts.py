@@ -45,11 +45,12 @@ def _github_facts(d):
             "license": lic if lic != "NOASSERTION" else ""}
 
 
-async def _github_api(rt, src):
+async def _github_api(rt, src, login):
     """github's repository facts: one api request, signed in with the github
     cli's login when there is one (engines/github.py); a spent limit rests
     the bucket until github's reset instead of asking again."""
-    headers = await github_engine.headers(rt.config)
+    with github_engine.pinned(login):
+        headers = await github_engine.headers(rt.config)
     signed = "Authorization" in headers
     r = await transport._send(rt, "GET", f"https://api.github.com/repos/{src.path}", headers=headers, cap=4_000_000,
                     bucket="repo:api.github.com", gap=github_engine.GAP_S["github"][0 if signed else 1])
@@ -61,6 +62,8 @@ async def _github_api(rt, src):
             why = f"github's api limit ({'signed in' if signed else '60 anonymous requests an hour for this machine'}) is spent"
             await rt.breakers.open("repo:api.github.com", wait, why)
             raise _Failed(f"{why}; it resets in {max(1, wait // 60)} min (`gh auth login` raises it to 5,000 an hour)")
+    if r.status == 401:
+        github_engine.reject(login)
     if r.status == 404:
         raise _Failed("github api: no such repository, or a private one")
     if r.status != 200:
@@ -73,13 +76,16 @@ async def host_facts(rt, src):
     {"error": why} when the api refused."""
     if src.kind not in ("github", "gitlab", "gitea", "gitee", "bitbucket"):
         return {}
-    key = f"repo-facts|v1|{src.kind}|{src.domain}|{src.path}"
+    # signed in, github's facts can hold a private repository: one cache scope per login
+    login = await github_engine.token(rt.config) if src.kind == "github" else ""
+    scope = github_engine.cache_scope(login) if src.kind == "github" else "public-v1"
+    key = f"repo-facts|v2|{scope}|{src.kind}|{src.domain}|{src.path}"
     hit = await rt.cache.get(key, FACTS_TTL_S)
     if hit is not None:
         return hit
     try:
         if src.kind == "github":
-            out = await _github_api(rt, src)
+            out = await _github_api(rt, src, login)
         elif src.kind == "gitlab":
             d = await _json_get(rt, f"{src.origin}/api/v4/projects/{quote(src.path, safe='')}?license=true",
                                 what=f"{src.domain} api")

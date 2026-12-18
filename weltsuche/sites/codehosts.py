@@ -43,15 +43,26 @@ def _base64_text(item):
     return base64.b64decode(item.get("content") or "").decode("utf-8", "replace")
 
 
+async def _github_json(rt, url, *args, headers, **options):
+    try:
+        return await _json(rt, url, *args, headers=headers, **options)
+    except ApiError as exc:
+        if exc.status == 401:
+            github.reject(headers.get("Authorization", "").removeprefix("Bearer "))
+        raise
+
+
 async def _readme(rt, url, host, headers=None):
     """(readme text, note, partial) of a repository whose facts were just
     read; one whose readme request failed for a reason that may pass is
     partial, so it is not cached (_may_pass)."""
     try:
-        item = await _json(rt, url, headers=headers, spaced=False)
+        request = _github_json if host == "github" else _json
+        item = await request(rt, url, headers=headers, spaced=False)
         return _base64_text(item), f"the repository's facts and readme, read through {host}'s api", False
     except ApiError as e:
-        return "", f"the repository's facts through {host}'s api; no readme ({e})", _may_pass(e)
+        rejected = e.status == 401 and host == "github" and "Authorization" in headers
+        return "", f"the repository's facts through {host}'s api; no readme ({e})", rejected or _may_pass(e)
     except RequestException as e:
         return "", f"the repository's facts through {host}'s api; the readme could not be read ({net.describe(e)})", True
 
@@ -75,7 +86,7 @@ async def github_repo(rt, url, lang):
     owner, repo = _github_repo(urlsplit(url)) or ("", "")
     api = f"https://api.github.com/repos/{owner}/{repo}"
     headers = await github.headers(rt.config)
-    info = await _json(rt, api, headers=headers)
+    info = await _github_json(rt, api, headers=headers)
     license_id = (info.get("license") or {}).get("spdx_id")
     facts = [info.get("description") or "", f"★{info.get('stargazers_count', 0):,}", f"{info.get('forks_count', 0):,} forks",
              info.get("language") or "", f"license {license_id}" if license_id else "no license file",
@@ -127,12 +138,13 @@ async def github_issue(rt, url, lang):
     owner, repo, kind, number = _github_issue(url)
     api = f"https://api.github.com/repos/{owner}/{repo}/issues/{number}"
     headers = await github.headers(rt.config)
-    issue = await _json(rt, api, headers=headers)
+    issue = await _github_json(rt, api, headers=headers)
     notes, partial, comments = [f"read through github's api: the {'pull request' if issue.get('pull_request') else 'issue'} "
                                 "and its comments"], False, []
     if issue.get("comments"):
         try:
-            comments = await _json(rt, api + "/comments", {"per_page": 100}, headers=headers, spaced=False, listing=True)
+            comments = await _github_json(rt, api + "/comments", {"per_page": 100}, headers=headers,
+                                          spaced=False, listing=True)
             if issue["comments"] > len(comments):
                 notes.append(f"the first {len(comments)} of {issue['comments']} comments")
         except (ApiError, RequestException) as e:

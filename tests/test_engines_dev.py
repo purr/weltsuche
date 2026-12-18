@@ -14,7 +14,9 @@ from datetime import datetime, timezone
 import pytest
 from curl_cffi.requests.exceptions import Timeout
 
-from tests.helpers import PAGES, QueueHttp, check_renamed_and_empty, config, json_resp, resp, run
+from tests.helpers import (PAGES, NullCache, OpenBreakers, QueueHttp, check_renamed_and_empty, config, json_resp,
+                           resp, run)
+from weltsuche import engines as engines_mod
 from weltsuche import net
 from weltsuche.engines import (
     codeberg,
@@ -263,9 +265,9 @@ class GithubHttp(QueueHttp):
     """QueueHttp with the config github.api reads GITHUB_AUTH from ("none":
     no gh login is read), recording the headers each request carried."""
 
-    def __init__(self, *answers):
+    def __init__(self, *answers, signed_in=False):
         super().__init__(*answers)
-        self.config = config()
+        self.config = config(GITHUB_AUTH="gh" if signed_in else "none")
         self.headers = []
 
     async def request(self, name, method, url, **kw):
@@ -317,17 +319,53 @@ def test_github_code_needs_a_login_and_reads_the_text_matches(monkeypatch):
     assert anonymous.sent == []
     # signed in with a placeholder that only this double ever sees
     monkeypatch.setattr(github, "_token", {"value": "placeholder", "at": time.monotonic()})
-    http = GithubHttp(json_resp(200, json.dumps(_CODE_SEARCH)))
+    http = GithubHttp(json_resp(200, json.dumps(_CODE_SEARCH)), signed_in=True)
     assert run(github_code.search(http, "addClass repo:jquery/jquery", "en", "us", 5)) == [
         {"title": "jquery/jquery: src/attributes/classes.js",
          "url": "https://github.com/jquery/jquery/blob/825ac3773694e0cd23ee74895fd5aeb535b27da4/src/attributes/"
                 "classes.js",
          "snippet": "jQuery.fn.extend( { addClass: function( value ) { … return this.addClass( value );"}]
     assert http.headers[0]["Accept"] == "application/vnd.github.text-match+json"
-    empty = GithubHttp(json_resp(200, '{"total_count": 0, "incomplete_results": false, "items": []}'))
+    empty = GithubHttp(json_resp(200, '{"total_count": 0, "incomplete_results": false, "items": []}'), signed_in=True)
     assert run(github_code.search(empty, "x", "en", "us", 5)) == []
     with pytest.raises(ParseError, match="another shape than its api documents"):
-        run(github_code.search(GithubHttp(json_resp(200, '{"total_count": 1, "results": [{}]}')), "x", "en", "us", 5))
+        invalid = GithubHttp(json_resp(200, '{"total_count": 1, "results": [{}]}'), signed_in=True)
+        run(github_code.search(invalid, "x", "en", "us", 5))
+
+
+def test_a_late_401_cannot_forget_the_next_login(monkeypatch):
+    monkeypatch.setattr(github, "_token", {"value": "fixture-b"})
+    github.reject("fixture-a")
+    assert github._token["value"] == "fixture-b"
+    github.reject("fixture-b")
+    assert not github._token
+
+
+def test_a_rejected_login_rests_no_engine_and_the_next_search_reads_gh_again(monkeypatch):
+    # as net.Blocked a stale login's 401 rested the shared github engine for an hour, for the next
+    # login and anonymous searches too (review 2026-12-17)
+    async def login():
+        return "fixture-b"
+
+    monkeypatch.setattr(github, "_token", {"value": "fixture-a", "at": time.monotonic()})
+    monkeypatch.setattr(github, "read_gh_token", login)
+    http = GithubHttp(json_resp(401, '{"message": "Bad credentials"}'), json_resp(200, page("github")),
+                      signed_in=True)
+    breakers = OpenBreakers()
+    hits, status = run(engines_mod.run("github", http, breakers, NullCache(), http.config, "tiling", "en", "us", 3))
+    assert not hits and not status.ok and "http 401" in status.note
+    assert breakers.opened == [] and not github._token
+    hits, status = run(engines_mod.run("github", http, breakers, NullCache(), http.config, "tiling", "en", "us", 3))
+    assert status.ok and len(hits) == 3 and breakers.opened == []
+    assert [h["Authorization"] for h in http.headers] == ["Bearer fixture-a", "Bearer fixture-b"]
+
+def test_github_cache_scope_names_the_login_without_holding_it():
+    # "member-v1" for every login: after a gh account switch the cache served the previous account's answers
+    assert github.cache_scope("placeholder-a") == "member-v2-d76428f6be8afb32"
+    assert github.cache_scope("placeholder-b") == "member-v2-6592ac9c937d10be"
+    assert github.cache_scope("placeholder-a") == github.cache_scope("placeholder-a")
+    assert github.cache_scope("") == "public-v2"
+    assert "placeholder" not in github.cache_scope("placeholder-a") + github.cache_scope("placeholder-b")
 
 
 def test_gitlab_reads_its_project_list():

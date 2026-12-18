@@ -64,6 +64,7 @@ import asyncio
 import contextlib
 import functools
 import inspect
+import json
 import logging
 import re
 import time
@@ -71,7 +72,6 @@ from types import SimpleNamespace
 from urllib.parse import parse_qs, urljoin, urlsplit, urlunsplit
 
 from curl_cffi.requests.exceptions import RequestException, TooManyRedirects
-from pydantic import ValidationError
 
 from .. import browser, net, onion, state, tor
 from ..models import EngineStatus, Hit
@@ -145,7 +145,7 @@ def reads_results_pages(mod):
 
 def names(config):
     """every engine name: the modules, and the site engines `config` names."""
-    return [*MODULES, *config.SITE_ENGINES]
+    return [*MODULES, *config.SITE_ENGINES, *(["searxng_local"] if config.LOCAL_SEARXNG_PORT else [])]
 
 
 def left_out(config):
@@ -208,11 +208,13 @@ def _site_operators(domains):
     return " OR ".join(f"site:{d}" for d in domains)
 
 
-async def _site_search(carrier, domains, http, query, lang, region, n, params=None):
+async def _site_search(carrier, domains, http, query, lang, region, n, params=None, *, public_only=False):
     """`query` on the sites through the carrier's index, all of them in one
     request; hits off the sites dropped, a link wrapper judged by its target.
     SiteIgnored when hits came back and none was on the sites."""
     kw = {"params": params} if params else {}
+    if public_only:
+        kw["public_only"] = True
     hits = await carrier.search(http, f"{_site_operators(domains)} {query}", lang, region, n, **kw)
     on_hosts = [h for h in hits if _on_site(h.get("url") or "", domains)]
     if hits and not on_hosts:
@@ -319,21 +321,11 @@ def _limit_reason(e):
     return str(e) if isinstance(e, net.Unavailable) else f"{state.RATE_LIMITED}{e}"
 
 
-# the rows of strikes and decoys of each Breakers in this process, by its id:
-# (the Breakers, kept so that its id names no other object, {breaker: (the
-# strikes in a row, when its last rest ends in time.monotonic, that rest's
-# seconds)}, {breaker: the decoys in a row}). a real answer ends both rows
-# (answered). per process: the breaker in state.db keeps the longest rest
-# any process opened, so one process's longer rest holds for all
-_ROWS = {}
-
-
 def _rows(breakers):
-    """(the strike rows, the decoy rows) of `breakers` (_ROWS)."""
-    held = _ROWS.get(id(breakers))
-    if held is None or held[0] is not breakers:
-        held = _ROWS[id(breakers)] = (breakers, {}, {})
-    return held[1], held[2]
+    """strike and decoy streaks live only as long as their breaker store."""
+    if not hasattr(breakers, "_engine_rows"):
+        breakers._engine_rows = ({}, {})
+    return breakers._engine_rows
 
 
 async def strike(breakers, config, breaker, seconds, reason):
@@ -470,7 +462,10 @@ async def _fallback(mod, http, breakers, config, query, lang, region, n, end=Non
         if keep:
             raw = _bare([h for h in raw if any(k in (h.get("url") or "") for k in keep)])
         if raw:
-            return clean_hits(raw, n), f"{carrier} with {_site_operators(domains)}", tried
+            hits = clean_hits(raw, n)
+            for hit in hits:
+                hit._carrier = carrier
+            return hits, f"{carrier} with {_site_operators(domains)}", tried
         tried.append(f"{carrier}: no {where} hits" if len(domains) == 1 else f"{carrier}: no hits on {where}")
     return None, "", tried
 
@@ -714,13 +709,16 @@ def _engine_params(name, mod, params):
     return used, note
 
 
-async def _cached(cache, key, ttl):
+async def _cached(cache, key, ttl, domains=()):
     raw = await cache.get(key, ttl)
     if raw is None:
         return None
     try:
-        return [Hit.model_validate(h) for h in raw]
-    except (ValidationError, TypeError) as e:
+        hits = [Hit.model_validate(h) for h in raw]
+        if domains and any(not _on_site(_target(h.url), domains) for h in hits):
+            return None
+        return hits
+    except (ValueError, TypeError) as e:
         log.warning("engines: cached hits for %s do not fit the model (%s); asking again", key[:80], e)
         return None
 
@@ -774,7 +772,53 @@ async def run(name, http, breakers, cache, config, query, lang, region, n, param
         net.ROTATE_ON_WALL.reset(token)
 
 
-async def _run(name, http, breakers, cache, config, query, lang, region, n, params=None):
+async def cached_run(name, http, breakers, cache, config, query, lang, region, n, params=None):
+    """when the engine queue is full, return a matching cache hit without taking a turn."""
+    result = await _run(name, http, breakers, cache, config, query, lang, region, n, params, cache_only=True)
+    return result if result is not None and result[1].cached else None
+
+
+async def _local_search(breakers, config, query, lang, region, n, params):
+    from .. import local_searxng as local
+
+    def failed(note):
+        return [], EngineStatus(engine=local.NAME, ok=False, count=0, note=note)
+
+    port = config.LOCAL_SEARXNG_PORT
+    if not port:
+        return failed("local SearXNG port is missing or invalid")
+    bucket = local.bucket(port)
+    end = time.monotonic() + config.SEARCH_ENGINE_DEADLINE_S
+    try:
+        used, unused = _engine_params(local.NAME, local, params)
+        resting, reason, left = await breakers.status(bucket)
+        if not resting:
+            await _spaced(breakers, config, local, bucket, bool(_SITE_OPERATOR.search(query)), end, local.NAME)
+            # another client may have received a retry window while this request waited.
+            resting, reason, left = await breakers.status(bucket)
+        if resting:
+            return failed(f"resting {left}s: {reason}")
+    except (QueryError, net.Resting) as exc:
+        return failed(str(exc))
+    remaining = end - time.monotonic()
+    if remaining <= 0:
+        return failed("not sent: local SearXNG queue exceeded the search deadline")
+    net.mark("sent")
+    hits, status = await local.local_search(port, query, lang, n, min(10, remaining),
+                                            safe_search=config.SAFE_SEARCH, time_range=used.get("time"), region=region)
+    if wait := local.retry_after(status):
+        prefix = state.RATE_LIMITED if local.rate_limited(status) else ""
+        await breakers.open(bucket, wait, prefix + status.note)
+    if unused:
+        status.note = "; ".join(filter(None, (status.note, unused)))
+    return hits, status
+
+
+async def _run(name, http, breakers, cache, config, query, lang, region, n, params=None, *, cache_only=False):
+    if name == "searxng_local":
+        if cache_only:
+            return None
+        return await _local_search(breakers, config, query, lang, region, n, params)
     # when search.py stops waiting for this run: no queue turn is claimed and
     # no fallback carrier asked past it
     end = time.monotonic() + float(config.ONION_SEARCH_DEADLINE_S if is_onion(name)
@@ -783,6 +827,7 @@ async def _run(name, http, breakers, cache, config, query, lang, region, n, para
     site = config.SITE_ENGINES.get(name)
     if site:
         carrier, domains = site_engine(site)
+        domains = list(dict.fromkeys(d.strip().lower().rstrip(".") for d in domains))
         if carrier not in mods:
             return [], EngineStatus(engine=name, ok=False, count=0, note=f"SITE_ENGINES names an unknown carrier {carrier!r}")
         ask = functools.partial(_site_search, mods[carrier], domains)
@@ -841,10 +886,32 @@ async def _run(name, http, breakers, cache, config, query, lang, region, n, para
     if through_tor and onion.query_refused(query):
         return [], EngineStatus(engine=name, ok=False, count=0, note=onion.query_refused(query))
     key = f"{name}|{lang}|{region}|{n}|{query}|{sorted(used.items())}"
+    if site:
+        # an alias can change sites or carrier while yesterday's results are still fresh.
+        key = f"site-v1|{json.dumps([carrier, sorted(domains)])}|{key}"
     # an onion engine's query and hits are kept nowhere
-    cached = None if through_tor else await _cached(cache, key, config.CACHE_TTL_S)
+    cacheable = not through_tor
+    if param_mod is github_code and config.GITHUB_AUTH == "none":
+        return [], EngineStatus(engine=name, ok=False, count=0, note="needs a github login")
+    login = None
+    if param_mod in (github, github_code):
+        # scoped by the login sent, so signed-in hits never mix with anonymous ones; older keys mixed both
+        login = await github.token(config)
+        if login:
+            # one scope per login, not one for all: an account switch served the previous account's hits
+            key = github.cache_scope(login) + "|" + key
+        elif param_mod is github:
+            # asked anonymously, so a login gh finds meanwhile cannot reach the public scope
+            ask = functools.partial(ask, public_only=True)
+            key = github.cache_scope("") + "|" + key
+        else:
+            # code search answers only signed in: nothing to keep
+            cacheable = False
+    cached = await _cached(cache, key, config.CACHE_TTL_S, domains if site else ()) if cacheable else None
     if cached is not None:
         return cached, EngineStatus(engine=name, ok=True, count=len(cached), cached=True, note=unused_note)
+    if cache_only:
+        return None
 
     # an engine left out of the sets says why each time it fails (LEFT_OUT)
     left_out = getattr(mods.get(name), "LEFT_OUT", "")
@@ -866,7 +933,7 @@ async def _run(name, http, breakers, cache, config, query, lang, region, n, para
             hits, why = await _browser_search(browser_mod, http, breakers, config, browser_query, lang, region, n,
                                               used or None, f"browser:{breaker}", budget, browser_keep, query)
             if hits is not None:
-                if hits:
+                if hits and cacheable:
                     await cache.put(key, [h.model_dump() for h in hits])
                 extra = "; ".join(x for x in (EMPTY_NOTE if not hits else "", unused_note) if x)
                 return hits, EngineStatus(engine=name, ok=True, count=len(hits),
@@ -914,7 +981,8 @@ async def _run(name, http, breakers, cache, config, query, lang, region, n, para
             try:
                 await _spaced(breakers, config, param_mod, breaker,
                               bool(site) or bool(_SITE_OPERATOR.search(query)), end, name)
-                result = await ask(http, query, lang, region, n)
+                with github.pinned(login) if login is not None else contextlib.nullcontext():
+                    result = await ask(http, query, lang, region, n)
             except asyncio.CancelledError:
                 if not cut.done:
                     raise
@@ -1038,7 +1106,7 @@ async def _run(name, http, breakers, cache, config, query, lang, region, n, para
         # "nothing found", and remembering a hiccup for a day would mute the
         # engine for every later session
         return hits, EngineStatus(engine=name, ok=True, count=0, note="; ".join(n for n in (EMPTY_NOTE, unused_note) if n))
-    if not partial:
+    if not partial and cacheable:
         await cache.put(key, [h.model_dump() for h in hits])
     return hits, EngineStatus(engine=name, ok=True, count=len(hits),
                               note="; ".join(x for x in (partial, unused_note) if x))

@@ -85,6 +85,14 @@ def test_runtime_refuses_a_config_from_elsewhere(tmp_path):
         Runtime(config(SITE_GAP_S=-1), tmp_path)
 
 
+@pytest.mark.parametrize("name", ["local", "docs", "searxng_local"])
+@pytest.mark.parametrize("table, value", [("ENGINE_SETS", {"*": ["bing"]}),
+                                          ("SITE_ENGINES", ("bing", ["example.org"]))])
+def test_search_names_cannot_shadow_user_aliases(tmp_path, table, value, name):
+    with pytest.raises(settings.ConfigError, match=rf"{table}.*{name}.*rename"):
+        settings.load(tmp_path, {table: {name: value}})
+
+
 def test_known_profile_names_and_aliases_load(tmp_path):
     (tmp_path / "config.py").write_text("IMPERSONATE = 'chrome124'\nIMPERSONATE_FALLBACKS = ['safari_ios', 'firefox']\n",
                                         encoding="utf-8")

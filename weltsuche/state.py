@@ -38,6 +38,7 @@ import math
 import os
 import shutil
 import sqlite3
+import stat
 import tempfile
 import threading
 import time
@@ -74,7 +75,7 @@ SHARING_RETRY_S = 2.0
 # how long a lock another process holds is waited for: file_lock's lock
 # file, and state.db's writer lock (sqlite's busy timeout)
 LOCK_WAIT_S = 10.0
-# file_lock's longest pause between two tries on windows
+# file_lock's longest pause between two tries
 LOCK_POLL_MAX_S = 0.02
 
 # the share of the cache's cap a process stores between two counts of the
@@ -179,8 +180,12 @@ def _retry_sharing(action, path):
             log.debug("state: %s busy, retrying", Path(path).name)
 
 
-def _lock_windows(fh):
-    """lock the first byte of `fh`, waiting up to LOCK_WAIT_S. msvcrt's
+class LockTimeout(TimeoutError):
+    """Another process kept the file locked past the wait limit."""
+
+
+def _lock_file(fh):
+    """lock `fh`, waiting up to LOCK_WAIT_S. msvcrt's
     LK_LOCK sleeps a whole second between its ten tries: three processes
     writing state.json at once waited a second or more for 31 of 600
     slots, up to 5 s; polled every few milliseconds, the longest wait was
@@ -189,12 +194,16 @@ def _lock_windows(fh):
     delay = 0.001
     while True:
         try:
-            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+            if os.name == "nt":
+                msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
             return
-        except OSError:
-            if time.monotonic() >= deadline:
-                raise
-            time.sleep(delay)
+        except (BlockingIOError, PermissionError):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise LockTimeout("file lock timed out")
+            time.sleep(min(delay, remaining))
             delay = min(delay * 2, LOCK_POLL_MAX_S)
 
 
@@ -204,19 +213,15 @@ def file_lock(path):
     lock_path = Path(f"{path}.lock")
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with open(lock_path, "a+b") as fh:
-        if os.name == "nt":
-            fh.seek(0)
-            _lock_windows(fh)
-            try:
-                yield
-            finally:
+        fh.seek(0)
+        _lock_file(fh)
+        try:
+            yield
+        finally:
+            if os.name == "nt":
                 fh.seek(0)
                 msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
-        else:
-            fcntl.flock(fh, fcntl.LOCK_EX)
-            try:
-                yield
-            finally:
+            else:
                 fcntl.flock(fh, fcntl.LOCK_UN)
 
 
@@ -625,7 +630,11 @@ class Cache:
         return await asyncio.to_thread(self._get, key, ttl)
 
     async def put(self, key, value):
-        await asyncio.to_thread(self._put, key, value)
+        return await self.start_put(key, value)
+
+    def start_put(self, key, value):
+        # A publisher can keep its lock until the worker finishes, even during loop shutdown.
+        return asyncio.get_running_loop().run_in_executor(None, self._put, key, value)
 
     async def stats(self):
         return await asyncio.to_thread(self._stats)
@@ -645,7 +654,12 @@ class Cache:
         except StateUnavailable as e:
             log.warning("cache: %s unreadable, treating as a miss (%s)", key[:80], e)
             return None
-        if obj is None or time.time() - obj.get("ts", 0) > ttl:
+        if obj is None:
+            return None
+        stamp = obj.get("ts")
+        now = time.time()
+        # malformed, non-finite or future timestamps must not poison a whole search.
+        if type(stamp) not in (int, float) or not 0 <= stamp <= now or now - stamp > ttl:
             return None
         return obj.get("value")
 
@@ -659,14 +673,14 @@ class Cache:
                 if short:
                     log.warning("cache: nothing is stored while %s", short)
             if short:
-                return
+                return False
             write_json_atomic(path, {"version": CACHE_VERSION, "ts": time.time(), "key": key, "value": value})
             size = path.stat().st_size
         except OSError as e:
             log.warning("cache: could not store %s (%s)", key[:80], e)
-            return
+            return False
         if self.max_bytes is None:
-            return
+            return True
         with self._written_lock:
             self._written += size
             due = self._written > self.max_bytes * TRIM_SHARE
@@ -674,19 +688,37 @@ class Cache:
                 self._written = 0
         if due:
             self._trim()
+        return True
+
+    def _entries(self, temps=None):
+        # scandir already has the metadata on windows. stat on each path repeats the disk work.
+        try:
+            listing = os.scandir(self.dir)
+        except FileNotFoundError:
+            return
+        with listing as entries:
+            for entry in entries:
+                if not entry.name.endswith(".json"):
+                    continue
+                if entry.name.startswith(".tmp-"):
+                    if temps is not None:
+                        temps.append(Path(entry.path))
+                    continue
+                try:
+                    info = entry.stat(follow_symlinks=False)
+                except FileNotFoundError:
+                    continue  # another process pruned it after the listing
+                if stat.S_ISREG(info.st_mode):
+                    yield info.st_mtime_ns, info.st_size, entry.path
 
     def _files(self):
-        # temp files of writes in flight are not entries
-        return [f for f in self.dir.glob("*.json") if not f.name.startswith(".tmp-")] if self.dir.exists() else []
+        return [Path(path) for _, _, path in self._entries()]
 
     def _stats(self):
         files, size = 0, 0
-        for f in self._files():
-            try:
-                size += f.stat().st_size
-                files += 1
-            except FileNotFoundError:
-                pass  # pruned by another process between the listing and the stat
+        for _, length, _ in self._entries():
+            size += length
+            files += 1
         return {"files": files, "bytes": size}
 
     def _prune(self, ttl):
@@ -713,23 +745,24 @@ class Cache:
         removed = 0
         try:
             with file_lock(self.dir / "trim"):
-                entries, temps = [], []
-                # one listing: a second glob for the temp files took 200 to 300 ms at 50,000 entries (2026-12-11)
-                for f in self.dir.glob("*.json"):
-                    if f.name.startswith(".tmp-"):
-                        temps.append(f)
-                        continue
-                    try:
-                        st = f.stat()
-                    except FileNotFoundError:
-                        continue  # removed by another process between the listing and the stat
-                    entries.append((st.st_mtime, st.st_size, f))
+                temps = []
+                entries = list(self._entries(temps))
                 self._drop_stale_tmp(temps)
                 total = sum(size for _, size, _ in entries)
-                for _, size, f in sorted(entries, key=lambda entry: entry[0]):
+                if total <= self.max_bytes:
+                    return 0
+                entries.sort(key=lambda entry: entry[0])
+                for modified, size, path in entries:
                     if total <= self.max_bytes:
                         break
                     try:
+                        # a concurrent put may have replaced this old entry since the scan.
+                        f = Path(path)
+                        current = f.lstat()
+                        if (not stat.S_ISREG(current.st_mode) or current.st_mtime_ns != modified
+                                or current.st_size != size):
+                            total += (current.st_size if stat.S_ISREG(current.st_mode) else 0) - size
+                            continue
                         f.unlink()
                         removed += 1
                     except FileNotFoundError:

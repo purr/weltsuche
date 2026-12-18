@@ -24,6 +24,7 @@ from weltsuche import extractworker, net, ocr, onion, papers, tolls
 from weltsuche import fetch as fetch_mod
 from weltsuche import search as search_mod
 from weltsuche.engines import google_news
+from weltsuche.sites import codehosts
 from weltsuche.sites.common import Site as SiteRoutes
 from weltsuche.models import FetchReply, Page, reply_json
 from weltsuche.text import tokens
@@ -569,6 +570,298 @@ def test_a_page_cached_before_a_doc_version_bump_is_read_again(monkeypatch):
 def _many(urls, **kw):
     return [SimpleNamespace(url=u, lang=None, max_chars=kw.get("max_chars"), offset=kw.get("offset", 0), raw=False,
                             focus=kw.get("focus"), rescue=True, route=None, fresh=False) for u in urls]
+
+
+@pytest.mark.parametrize("url", ["https://github.com/a/b", "https://www.github.com/a/b/issues/1"])
+def test_github_pages_are_cached_under_the_login_they_were_read_with(monkeypatch, url):
+    cfg = config(GITHUB_AUTH="gh")
+    rt = SimpleNamespace(config=cfg, cache=MemCache(), http=SimpleNamespace(config=cfg))
+    public = search_mod.with_limits(rt, GITHUB_AUTH="none")
+    sent = []
+
+    async def read(rt, api, *, headers, **kw):
+        marker = "member" if "Authorization" in headers else "public"
+        sent.append(marker)
+        return {"title": marker, "full_name": marker, "body": marker}
+
+    monkeypatch.setattr(codehosts, "_json", read)
+    # signed in with a placeholder that only this double ever sees
+    monkeypatch.setattr(codehosts.github, "_token", {"value": "placeholder", "at": time.monotonic()})
+    old = f"fetch|v12|0|en||{url}"
+    rt.cache.data[old] = Page(url=url, title="legacy").model_dump()
+    first = run(fetch_mod.fetch(public, url, lang="en"))
+    assert first.title.startswith("public") and not first.cached
+    member = run(fetch_mod.fetch(rt, url, lang="en"))
+    assert member.title.startswith("member") and not member.cached
+    asked = len(sent)
+    again = run(fetch_mod.fetch(public, url, lang="en"))
+    assert again.cached and again.title.startswith("public")
+    signed = run(fetch_mod.fetch(rt, url, lang="en"))
+    assert signed.cached and signed.title.startswith("member")
+    assert len(sent) == asked
+    assert sorted(k.split("|")[0] for k in rt.cache.data if k != old) == [
+        codehosts.github.cache_scope("placeholder"), codehosts.github.cache_scope("")]
+    assert "member" not in str({k: v for k, v in rt.cache.data.items() if not k.startswith("member-")})
+    # GITHUB_AUTH="gh" with no login found: anonymous, so the public scope's page
+    monkeypatch.setattr(codehosts.github, "_token", {"value": "", "at": time.monotonic()})
+    anonymous = run(fetch_mod.fetch(rt, url, lang="en"))
+    assert anonymous.cached and anonymous.title.startswith("public") and len(sent) == asked
+
+
+def test_a_github_page_read_as_one_account_is_not_served_to_another(monkeypatch):
+    # one "member-v1" scope for every login: after a gh account switch the old account's private page came back
+    cfg = config(GITHUB_AUTH="gh")
+    rt = SimpleNamespace(config=cfg, cache=MemCache(), http=SimpleNamespace(config=cfg))
+    url = "https://github.com/a/b"
+    sent = []
+
+    async def read(rt, api, *, headers, **kw):
+        sent.append(headers["Authorization"])
+        return {"title": "x", "full_name": "as " + headers["Authorization"][-1], "body": "x"}
+
+    monkeypatch.setattr(codehosts, "_json", read)
+
+    def fetch_as(login):
+        monkeypatch.setattr(codehosts.github, "_token", {"value": login, "at": time.monotonic()})
+        return run(fetch_mod.fetch(rt, url, lang="en"))
+
+    assert fetch_as("placeholder-a").title.startswith("as a")
+    second = fetch_as("placeholder-b")
+    assert second.title.startswith("as b") and not second.cached
+    again = fetch_as("placeholder-a")
+    assert again.title.startswith("as a") and again.cached
+    assert sent == ["Bearer placeholder-a", "Bearer placeholder-a", "Bearer placeholder-b", "Bearer placeholder-b"]
+    assert sorted(k.split("|")[0] for k in rt.cache.data) == [
+        codehosts.github.cache_scope("placeholder-b"), codehosts.github.cache_scope("placeholder-a")]
+    assert "placeholder" not in repr(list(rt.cache.data))
+    assert fetch_mod._cache_key(url, "en", False, "auto", "placeholder-a").startswith("member-v2-d76428f6be8afb32|fetch|")
+
+
+@pytest.mark.parametrize("viewer", [False, True, "nested"])
+def test_github_page_uses_only_the_login_of_the_requested_address(monkeypatch, viewer):
+    class SwitchingCache(MemCache):
+        async def get(self, key, ttl):
+            codehosts.github._token["value"] = "fixture-b"
+            return await super().get(key, ttl)
+
+    async def read(rt, api, *, headers, **kw):
+        seen.append(headers.get("Authorization"))
+        return {"full_name": "demo/project"}
+
+    seen = []
+    monkeypatch.setattr(codehosts.github, "_token", {"value": "fixture-a"})
+    monkeypatch.setattr(codehosts, "_json", read)
+    rt = SimpleNamespace(config=config(GITHUB_AUTH="gh"), cache=SwitchingCache())
+    url = "https://github.com/demo/project"
+    if viewer:
+        url = "https://docs.example.org/pdfjs/web/viewer.html?file=" + url
+    if viewer == "nested":
+        url = "https://github.com/example/viewer.html?file=" + url
+    result = run(fetch_mod.fetch(rt, url, lang="en"))
+    assert result.title == "demo/project"
+    assert seen == [None if viewer else "Bearer fixture-a"] * 2
+    if viewer is True:
+        assert not rt.cache.data
+
+
+@pytest.mark.parametrize("side", ["", "/readme", "/issues/1", "/issues/1/comments"])
+def test_github_rejection_rechecks_the_login_and_never_caches_a_partial_answer(monkeypatch, side):
+    rt = SimpleNamespace(config=config(GITHUB_AUTH="gh"), cache=MemCache())
+    url = "https://github.com/demo/project"
+    sent = []
+
+    async def login():
+        return "fixture-b"
+
+    async def read(rt, api, *args, headers, **kw):
+        auth = headers["Authorization"].removeprefix("Bearer ")
+        sent.append(auth)
+        if auth == "fixture-a" and api == "https://api.github.com/repos/demo/project" + side:
+            raise codehosts.ApiError("http 401", 401)
+        if api.endswith("/comments"):
+            return []
+        return {"full_name": auth, "title": auth, "comments": 1, "body": "example"}
+
+    monkeypatch.setattr(codehosts.github, "_token", {"value": "fixture-a"})
+    monkeypatch.setattr(codehosts.github, "read_gh_token", login)
+    monkeypatch.setattr(codehosts, "_json", read)
+    if "issues" in side:
+        url += "/issues/1"
+    reader = codehosts.github_issue if "issues" in side else codehosts.github_repo
+    if side in ("", "/issues/1"):
+        with pytest.raises(codehosts.ApiError):
+            run(reader(rt, url, "en"))
+    else:
+        assert run(fetch_mod.fetch(rt, url, lang="en")).partial and not rt.cache.data
+    answer = run(fetch_mod.fetch(rt, url, lang="en"))
+    assert not answer.cached and "fixture-b" in answer.title and sent[-1] == "fixture-b"
+
+
+def test_github_redirects_and_shared_flights_keep_their_login_scope(monkeypatch):
+    rt = SimpleNamespace(config=config(GITHUB_AUTH="gh"), cache=MemCache())
+    public = search_mod.with_limits(rt, GITHUB_AUTH="none")
+    url = "https://example.org/link"
+    via = "https://api.github.com/repos/a/b"
+
+    async def read(rt, url, lang, raw):
+        return Page(url=url, via=via, text=rt.config.GITHUB_AUTH)
+
+    monkeypatch.setattr(fetch_mod, "_read", read)
+
+    async def both():
+        with fetch_mod.one_call():
+            member, anon = await asyncio.gather(fetch_mod.fetch(rt, url), fetch_mod.fetch(public, url))
+            assert (member.text, anon.text) == ("gh", "none")
+            assert (await fetch_mod.fetch(rt, url)).text == "gh"
+            assert (await fetch_mod.fetch(public, url)).text == "none"
+
+    run(both())
+    assert all(p["text"] != "gh" for p in rt.cache.data.values())
+    rt.cache.data[f"fetch|v12|0|en||{url}"] = Page(url=url, via=via, text="legacy").model_dump()
+    assert run(fetch_mod.fetch(public, url, lang="en")).text == "none"
+
+
+@pytest.mark.parametrize("file", ["report.pdf", "viewer.html%3Ffile%3Dreport.pdf"])
+def test_signed_github_viewers_keep_relative_files_out_of_archives(monkeypatch, file):
+    seen = []
+
+    async def missing(rt, url, *args, **kwargs):
+        seen.append((urlsplit(url).hostname, codehosts.github.current(rt.config)))
+        return Page(url=url, status=404, error="http 404")
+
+    async def missing_api(*args, **kwargs):
+        raise codehosts.ApiError("http 404", 404)
+
+    monkeypatch.setattr(codehosts.github, "_token", {"value": "fixture"})
+    monkeypatch.setattr(codehosts, "_json", missing_api)
+    monkeypatch.setattr(fetch_mod, "_load_once", missing)
+    rt = SimpleNamespace(config=config(GITHUB_AUTH="gh", FETCH_RESCUE=["wayback", "archive_today"]), cache=MemCache())
+    reply = run(fetch_mod.fetch(rt, "https://github.com/demo/project/blob/main/viewer.html?file=" + file))
+    assert reply.error and seen and set(seen) == {("raw.githubusercontent.com", "")}
+
+
+def test_signed_github_timeout_does_not_recommend_external_routes(monkeypatch):
+    async def timeout(*args):
+        raise TimeoutError
+
+    monkeypatch.setattr(codehosts.github, "_token", {"value": "fixture"})
+    monkeypatch.setattr(fetch_mod, "_read", timeout)
+    rt = SimpleNamespace(config=config(GITHUB_AUTH="gh"), cache=MemCache())
+    reply = run(fetch_mod.fetch(rt, "https://github.com/demo/project"))
+    assert "timed out" in reply.error
+    assert not any(name in reply.error for name in ("wayback", "jina"))
+
+
+@pytest.mark.parametrize("route", ["direct", "auto"])
+def test_timeouts_respect_the_selected_route_and_disabled_reader(monkeypatch, route):
+    async def timeout(*args):
+        raise TimeoutError
+
+    monkeypatch.setattr(fetch_mod, "_read", timeout)
+    monkeypatch.setattr(fetch_mod, "_forced", timeout)
+    rt = SimpleNamespace(config=config(FETCH_RESCUE=[]), cache=MemCache())
+    reply = run(fetch_mod.fetch(rt, "https://example.org/article", route=route))
+    assert "timed out" in reply.error and "jina" not in reply.error
+    if route == "direct":
+        assert not reply.next
+
+
+@pytest.mark.parametrize("route, rescue", [("direct", True), ("auto", False)])
+def test_a_transport_timeout_keeps_a_direct_read_direct(route, rescue):
+    async def timeout(*args, **kwargs):
+        raise net.Timeout("operation timed out")
+
+    http = SimpleNamespace(navigate=timeout, session_name=lambda *args: "fixture")
+    rt = SimpleNamespace(config=config(), cache=MemCache(), http=http)
+    reply = run(fetch_mod.fetch(rt, "https://example.org/article", route=route, rescue=rescue))
+    assert "Timeout" in reply.error and not reply.next
+
+
+@pytest.mark.parametrize("rescue", [False, True])
+def test_unfinished_github_reads_protect_running_and_queued_retries(monkeypatch, rescue):
+    async def slow(*args, **kwargs):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(fetch_mod, "fetch", slow)
+    rt = SimpleNamespace(config=config(FETCH_MANY_DEADLINE_S=.1, GITHUB_AUTH="gh"))
+    requests = _many(["https://github.com/demo/one", "https://github.com/demo/two"])
+    for r in requests:
+        r.rescue = rescue
+    running, queued = run(fetch_mod.fetch_many(rt, requests))
+    assert "not finished" in running.error and "not started" in queued.error
+    for reply in (running, queued):
+        assert calls_of(reply.next) == [("fetch", {"requests": [{"url": reply.url, "rescue": False}]})]
+        assert not any(name in reply.error for name in ("wayback", "jina"))
+
+
+@pytest.mark.parametrize("auth", ["gh", "none"])
+def test_a_failed_signed_in_github_read_sends_its_path_to_no_third_party(monkeypatch, auth):
+    # the path of a private repo went to jina and the archives, and next suggested them for it
+    routes, held = [], []
+
+    async def read_api(rt, api, *args, headers=None, **kw):
+        raise codehosts.ApiError("http 401", 401)
+
+    async def load(rt, url, lang, raw, short=False, rescue=True, thin=True, gone=None):
+        return Page(url=url, status=404, error="http 404")
+
+    async def rescue(rt, url, lang, raw, short, first, tried, beat=None):
+        # a stand-in (kept_back) reads nothing: it only tells tried why that route was not asked
+        for label, step in fetch_mod._rescue_routes(rt, url, lang, raw, short, first):
+            if getattr(step, "kept_back", False):
+                held.append((label, (await step()).error))
+            else:
+                routes.append(label)
+        return first
+
+    monkeypatch.setattr(codehosts, "_json", read_api)
+    monkeypatch.setattr(codehosts.github, "_token", {"value": "token-of-alice"})
+    monkeypatch.setattr(fetch_mod, "_load", load)
+    monkeypatch.setattr(fetch_mod, "_rescue", rescue)
+    rt = SimpleNamespace(config=config(GITHUB_AUTH=auth), cache=MemCache())
+    reply = run(fetch_mod.fetch(rt, "https://github.com/example/roadmap", lang="en"))
+    suggested = {r.get("route", "direct") if tool == "fetch" else tool
+                 for tool, args in calls_of(reply.next) for r in args.get("requests", args.get("queries", []))}
+    assert reply.error and "browser" in routes and "browser" in suggested
+    off_origin = {"wayback", "archive.today", "archive_today", "jina reader", "jina", "search"}
+    if auth == "gh":
+        assert not off_origin & set(routes) and not off_origin & suggested
+        # tried says which routes were held back and how to ask for one on purpose
+        assert {label for label, _ in held} == {"wayback", "archive.today", "jina reader"}
+        assert all("GitHub login" in why and 'route "' in why for _, why in held)
+    else:
+        assert not held
+        assert {"wayback", "jina reader"} <= set(routes) and {"wayback", "jina"} <= suggested
+
+
+def test_a_held_back_wayback_gets_no_head_start(monkeypatch):
+    # the head start asked wayback's index itself while the browser was still running, so the path of a
+    # private repo went to archive.org although tried said "not asked" (follow-up review 2026-12-17)
+    sent = []
+
+    async def read_api(rt, api, *args, headers=None, **kw):
+        raise codehosts.ApiError("http 401", 401)
+
+    async def load(rt, url, lang, raw, short=False, rescue=True, thin=True, gone=None):
+        return Page(url=url, status=404, error="http 404")
+
+    async def slow_browser(rt, url, lang, raw, doc):
+        await asyncio.sleep(.3)
+        return Page(url=url, error="http 404")
+
+    async def captures(rt, url):
+        sent.append(url)
+        return [], ""
+
+    monkeypatch.setattr(codehosts, "_json", read_api)
+    monkeypatch.setattr(codehosts.github, "_token", {"value": "token-of-alice"})
+    monkeypatch.setattr(fetch_mod, "_load", load)
+    monkeypatch.setattr(fetch_mod.browser, "read", slow_browser)
+    monkeypatch.setattr(fetch_mod, "_wayback_captures", captures)
+    monkeypatch.setattr(fetch_mod, "HEDGE_AFTER_S", .05)
+    rt = SimpleNamespace(config=config(GITHUB_AUTH="gh"), cache=MemCache())
+    reply = run(fetch_mod.fetch(rt, "https://github.com/example/roadmap", lang="en"))
+    assert sent == [] and any("GitHub login" in str(t) for t in reply.tried), reply.tried
 
 
 def test_fetch_many_reads_a_page_once_for_two_slices(monkeypatch):
@@ -2960,6 +3253,20 @@ def test_fetch_reads_a_google_news_link_as_the_publishers_page(monkeypatch):
     assert (page.url, page.text) == ("https://www.example.com/news/1/an-article",
                                      "Lesungen am Abend")
     assert page.notes == [f"the publisher's page behind the google news link {GN_LINK}"]
+
+
+@pytest.mark.parametrize("suffix", ["article?token=fixture", "reset/fixture"])
+def test_google_news_does_not_follow_secret_publisher_links(monkeypatch, suffix):
+    async def publisher_url(*args):
+        return "https://publisher.example.org/" + suffix
+
+    async def unexpected(*args, **kwargs):
+        pytest.fail("the secret destination was requested")
+
+    monkeypatch.setattr(google_news, "publisher_url", publisher_url)
+    monkeypatch.setattr(fetch_mod, "_load_once", unexpected)
+    page = run(fetch_mod._read(SimpleNamespace(config=config(), http=None), GN_LINK, "de", False))
+    assert page.error.startswith("refused") and "fixture" not in str(page)
 
 
 def test_a_google_news_link_to_an_onion_address_is_not_read(monkeypatch):

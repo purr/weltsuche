@@ -765,7 +765,18 @@ class _Run:
         self.lists = []
         self.threads = []
         self.failed = False
-        self.signed_in = False
+        # the github token the run's calls are sent with, "" anonymous; its cache scope names it
+        self.login = ""
+
+    @property
+    def signed_in(self):
+        # read from the login, so the key's scope and the calls' login cannot disagree
+        return bool(self.login)
+
+    @property
+    def public_rt(self):
+        # links and redirects from public sources must not use the GitHub login.
+        return search_mod.with_limits(self.rt, GITHUB_AUTH="none")
 
     def note(self, line):
         if line and line not in self.notes:
@@ -835,7 +846,7 @@ async def _http(run, url, *, params=None, headers=None, method="GET", json_body=
         raise net.Rejected(str(e)) from None
 
 
-def _gh_check(resp, signed_in):
+def _gh_check(resp, login):
     """github's refusals of the core and graphql apis: a spent limit says
     when it resets, a 403 without one is a secondary limit (a minute)."""
     status = resp.status_code
@@ -844,10 +855,11 @@ def _gh_check(resp, signed_in):
         reset = resp.headers.get("x-ratelimit-reset") or ""
         if retry.isdigit() or resp.headers.get("x-ratelimit-remaining") == "0":
             wait = int(retry) if retry.isdigit() else max(1, int(reset) - int(time.time())) if reset.isdigit() else None
-            who = "signed in" if signed_in else "anonymous: 60 an hour; `gh auth login` raises it to 5,000"
+            who = "signed in" if login else "anonymous: 60 an hour; `gh auth login` raises it to 5,000"
             raise net.RateLimited(f"github api limit reached ({who})", wait)
         raise net.RateLimited("github refused (http 403): a secondary rate limit", 60)
     if status == 401:
+        github.reject(login)
         raise net.Blocked("github rejected the gh login (http 401); run gh auth refresh")
 
 
@@ -859,7 +871,7 @@ async def _api(run, url, *, params=None, headers=None, method="GET", json_body=N
     resp = await _http(run, url, params=params, headers=headers, method=method, json_body=json_body)
     if gh:
         try:
-            _gh_check(resp, run.signed_in)
+            _gh_check(resp, run.login)
         except net.RateLimited as e:
             # rested until github's reset: every later request of this and
             # the other weltsuche processes answers "resting" at once
@@ -895,6 +907,20 @@ def _ck(*parts):
     different asks can spell the same key (a query that holds "|" could
     before)."""
     return f"projects|v{DOC_VERSION}|" + _s(json.dumps(parts, ensure_ascii=False, default=str))
+
+
+def _github_key(run, *parts):
+    """the cache key of a github answer, under the scope of the login it was
+    asked with (run.login), merged replies too: signed-in answers may
+    hold private repositories. older entries did not tell the two apart."""
+    # cached again by the login sent: never cached at all, find_projects repeated its api calls.
+    # by which login, not whether one: an account switch served the previous account's private repos
+    return _ck(*parts, github.cache_scope(run.login))
+
+
+async def _gh_headers(run):
+    with github.pinned(run.login):
+        return await github.headers(run.rt.config)
 
 
 async def _cached(run, key, make, *, fits=None, keep=None):
@@ -943,6 +969,7 @@ def gh_facts(it):
     it = _obj(it)
     lic = _s(_obj(it.get("license")).get("spdx_id"))[:40]
     return {"name": _s(it.get("full_name"))[:200], "url": _url(it.get("html_url")), "description": _clip(it.get("description")),
+            "public": it.get("visibility") == "public" and it.get("private") is False,
             "stars": _n(it.get("stargazers_count")), "forks": _n(it.get("forks_count")),
             "updated": _day(it.get("pushed_at")) or _day(it.get("updated_at")), "language": _s(it.get("language"))[:40],
             "license": "other" if lic == "NOASSERTION" else lic, "topics": _strs(it.get("topics"), 20),
@@ -956,6 +983,7 @@ def gql_facts(node):
     lic = _s(_obj(node.get("licenseInfo")).get("spdxId"))[:40]
     topics = [_obj(_obj(n).get("topic")).get("name") for n in _seq(_obj(node.get("repositoryTopics")).get("nodes"))]
     return {"name": _s(node.get("nameWithOwner"))[:200], "url": _url(node.get("url")), "description": _clip(node.get("description")),
+            "public": node.get("visibility") == "PUBLIC" and node.get("isPrivate") is False,
             "stars": _n(node.get("stargazerCount")), "forks": _n(node.get("forkCount")), "updated": _day(node.get("pushedAt")),
             "language": _s(_obj(node.get("primaryLanguage")).get("name"))[:40], "license": "other" if lic == "NOASSERTION" else lic,
             "topics": _strs(topics, 20), "homepage": _home(node.get("homepageUrl")), "archived": node.get("isArchived") is True,
@@ -982,7 +1010,9 @@ async def gh_search(run, q, sort=None, n=GITHUB_PER_QUERY):
         if sort:
             params.update(sort=sort, order="desc")
         try:
-            data = await github.api(run.rt.http, "github", "/search/repositories", params)
+            with github.pinned(run.login):
+                data = await github.api(run.rt.http, "github", "/search/repositories", params,
+                                        anonymous=not run.signed_in)
         except net.RateLimited as e:
             cfg = run.rt.config
             seconds = min(e.retry_after if e.retry_after is not None else cfg.BREAKER_RATE_LIMIT_S, cfg.BREAKER_BLOCK_S)
@@ -993,7 +1023,7 @@ async def gh_search(run, q, sort=None, n=GITHUB_PER_QUERY):
         items = [f for f in (gh_facts(it) for it in data["items"] if isinstance(it, dict)) if f["name"] and f["url"]]
         return {"items": items, "total": _n(data.get("total_count")) or len(items),
                 "incomplete": data.get("incomplete_results") is True}
-    value, cached = await _cached(run, _ck("gh", q, sort, n), make, fits=_has("items", "total"),
+    value, cached = await _cached(run, _github_key(run, "gh", q, sort, n), make, fits=_has("items", "total"),
                                   keep=lambda v: not v["incomplete"])
     if value.get("incomplete"):
         run.failed = True
@@ -1007,7 +1037,7 @@ def _ran_gh(run, q, sort, items, total, cached):
                    + (" (cached)" if cached else ""))
 
 
-async def _src_github(run, q, sort, n, why, vouch, relax=False):
+async def _src_github(run, q, sort, n, why, vouch, relax=False, *, direct=False):
     """one github search; with `relax`, a thin answer is asked once more
     without the query's first word."""
     try:
@@ -1017,13 +1047,15 @@ async def _src_github(run, q, sort, n, why, vouch, relax=False):
         return
     _ran_gh(run, q, sort, items, total, cached)
     for i, f in enumerate(items):
+        if not direct and f.get("public") is not True:
+            continue
         run.found.append(_from_facts(f, "github", f"{why} (#{i + 1} of {total:,})", i, vouch))
     loose = looser(q)
     if relax and total < GITHUB_THIN and loose:
         loose = " ".join([loose, *split_qualifiers(q)[1]])
         run.note(f'github: "{q}" found {total}; asked again as "{loose}"')
         await _src_github(run, loose, sort, n, f'github search "{loose}" (the query without its first word) by stars',
-                          vouch * 0.85)
+                          vouch * 0.85, direct=direct)
 
 
 async def gh_readme(run, path, branch=""):
@@ -1081,19 +1113,19 @@ async def gh_repo(run, path):
         for f in items:
             if f["name"].lower() == path.lower():
                 return f
-        headers = await github.headers(run.rt.config)
+        headers = await _gh_headers(run)
         data = await _api(run, f"https://api.github.com/repos/{quote(path, safe='/')}", headers=headers, gh=True)
         f = gh_facts(data)
         if not f["name"] or not f["url"]:
             raise _Answer(f"github has no repository {path}")
         return f
-    value, _ = await _cached(run, _ghrepo_key(path), make, fits=_has("name", "url", "topics"))
+    value, _ = await _cached(run, _ghrepo_key(run, path), make, fits=_has("name", "url", "topics"))
     return value
 
 
-def _ghrepo_key(path):
+def _ghrepo_key(run, path):
     """the cache key of one repository's facts, shared by gh_repo and _enrich."""
-    return _ck("ghrepo", path.lower())
+    return _github_key(run, "ghrepo", path.lower())
 
 
 # -- other code hosts ----------------------------------------------------------------------
@@ -1683,7 +1715,8 @@ async def _src_awesome(run, words, profiles):
 
         def mentioned(f):
             return sum(_match(t, words_of(f["name"], f["description"], f["topics"])) for t in tokens)
-        good = [f for f in items if _is_list(f) and (f["stars"] or 0) >= AWESOME_MIN_STARS and f["name"] not in read]
+        good = [f for f in items if f.get("public") is True and _is_list(f)
+                and (f["stars"] or 0) >= AWESOME_MIN_STARS and f["name"] not in read]
         lists = (sorted((f for f in good if named(f) > 0), key=lambda f: (-named(f), -(f["stars"] or 0)))
                  or sorted((f for f in good if mentioned(f) > 0), key=lambda f: (-mentioned(f), -(f["stars"] or 0))))
         if not lists:
@@ -1886,7 +1919,7 @@ async def _alt_page(run, url):
         first = _reason(e)
         if isinstance(e, net.Rejected) and str(e).startswith("http 404 "):
             raise _Answer("no such page on alternativeto (http 404)") from None
-    page = await _within(fetch_mod.fetch(run.rt, url, "en", 4_000_000, raw=True), READ_S, "reading it through fetch")
+    page = await _within(fetch_mod.fetch(run.public_rt, url, "en", 4_000_000, raw=True), READ_S, "reading it through fetch")
     if page.error:
         raise _Answer(f"direct: {first}; fetch: {page.error}" + (f" (tried {'; '.join(page.tried)[:300]})" if page.tried else ""))
     return page.text, f"read through fetch ({page.via or 'direct'}) after {first}"
@@ -2004,7 +2037,7 @@ async def _src_reddit(run, text):
     if not threads:
         return
     requests = [FetchRequest(url=h.url, lang="en", max_chars=REDDIT_CHARS) for h in threads]
-    pages = await _within(fetch_mod.fetch_many(run.rt, requests), READ_S + 20, "reading the threads")
+    pages = await _within(fetch_mod.fetch_many(run.public_rt, requests), READ_S + 20, "reading the threads")
     for hit, page in zip(threads, pages):
         if page.error:
             run.failed = True
@@ -2033,6 +2066,7 @@ class Seed:
     topics: list
     words: list
     readme: str = ""
+    public: bool = True
 
 
 _PACKAGE_PAGES = (
@@ -2066,20 +2100,26 @@ def _seed_of(f, readme=""):
                 words=ordered_words(f["description"], drop), readme=readme)
 
 
-async def _seed_repo(run, repo, facts=None):
+async def _seed_repo(run, repo, facts=None, *, direct=False):
     """the Seed of a repository; `facts` when a search already read them."""
     host, path = _host(repo), _repo_path(repo)
-    if host == "github.com":
+    if facts is not None or host == "github.com":
         f = facts or await gh_repo(run, path)
+        if not direct and f.get("public") is not True:
+            raise _Answer("GitHub did not confirm a public repository. give owner/repo to request it directly")
         run.ran.append(f"seed {f['name']}: ★{f['stars'] or 0:,}, topics {', '.join(f['topics']) or 'none'}")
-        readme = ""
+        seed = _seed_of(f)
+        if f.get("public") is not True:
+            seed.public = False
+            run.note("GitHub did not confirm that `like` is public. other sources get only explicit search terms.")
+            return seed
         try:
-            readme, cut = await gh_readme(run, f["name"], f.get("branch") or "")
+            seed.readme, cut = await gh_readme(run, f["name"], f.get("branch") or "")
             if cut:
                 run.note(f"the readme of {f['name']}: {cut}")
         except Exception as e:  # noqa: BLE001 - a seed without its readme still has its description and topics
             run.fail(f"the readme of {f['name']}", e)
-        return _seed_of(f, readme)
+        return seed
     if host in ("gitlab.com", "codeberg.org", "gitee.com"):
         f = await _other_repo(run, repo)
         run.ran.append(f"seed {f['name']} ({host}): ★{f['stars'] or 0:,}")
@@ -2101,7 +2141,9 @@ async def _seed_name(run, name):
     items, total, cached = await gh_search(run, f"{clean} in:name", "stars", 10)
     _ran_gh(run, f"{clean} in:name", "stars", items, total, cached)
     want = _norm(clean)
-    exact = [f for f in items if _norm(f["name"].rsplit("/", 1)[-1]) == want]
+    # public only: a private exact match was seeded, so _seed_repo refused it
+    # and the registries below were never asked
+    exact = [f for f in items if f.get("public") is True and _norm(f["name"].rsplit("/", 1)[-1]) == want]
     if exact:
         return await _seed_repo(run, exact[0]["url"], exact[0])
     for registry in ("pypi", "npm", "crates"):
@@ -2118,16 +2160,21 @@ async def _seed_name(run, name):
         if repo:
             run.note(f"like={name!r}: no github repository of that name; the {registry} package names {repo}")
             return await _seed_repo(run, repo)
-    if items:
-        run.note(f"like={name!r}: no repository of exactly that name; taken the most starred match, {items[0]['name']}")
-        return await _seed_repo(run, items[0]["url"], items[0])
-    raise _Answer(f"no repository or package named {name!r} found (github search \"{clean} in:name\", pypi, npm, crates)")
+    match = next((f for f in items if f.get("public") is True), None)
+    if match:
+        run.note(f"like={name!r}: no repository of exactly that name; taken the most starred public match, {match['name']}")
+        return await _seed_repo(run, match["url"], match)
+    # the private match is skipped above, which dropped the old hint that owner/repo reaches it (fix review
+    # 2026-12-17); the reply goes to the same login only and never names the repository
+    private = any(f.get("public") is not True and _norm(f["name"].rsplit("/", 1)[-1]) == want for f in items)
+    raise _Answer(f"no repository or package named {name!r} found (github search \"{clean} in:name\", pypi, npm, crates)"
+                  + ("; a non-public repository of that name is used only when given as owner/repo" if private else ""))
 
 
 async def _seed_page(run, url):
     """a project known only by its homepage: the repository the page links,
     else its title and description."""
-    page = await fetch_mod.fetch(run.rt, url, "en", 2_000_000, raw=True)
+    page = await fetch_mod.fetch(run.public_rt, url, "en", 2_000_000, raw=True)
     if page.error:
         raise _Answer(f"its page could not be read: {page.error}")
     # extract gives (links, total, malformed): two names raised ValueError on every homepage (review 2026-12-01)
@@ -2159,7 +2206,7 @@ async def read_seed(run, like):
         return await _seed_name(run, like)
     repo = repo_url(url)
     if repo:
-        return await _seed_repo(run, repo)
+        return await _seed_repo(run, repo, direct=True)
     for rx, registry in _PACKAGE_PAGES:
         m = rx.match(url)
         if m:
@@ -2494,7 +2541,7 @@ async def _resolve(run, merged, profiles):
             context = {t: w for t, w in (union(profiles) | {t: 1.0 for t in _tokens(m.description)}).items()
                        if t not in own}
             for f in items:
-                if _norm(f["name"].rsplit("/", 1)[-1]) != _norm(term):
+                if f.get("public") is not True or _norm(f["name"].rsplit("/", 1)[-1]) != _norm(term):
                     continue
                 rel = relevance(context, words_of(f["name"], f["description"], f["topics"]))
                 if rel is not None and rel >= RESOLVE_MIN:
@@ -2521,7 +2568,7 @@ async def _enrich(run, merged, profiles):
     todo = []
     fits = _has("name", "url", "topics")
     for m in gh:
-        hit = await _cache_get(run, _ghrepo_key(_repo_path(m.url)), fits)
+        hit = await _cache_get(run, _ghrepo_key(run, _repo_path(m.url)), fits)
         if hit is not None:
             facts[m.key] = hit
         else:
@@ -2535,14 +2582,14 @@ async def _enrich(run, merged, profiles):
             break
         for key, f in found.items():
             facts[key] = f
-            await _cache_put(run, _ghrepo_key(key.removeprefix("https://github.com/")), f)
+            await _cache_put(run, _ghrepo_key(run, key.removeprefix("https://github.com/")), f)
     missing = [m for m in todo if m.key not in facts]
     cap = ENRICH_REST[run.signed_in]
     if missing:
         if len(missing) > cap:
             run.note(f"github: {len(missing)} repositories were not in the batch answer (renamed, moved or gone); "
                      f"{cap} looked up one by one (ENRICH_REST), the rest keep what their sources said")
-        headers = await github.headers(run.rt.config)
+        headers = await _gh_headers(run)
         for m in missing[:cap]:
             try:
                 data = await _api(run, f"https://api.github.com/repos/{quote(_repo_path(m.url), safe='/')}", headers=headers,
@@ -2551,7 +2598,7 @@ async def _enrich(run, merged, profiles):
                 if not f["name"] or not f["url"]:
                     raise _Answer("github answered without the repository")
                 facts[m.key] = f
-                await _cache_put(run, _ghrepo_key(_repo_path(m.url)), f)
+                await _cache_put(run, _ghrepo_key(run, _repo_path(m.url)), f)
             except _Answer as e:
                 run.note(f"github {_repo_path(m.url)}: {e}")
             except Exception as e:  # noqa: BLE001 - one repository failing must not lose the rest
@@ -2559,7 +2606,7 @@ async def _enrich(run, merged, profiles):
                 break
     for m in gh:
         f = facts.get(m.key)
-        if f and f.get("url"):
+        if f and f.get("public") is True and f.get("url"):
             _absorb(m, _from_facts(f, m.sources[0], "", m.rank, m.vouch))
     if len(other) > ENRICH_OTHER:
         run.note(f"{len(other)} gitlab, codeberg or gitee repositories came without stars; {ENRICH_OTHER} looked up (ENRICH_OTHER)")
@@ -2589,7 +2636,7 @@ async def _gh_batch(run, chunk):
     return {_key(f["url"]): f for f in items if f.get("url")}
 
 
-_GQL_FIELDS = ("nameWithOwner url description stargazerCount forkCount pushedAt isArchived isFork homepageUrl "
+_GQL_FIELDS = ("nameWithOwner url description visibility isPrivate stargazerCount forkCount pushedAt isArchived isFork homepageUrl "
                "primaryLanguage { name } licenseInfo { spdxId } repositoryTopics(first: 20) { nodes { topic { name } } }")
 
 
@@ -2601,7 +2648,7 @@ async def _gh_graphql(run, chunk):
         owner, name = _repo_path(m.url).split("/", 1)
         parts.append(f"r{i}: repository(owner: {json.dumps(owner)}, name: {json.dumps(name)}) {{ ...f }}")
     q = "query { " + " ".join(parts) + " } fragment f on Repository { " + _GQL_FIELDS + " }"
-    headers = await github.headers(run.rt.config)
+    headers = await _gh_headers(run)
     data = await _api(run, "https://api.github.com/graphql", method="POST", json_body={"query": q}, headers=headers, gh=True)
     nodes = _obj(_obj(data).get("data"))
     out = {}
@@ -2810,7 +2857,9 @@ async def _find(rt, query, like, langs, kinds, max_results):
     texts = texts_of(query, langs, notes)
     run = _Run(rt)
     run.notes.extend(notes)
-    key = _ck("reply", query, like, texts, sorted(sources), sorted(named), max_results)
+    # before the key: the reply's cache scope is the login its github calls are sent with
+    run.login = await github.token(rt.config)
+    key = _github_key(run, "reply", query, like, texts, sorted(sources), sorted(named), max_results)
     hit = await _cache_get(run, key, lambda v: isinstance(v, dict))
     if hit is not None:
         try:
@@ -2818,7 +2867,6 @@ async def _find(rt, query, like, langs, kinds, max_results):
         except ValueError:
             pass  # a cache entry of an older shape: asked again
 
-    run.signed_in = bool(await github.token(rt.config))
     if not run.signed_in and sources & {"github", "awesome", "alternativeto", "showhn"}:
         run.note("github: anonymous (no github cli login): 10 searches a minute and no graphql; `gh auth login` makes "
                  "it 30 and the lookups faster")
@@ -2923,11 +2971,8 @@ def _plan(run, seed, texts, sources, named, explicit, profiles):
     alternative" and the seed's own words; for a query the query by stars,
     by recent pushes, and once more without its first word when thin."""
     jobs = []
+    direct = bool(texts)
     if seed is not None:
-        jobs.append(("the seed's readme", _seed_readme_peers(run, seed)))
-        derived = " ".join(seed.words[:3])
-        if not texts and derived:
-            texts = [(script_lang(derived), derived)]
         specific, platforms = _specific_topics(seed)
         if "github" in sources:
             if specific:
@@ -2940,6 +2985,14 @@ def _plan(run, seed, texts, sources, named, explicit, profiles):
                     jobs.append((f"github {q}", _src_github(run, q, "stars", GITHUB_PER_QUERY, f"github {q} by stars", 1.05)))
             jobs.append((f"github {seed.short} alternative", _src_github(
                 run, f"{seed.short} alternative", None, 20, f'github search "{seed.short} alternative"', 1.1)))
+        # the remaining sources share their queries and caches across GitHub logins.
+        if not seed.public:
+            seed = None
+    if seed is not None:
+        jobs.append(("the seed's readme", _seed_readme_peers(run, seed)))
+        derived = " ".join(seed.words[:3])
+        if not texts and derived:
+            texts = [(script_lang(derived), derived)]
         if "alternativeto" in sources:
             jobs.append(("alternativeto", _src_alternativeto(run, seed=seed)))
         if "awesome" in sources:
@@ -2953,10 +3006,10 @@ def _plan(run, seed, texts, sources, named, explicit, profiles):
         if "github" in sources and text not in asked:
             asked.add(text)
             jobs.append((f'github "{text}"', _src_github(run, text, "stars", GITHUB_PER_QUERY, f'github search "{text}" by stars',
-                                                         1.0, relax=i == 0 and seed is None)))
+                                                         1.0, relax=i == 0 and seed is None, direct=direct)))
             if i == 0 and seed is None:
                 jobs.append((f'github "{text}" recent', _src_github(run, text, "updated", GITHUB_RECENT,
-                                                                    f'github search "{text}" by recent pushes', 0.8)))
+                                                                    f'github search "{text}" by recent pushes', 0.8, direct=direct)))
         # the "code" set without github, which is asked directly above;
         # gitee for a language whose set has it (zh), or when named in kinds
         code = [e for e in search_mod.pick_engines(run.rt.config, lang, ["code"]) if e != "github" and e in sources]

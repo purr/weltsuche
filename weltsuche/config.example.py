@@ -397,10 +397,10 @@ SITE_GAP_S = 15.0
 # filter.
 SAFE_SEARCH = "moderate"
 
-# the github login the github engines use. "gh" borrows the github cli's
-# login (`gh auth token`, read once per process, kept in memory, sent to
-# api.github.com only): 30 searches a minute and code search. "none" stays
-# anonymous: 10 a minute, no code search.
+# "gh" uses the GitHub CLI login for named GitHub engines, direct GitHub
+# fetches, repo and find_projects. the token stays in memory and goes only
+# to api.github.com. automatic catalog searches, extra queries and pages
+# chosen by search stay anonymous. "none" disables the login everywhere.
 GITHUB_AUTH = "gh"
 
 # results returned per search after merging engines, and how many each engine
@@ -420,6 +420,9 @@ SEARCH_ENGINE_DEADLINE_S = 60
 # search_many calls (2026-11-27 to 11-30), and 88% of engine time was spent
 # waiting for turns
 SEARCH_QUEUE_GRACE_S = 6
+# When independent web engines have filled a simple search, wait this
+# many seconds for slower providers before returning. 0 waits for all.
+SEARCH_FAST_GRACE_S = 0.35
 
 # the same for an onion engine (the "onion" set), which answers through tor:
 # its requests cross two circuits, and on first use tor itself downloads
@@ -466,6 +469,9 @@ SEARCH_ESCALATION = ["browser", "deep", "searxng"]
 SEARCH_ESCALATION_GLOBAL_INDEX = True
 # the most searxng instances one search asks, one after the other
 SEARXNG_MAX_INSTANCES = 3
+# Optional private SearXNG JSON endpoint at http://127.0.0.1:PORT/search.
+# Set its port to add it alongside ordinary web engines. 0 disables it.
+LOCAL_SEARXNG_PORT = 0
 
 
 # ===========================================================================
@@ -547,6 +553,18 @@ CACHE_TTL_S = 86400
 # go first, checked at start and while running. every weltsuche process
 # sharing the data directory keeps to it. nothing is deleted by age alone.
 CACHE_MAX_MB = 200
+
+# Public documentation only. Each directory maps to (format, language,
+# distinctive query words). "pages" indexes direct reads without looking
+# for a publisher index. Use {} to turn off collection and lookup.
+LOCAL_SOURCES = {
+    "https://docs.python.org/3/": ("sphinx", "en", ["python", "asyncio", "pathlib", "functools"]),
+    "https://numpy.org/doc/stable/": ("sphinx", "en", ["numpy", "ndarray"]),
+    "https://docs.pytest.org/en/stable/": ("sphinx", "en", ["pytest", "monkeypatch"]),
+}
+# The full text database is separate from cached publisher indexes.
+LOCAL_INDEX_MB = 64
+LOCAL_INDEX_DAYS = 30
 
 # room weltsuche leaves free on the drive of its data folder, in mb: below it
 # the cache stores nothing, the browser does not start and its install does
@@ -634,9 +652,10 @@ FETCH_MAX_BYTES = 32_000_000
 # mb.
 PDF_MAX_BYTES = 2_000_000_000
 
-# the most page reads one weltsuche process runs at once; more wait their
-# turn, and past four times this many waiting a new read is refused for a
-# while. a client gone wrong cannot open hundreds of loads.
+# maximum active page reads per process, including cleanup. once active
+# and queued reads together reach four times this limit, new reads are
+# refused until some finish. a queued read waits while a read would still
+# have TIMEOUT_S (at most a quarter of FETCH_DEADLINE_S) left, then is refused.
 PAGES_IN_FLIGHT = 8
 
 # a page that cannot be read directly (bot wall, 403, 401, 451, 999,

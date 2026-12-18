@@ -106,6 +106,24 @@ def test_sessions_ignore_environment_proxies_and_speak_http_only():
     assert s.curl_options[CurlOpt.PROTOCOLS_STR] == "http,https"
 
 
+def test_http_json_does_not_depend_on_the_optional_curl_decoder(monkeypatch, tmp_path):
+    def forbidden(*args, **kwargs):
+        pytest.fail("the optional curl decoder received an external response")
+
+    monkeypatch.setattr("curl_cffi.requests.models.loads", forbidden, raising=False)
+    session = net.Http(config(), None, tmp_path).session("api")
+    for charset in ("utf-8", "utf-16", "iso-8859-1"):
+        response = session.response_class()
+        response.headers["Content-Type"] = f"application/json; charset={charset}"
+        response.content = '{"value":"café"}'.encode(charset)
+        assert response.json() == {"value": "café"}
+    for malformed in (b'{"number":NaN}', b"[" * 5000 + b"]" * 5000):
+        response = session.response_class()
+        response.content = malformed
+        with pytest.raises(ValueError):
+            response.json()
+
+
 def test_accept_language_takes_letters_and_hyphens_only():
     assert net.accept_language("e\nn") == "en-US,en;q=0.9"
     assert net.accept_language("zh-TW\r\nX-Evil: 1").startswith("zh-twx-evil")
@@ -275,6 +293,19 @@ def test_a_303_after_a_post_is_followed_as_a_get_without_its_body(dns, tmp_path)
     assert (first.method, first.data, first.params) == ("POST", "a=1", {"p": "1"})
     assert (second.method, second.url, second.data, second.json, second.params) == ("GET", "https://e.example/done", None, None, None)
     assert "Content-Type" not in second.headers and resp.text == "<p>done</p>"
+
+
+@pytest.mark.parametrize("header", ["Authorization", "aUthorIZation", "X-Api-Key", "Cookie", None])
+def test_html_followups_keep_credentials_at_their_origin(dns, tmp_path, header):
+    http = net.Http(config(), None, tmp_path)
+    page = b'<html><head><meta http-equiv="refresh" content="0; url=https://other.example/b"></head></html>'
+    sent = scripted(http, "x", [Answer(200, body=page), Answer(200)])
+    run(http.request("x", "GET", "https://api.example/a", extra_headers={header: "test"} if header else {},
+                     cookies=None if header else {"s": "demo"}, **{**QUIET, "pay_tolls": True}))
+    if header:
+        assert [r.url for r in sent] == ["https://api.example/a"]
+    else:
+        assert len(sent) == 2 and sent[1].cookies is None
 
 
 def test_credentials_stay_with_their_origin(dns, tmp_path):

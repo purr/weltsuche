@@ -1,18 +1,37 @@
 # weltsuche
 
-web search and page reading for claude code: dozens of engines in every
-language, pages read past bot walls, and papers, files, code and maps, in
-one plugin with no api key.
+multilingual search and page reading for local MCP clients and the terminal.
+search public websites, papers, files, repositories and maps. search saved
+documentation offline. the default sources need no API key.
+
+## run from a checkout
 
 ```sh
 git clone https://github.com/purr/weltsuche
+cd weltsuche
+uv run --frozen weltsuche serve
+```
+
+the server offers all 20 tools over stdio by default. `--compact` is optional
+for clients that only need `search`, `fetch` and `engines_status`.
+see [client setup](docs/install.md#stdio-clients) for a working configuration
+(`mcpServers` json and Codex).
+
+ordinary searches start with web engines. you can also connect
+[your own SearXNG](docs/reference.md#private-searxng) or
+[search saved pages](docs/reference.md#local-search) offline with Turso.
+
+## Claude Code plugin
+
+run these commands from the parent of the checkout.
+
+```sh
 claude plugin marketplace add ./weltsuche
 claude plugin install weltsuche@weltsuche
 claude mcp list   # builds its environment once, about 15 s
 ```
 
-needs claude code, [uv](https://docs.astral.sh/uv/) and git. the details,
-the plain mcp server and the terminal commands: [docs/install.md](docs/install.md).
+the plugin needs Claude Code, [uv](https://docs.astral.sh/uv/) and git.
 
 ## what it does
 
@@ -31,10 +50,10 @@ the plain mcp server and the terminal commands: [docs/install.md](docs/install.m
   inside of any repository or package, places, routes and flights, and the
   api calls a page makes.
 
-claude writes the queries in the languages worth asking; weltsuche never
-translates. a session hook and the server's instructions tell claude to
-search before answering from memory and to look for an existing project
-before writing code for a job others have solved.
+the client chooses the query languages. weltsuche does no translation.
+the server's instructions, and in Claude Code the plugin's session hook,
+tell the client to search before answering from memory and to look for an
+existing project before writing code for a job others have solved.
 
 ## against bot walls
 
@@ -85,7 +104,10 @@ calls for the rest. every parameter and failure: [docs/reference.md](docs/refere
 
 ## safety and privacy
 
-- every tool reads, except `download`, which saves files into the folder
+- `inspect` can save a network capture and cookies on disk and prune older
+  captures. treat the data directory as private. ordinary reads can cache
+  content and index text under the public directories in `LOCAL_SOURCES`.
+- `download` saves files into the folder
   the model picks on this machine (else `~/Downloads/weltsuche`) and never
   opens or runs them (with `action` remove and `delete_files` it deletes a
   download's own files and nothing else in its folder), and `browse`, whose
@@ -103,9 +125,10 @@ calls for the rest. every parameter and failure: [docs/reference.md](docs/refere
   in the browser.
 - one client that behaves like one person: spacing per engine and site,
   rests after a refusal, no captcha solving, no proxies.
-- the jina reader and the archives see a url only when it holds no login,
-  secret parameter or token. drop `"jina"` from `FETCH_RESCUE` to keep every
-  read between you and the site.
+- to disable automatic requests to the jina reader and web archives, remove
+  `"jina"`, `"wayback"` and `"archive_today"` from `FETCH_RESCUE`. signed-in
+  GitHub reads keep paths out of these services by default, including files
+  opened through a PDF viewer.
 - onion results pass ahmia's abuse list and a filter for child sexual abuse
   material.
 

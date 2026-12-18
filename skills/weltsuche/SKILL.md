@@ -1,12 +1,22 @@
 ---
 name: weltsuche
-description: deep multilingual research with the weltsuche mcp tools for web, code, shop, news, medical, legal and paper search with pages read (search, fetch, links, paper), documents on web servers (find_files, links with depth), a site's own search, dorks and autocomplete (site_search, dork_search, suggest), repositories and projects (repo, find_projects), maps, routes and flights, raw api requests and a page's api calls (http_request, inspect), next to WebSearch, WebFetch and gh. use it first, before WebSearch and before answering from memory, when a task depends on facts outside this repository - a product, price, flight, place, hardware, medicine, science, what people report, a library's current api, a dependency's error message, a cve, a datasheet or manual, an old version of a page, an obscure forum post or repo - and when the user says research, look up, google, find, compare, names another country or language, and before writing code for a job others have solved (a parser, a file format, an api client). not when the repository, its docs or the installed packages answer it.
+description: deep multilingual research with the weltsuche mcp tools for web, code, docs, shop, news, medical, legal and paper search with pages read (search, fetch, paper), documents on web servers (find_files, links), a site's own search, dorks and autocomplete (site_search, dork_search, suggest), repositories and projects (repo, find_projects), maps, routes and flights, a page's api calls (http_request, inspect). use it first, before WebSearch and before answering from memory, when a task depends on facts outside this repository - a product, price, flight, place, hardware, medicine, science, what people report, a library's current api, a dependency's error message, a cve, a datasheet or manual, an old version of a page, an obscure forum post or repo - and when the user says research, look up, google, find, compare, names another country or language, and before writing code for a job others have solved (a parser, a file format, an api client). not when the repository, its docs or the installed packages answer it.
 ---
 
 # weltsuche
 
-weltsuche gives you a search engine of your own: many engines in every
-language, dorks, and page reading that does not take no for an answer.
+check which MCP tools the client exposes. the default server has 20 tools.
+the optional compact mode offers `search`, `fetch` and `engines_status`.
+use the live schema.
+
+- omit `engines` for ordinary web search. when a private SearXNG is
+  configured, `engines=["searxng_local"]` asks that server alone for web results.
+- for a documentation lookup, try `{"queries":[{"query":"numpy.reshape","engines":["docs"]}],"read":0}`.
+  the publisher indexes are searched locally. check the reported age.
+- for offline work use `engines=["local"]` alone on every query. an empty
+  local index says nothing about what exists online.
+- for a known catalog pass its host in `sites`. for other sites use
+  `site_search` when available. keep private URLs and tokens out of searches.
 
 - `search`: up to 8 searches in one call across many engines at once
   (google through startpage and on its own, ecosia, duckduckgo, brave,

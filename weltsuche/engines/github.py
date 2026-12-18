@@ -11,6 +11,9 @@ this makes the same login serve weltsuche.
 """
 
 import asyncio
+import contextlib
+import contextvars
+import hashlib
 import logging
 import shutil
 import time
@@ -42,6 +45,23 @@ TOKEN_RECHECK_S = 300
 
 _token = {}
 _token_locks = weakref.WeakKeyDictionary()
+_login = contextvars.ContextVar("github_login", default=None)
+
+
+@contextlib.contextmanager
+def pinned(login):
+    """keep a request and its child tasks on the login that selected their cache key."""
+    reset = _login.set(login)
+    try:
+        yield
+    finally:
+        _login.reset(reset)
+
+
+def reject(login):
+    # a late 401 for a previous account must leave the new one alone.
+    if login and _token.get("value") == login:
+        _token.clear()
 
 
 # how long `gh auth token` may take before weltsuche searches anonymously
@@ -74,26 +94,45 @@ async def read_gh_token():
     return out.decode(errors="replace").strip()
 
 
-async def token(config):
-    """the github token to send, "" for anonymous. read once per process,
-    and again every TOKEN_RECHECK_S while there is none."""
-    def due():
-        stale = not _token.get("value") and time.monotonic() - _token.get("at", 0.0) > TOKEN_RECHECK_S
-        return "value" not in _token or stale
+def current(config):
+    """the known login, "" for anonymous or None while a CLI lookup is due."""
+    if config.GITHUB_AUTH != "gh":
+        return ""
+    if (login := _login.get()) is not None:
+        return login
+    if _token.get("value") or time.monotonic() - _token.get("at", 0.0) <= TOKEN_RECHECK_S:
+        return _token.get("value")
+    return None
 
-    if due():
+
+async def token(config):
+    """read the CLI login once per process, retrying a missing login after five minutes."""
+    login = current(config)
+    if login is None:
         # one read at a time: concurrent first calls each started `gh auth
         # token` (review 2026-11-25). a lock per event loop, since one bound to
         # a finished loop raises on the next
         lock = _token_locks.setdefault(asyncio.get_running_loop(), asyncio.Lock())
         async with lock:
-            if due():
-                _token["value"] = await read_gh_token() if config.GITHUB_AUTH == "gh" else ""
+            login = current(config)
+            if login is None:
+                login = await read_gh_token()
+                _token["value"] = login
                 _token["at"] = time.monotonic()
-    return _token["value"]
+    return login
 
 
-def _raise_for(resp, signed_in):
+def cache_scope(login):
+    """the cache scope of a github answer asked with `login` (the token sent,
+    "" anonymous): one scope per login, named by a short sha256 of the token,
+    never the token itself. engines, fetch and find_projects all take it from
+    here, so their scopes cannot disagree."""
+    # "member-v1" only said some login was sent: after a gh account switch the
+    # shared disk cache served the previous account's private answers
+    return "member-v2-" + hashlib.sha256(login.encode()).hexdigest()[:16] if login else "public-v2"
+
+
+def _raise_for(resp, login):
     """github's refusals: a rate limit (403 or 429 with no requests left or
     a retry-after) rests the engine until github's reset, not for an hour."""
     status = resp.status_code
@@ -102,16 +141,18 @@ def _raise_for(resp, signed_in):
         reset = resp.headers.get("x-ratelimit-reset") or ""
         if retry.isdigit() or resp.headers.get("x-ratelimit-remaining") == "0":
             wait = int(retry) if retry.isdigit() else max(1, int(reset) - int(time.time())) if reset.isdigit() else None
-            raise net.RateLimited(f"github search limit reached ({'signed in' if signed_in else 'anonymous'})", wait)
+            raise net.RateLimited(f"github search limit reached ({'signed in' if login else 'anonymous'})", wait)
         if status == 403:
             # a secondary rate limit, which github asks to wait out for a
             # minute at least; parked for an hour as a block, it was not
             raise net.RateLimited("github refused (http 403): a secondary rate limit", 60)
     if status == 401:
-        # forget the token so the next call, after the breaker's rest, reads
-        # gh's login again instead of resending the rejected one
-        _token.clear()
-        raise net.Blocked("github rejected the gh login (http 401); run gh auth refresh")
+        # forget the token so the next call reads gh's login again instead of
+        # resending the rejected one. NeedsLogin rests no breaker: as
+        # net.Blocked a stale login's 401 rested the shared github engine for
+        # an hour, for the next login and anonymous searches too (review 2026-12-17)
+        reject(login)
+        raise NeedsLogin("github rejected the gh login (http 401); run gh auth refresh")
     if status == 422:
         try:
             said = resp.json()
@@ -126,24 +167,26 @@ def _raise_for(resp, signed_in):
 async def headers(config, accept="application/vnd.github+json"):
     """the headers of a request to api.github.com, and to nowhere else:
     signed in when a login is available."""
-    auth = await token(config)
+    return _headers(await token(config) if config is not None else "", accept)
+
+
+def _headers(auth, accept):
     out = {"Accept": accept, "X-GitHub-Api-Version": "2022-11-28"}
     if auth:
         out["Authorization"] = f"Bearer {auth}"
     return out
 
 
-async def api(http, engine, path, params, *, accept="application/vnd.github+json", require_login=False):
+async def api(http, engine, path, params, *, accept="application/vnd.github+json", require_login=False, anonymous=False):
     """one github api GET for `engine` (a key of GAP_S, which is also its
     spacing bucket), signed in when possible; the decoded json."""
-    sent = await headers(http.config, accept)
-    signed_in = "Authorization" in sent
-    if require_login and not signed_in:
+    login = "" if anonymous else await token(http.config)
+    if require_login and not login:
         raise NeedsLogin(f"needs a github login: install the github cli and run gh auth login; weltsuche "
                          f"looks for it again within {TOKEN_RECHECK_S // 60} minutes")
     resp = await http.request(NAME, "GET", API + path, lang="en", document=False, check=False, params=params,
-                              extra_headers=sent, bucket=engine, gap=GAP_S[engine][0 if signed_in else 1])
-    _raise_for(resp, signed_in)
+                              extra_headers=_headers(login, accept), bucket=engine, gap=GAP_S[engine][0 if login else 1])
+    _raise_for(resp, login)
     return decode_json(resp)
 
 
@@ -157,11 +200,14 @@ def to_hit(repo):
             "snippet": " · ".join(f for f in facts if f)}
 
 
-async def search(http, query, lang, region, n, params=None):
+async def search(http, query, lang, region, n, params=None, *, public_only=False):
     if (params or {}).get("time"):
         query = f"{query} pushed:>={since_date(params['time']).isoformat()}"
-    data = await api(http, NAME, "/search/repositories", {"q": query, "per_page": n})
+    data = await api(http, NAME, "/search/repositories", {"q": query, "per_page": n}, anonymous=public_only)
     with answer_shape():
         # read strictly: an empty answer has its items list too (seen 2026-11-28), so
         # one without it is drift, not "no results"
-        return hits_of(NAME, data["items"], to_hit)
+        items = data["items"]
+        if public_only:
+            items = [r for r in items if r.get("private") is False and r.get("visibility", "public") == "public"]
+        return hits_of(NAME, items, to_hit)

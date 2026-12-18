@@ -337,7 +337,8 @@ def test_graphql_lookup_signed_in(monkeypatch):
         return Resp(200, url=url, data={"data": {
             "r0": {"nameWithOwner": "LGUG2Z/komorebi", "url": "https://github.com/LGUG2Z/komorebi", "description": "A tiling wm",
                    "stargazerCount": 15407, "forkCount": 500, "pushedAt": "2026-11-15T00:00:00Z", "isArchived": False,
-                   "isFork": False, "homepageUrl": "", "primaryLanguage": {"name": "Rust"}, "licenseInfo": {"spdxId": "NOASSERTION"},
+                   "isFork": False, "isPrivate": False, "visibility": "PUBLIC", "homepageUrl": "",
+                   "primaryLanguage": {"name": "Rust"}, "licenseInfo": {"spdxId": "NOASSERTION"},
                    "repositoryTopics": {"nodes": [{"topic": {"name": "tiling-window-manager"}}]}},
             "r1": None}, "errors": [{"type": "NOT_FOUND", "path": ["r1"]}]})
 
@@ -347,13 +348,14 @@ def test_graphql_lookup_signed_in(monkeypatch):
     monkeypatch.setattr(pj, "_http", http)
     monkeypatch.setattr(pj.github, "headers", headers)
     run = pj._Run(fake_rt())
-    run.signed_in = True
+    run.login = "t"
     merged = pj.merge([pj.Cand(name="a", url="https://github.com/lgug2z/komorebi", source="awesome list", why="x"),
                        pj.Cand(name="b", url="https://github.com/a/gone", source="awesome list", why="y")])
     found = asyncio.run(pj._gh_graphql(run, list(merged.values())))
     assert sent["method"] == "POST" and sent["url"] == "https://api.github.com/graphql"
     assert 'r0: repository(owner: "lgug2z", name: "komorebi")' in sent["query"]
     f = found["https://github.com/lgug2z/komorebi"]
+    assert f["public"] and "visibility" in sent["query"] and "isPrivate" in sent["query"]
     assert (f["stars"], f["language"], f["license"], f["topics"]) == (15407, "Rust", "other", ["tiling-window-manager"])
     assert "https://github.com/a/gone" not in found
 
@@ -487,7 +489,7 @@ def _repo(full, stars, desc, topics=(), pushed="2026-10-01T00:00:00Z", lang="Rus
     return {"full_name": full, "html_url": f"https://github.com/{full}", "description": desc, "stargazers_count": stars,
             "forks_count": stars // 20, "pushed_at": pushed, "language": lang,
             "license": {"spdx_id": lic} if lic else None, "topics": list(topics), "homepage": homepage,
-            "archived": False, "fork": False, "default_branch": "main"}
+            "archived": False, "fork": False, "default_branch": "main", "private": False, "visibility": "public"}
 
 
 REPOS = {r["full_name"].lower(): r for r in [
@@ -638,6 +640,272 @@ def fakes(monkeypatch):
     monkeypatch.setattr(pj.search_mod, "search", _search_fake(calls["search"]))
     monkeypatch.setattr(pj.fetch_mod, "fetch_many", _fetch_many)
     return calls
+
+
+def test_github_answers_are_cached_under_the_login_they_were_asked_with(fakes, monkeypatch):
+    rt = fake_rt()
+    rt.config.GITHUB_AUTH = "gh"
+    rt.http = SimpleNamespace(config=rt.config)
+    public = pj.search_mod.with_limits(rt, GITHUB_AUTH="none")
+    asked = []
+
+    async def token(cfg):
+        return "placeholder" if cfg.GITHUB_AUTH == "gh" else ""
+
+    async def api(http, engine, path, params, *, anonymous=False):
+        asked.append("public" if anonymous else "member")
+        return {"items": [_repo("a/tool", 10, asked[-1])]}
+
+    monkeypatch.setattr(pj.github, "token", token)
+    monkeypatch.setattr(pj.github, "api", api)
+    member = asyncio.run(pj.find_projects(rt, "tool", kinds=["github"]))
+    assert not member.cached and member.projects[0].description == "member"
+    signed = asyncio.run(pj.find_projects(rt, "tool", kinds=["github"]))
+    assert signed.cached and signed.projects[0].description == "member"
+    anon = asyncio.run(pj.find_projects(public, "tool", kinds=["github"]))
+    assert not anon.cached and anon.projects[0].description == "public"
+    assert asyncio.run(pj.find_projects(public, "tool", kinds=["github"])).cached
+    run = pj._Run(rt)
+    run.login = "placeholder"
+    assert asyncio.run(pj.gh_repo(run, "a/tool"))["description"] == "member"
+    assert asyncio.run(pj.gh_repo(pj._Run(rt), "a/tool"))["description"] == "public"
+    # the second find of each scope came from the cache
+    assert asked == ["member", "member", "public", "public", "member", "public"]
+    assert "member" not in str({k: v for k, v in rt.cache.data.items() if "member-v2-4097889236a2af26" not in k})
+
+
+def test_github_answers_of_one_account_are_not_served_to_another(fakes, monkeypatch):
+    # one "member-v1" scope for every login: after a gh account switch the old account's private repos came back
+    rt = fake_rt()
+    rt.config.GITHUB_AUTH = "gh"
+    rt.http = SimpleNamespace(config=rt.config)
+    login = {"value": "placeholder-a"}
+    asked = []
+
+    async def token(cfg):
+        return login["value"]
+
+    async def api(http, engine, path, params, *, anonymous=False):
+        asked.append(login["value"])
+        return {"items": [_repo("a/tool", 10, "asked as " + login["value"])]}
+
+    monkeypatch.setattr(pj.github, "token", token)
+    monkeypatch.setattr(pj.github, "api", api)
+    first = asyncio.run(pj.find_projects(rt, "tool", kinds=["github"]))
+    assert not first.cached and first.projects[0].description == "asked as placeholder-a"
+    login["value"] = "placeholder-b"
+    second = asyncio.run(pj.find_projects(rt, "tool", kinds=["github"]))
+    assert not second.cached and second.projects[0].description == "asked as placeholder-b"
+    login["value"] = "placeholder-a"
+    assert asyncio.run(pj.find_projects(rt, "tool", kinds=["github"])).cached
+    assert asked == ["placeholder-a", "placeholder-a", "placeholder-b", "placeholder-b"]
+    run = pj._Run(rt)
+    run.login = "placeholder-a"
+    other = pj._Run(rt)
+    other.login = "placeholder-b"
+    assert pj._github_key(run, "x") == pj._github_key(run, "x") != pj._github_key(other, "x")
+    assert pj._github_key(run, "x").endswith('"member-v2-d76428f6be8afb32"]')
+    assert "placeholder" not in repr(list(rt.cache.data)) + pj._github_key(run, "x")
+
+
+def test_project_search_and_enrichment_keep_the_login_of_the_reply_key(monkeypatch):
+    rt = fake_rt()
+    rt.config.GITHUB_AUTH = "gh"
+    login = {"value": "placeholder-a"}
+    monkeypatch.setattr(pj.github, "_token", login)
+    sent = []
+
+    async def lookup(key, ttl):
+        login["value"] = "placeholder-b"
+        return rt.cache.data.get(key)
+
+    async def request(session, method, url, *, extra_headers, **kw):
+        path = urlsplit(url).path
+        if "npmjs.org" in url:
+            return await _http_fake([])(None, url)
+        sent.append((path, extra_headers.get("Authorization")))
+        if path == "/search/repositories":
+            return Resp(url=url, data={"items": []})
+        if path == "/graphql":
+            return Resp(url=url, data={"data": {"r0": None}})
+        return Resp(url=url, data=_repo("x/tiling-wm-js", 10, "tiling"))
+
+    monkeypatch.setattr(rt.cache, "get", lookup)
+    rt.http = SimpleNamespace(config=rt.config, request=request)
+    reply = asyncio.run(pj.find_projects(rt, "tiling", kinds=["github", "npm"]))
+    assert reply.projects and reply.projects[0].stars == 10
+    assert {path for path, _ in sent} == {"/search/repositories", "/graphql", "/repos/x/tiling-wm-js"}
+    assert {auth for _, auth in sent} == {"Bearer placeholder-a"}
+    assert asyncio.run(pj.github.token(rt.config)) == "placeholder-b"
+
+
+@pytest.mark.parametrize("visibility", [{"private": True}, {"private": False, "visibility": "internal"}, {}])
+def test_nonpublic_github_seed_stays_out_of_public_sources_and_their_caches(fakes, monkeypatch, visibility):
+    rt = fake_rt()
+    repo = {"full_name": "org/hidden", "html_url": "https://github.com/org/hidden", "description": "classified widgets",
+            "topics": ["unlisted"], **visibility}
+    monkeypatch.setitem(REPOS, "org/hidden", repo)
+
+    async def token(cfg):
+        return "placeholder"
+
+    monkeypatch.setattr(pj.github, "token", token)
+    reply = asyncio.run(pj.find_projects(rt, None, like="org/hidden"))
+    assert reply.seed and reply.seed.description == "classified widgets"
+    assert not fakes["http"] and not fakes["search"]
+    assert any("public" in n for n in reply.notes)
+    shared = [k for k in rt.cache.data if "member-" not in k]
+    assert not any(word in repr(shared) for word in ("hidden", "classified", "unlisted"))
+
+    asyncio.run(pj.find_projects(rt, "tiling", like="org/hidden", kinds=["npm", "reddit"]))
+    assert pj._ck("npm", "tiling") in rt.cache.data
+    assert [q[0] for q in fakes["search"]] == ["tiling"]
+
+
+def test_bare_name_prefers_an_exact_public_match_to_a_more_starred_private_one(fakes, monkeypatch):
+    monkeypatch.setitem(REPOS, "demo/i3", _repo("demo/i3", 99999, "classified") | {"private": True})
+    reply = asyncio.run(pj.find_projects(fake_rt(), None, like="i3", kinds=["repos"]))
+    assert reply.seed and reply.seed.name == "i3/i3"
+
+
+async def _token_of_alice(cfg):
+    return "token-of-alice"
+
+
+def _sent(fakes):
+    """every github query, url and web search the fakes were sent, as one string."""
+    return repr(fakes)
+
+
+def test_bare_name_whose_only_exact_match_is_private_goes_on_to_the_registries(fakes, monkeypatch):
+    # signed in, the private exact match was seeded, _seed_repo refused it and the registries were never asked
+    monkeypatch.setattr(pj.github, "token", _token_of_alice)
+    monkeypatch.setitem(REPOS, "hidden-org/zzuniqtool", _repo("hidden-org/zzuniqtool", 5, "classified") | {"private": True})
+    monkeypatch.setitem(REPOS, "pub/zzuniqtool-src", _repo("pub/zzuniqtool-src", 50, "a public widget toolkit"))
+    fake = pj._http
+
+    async def http(run, url, **kw):
+        if url == "https://registry.npmjs.org/zzuniqtool/latest":
+            return Resp(200, url=url, data={"repository": "git+https://github.com/pub/zzuniqtool-src.git"})
+        return await fake(run, url, **kw)
+
+    monkeypatch.setattr(pj, "_http", http)
+    rt = fake_rt()
+    reply = asyncio.run(pj.find_projects(rt, None, like="zzuniqtool", kinds=["repos"]))
+    assert reply.seed and reply.seed.name == "pub/zzuniqtool-src", (reply.error, reply.notes)
+    assert "https://pypi.org/pypi/zzuniqtool/json" in fakes["http"]
+    # the private repository's name went nowhere after the name search that found it
+    assert "hidden-org" not in _sent(fakes) + reply_json(reply)
+
+
+def test_a_name_only_a_private_repository_holds_says_owner_repo_reaches_it(fakes, monkeypatch):
+    # skipping the private match dropped the hint that owner/repo requests it directly (fix review 2026-12-17)
+    monkeypatch.setattr(pj.github, "token", _token_of_alice)
+    monkeypatch.setitem(REPOS, "hidden-org/zzlonetool", _repo("hidden-org/zzlonetool", 5, "classified") | {"private": True})
+    reply = asyncio.run(pj.find_projects(fake_rt(), None, like="zzlonetool", kinds=["repos"]))
+    assert not reply.seed and "given as owner/repo" in reply.error, (reply.error, reply.notes)
+    assert "hidden-org" not in reply_json(reply)
+
+
+def test_bare_name_without_an_exact_match_falls_back_to_a_public_one(fakes, monkeypatch):
+    monkeypatch.setattr(pj.github, "token", _token_of_alice)
+    real = pj.github.api
+
+    async def api(http, engine, path, params, **kw):
+        data = await real(http, engine, path, params, **kw)
+        if params["q"] == "zzwidget in:name":
+            return {"total_count": 2, "items": [_repo("hidden-org/zzwidget-pro", 900, "classified") | {"private": True},
+                                                _repo("pub/zzwidget-lite", 10, "a public widget")]}
+        return data
+
+    monkeypatch.setattr(pj.github, "api", api)
+    monkeypatch.setitem(REPOS, "pub/zzwidget-lite", _repo("pub/zzwidget-lite", 10, "a public widget"))
+    reply = asyncio.run(pj.find_projects(fake_rt(), None, like="zzwidget", kinds=["repos"]))
+    assert reply.seed and reply.seed.name == "pub/zzwidget-lite", (reply.error, reply.notes)
+    assert "hidden-org" not in _sent(fakes) + reply_json(reply)
+
+
+def test_private_repositories_from_seed_searches_stay_out(fakes, monkeypatch):
+    # the seed's topic and "<name> alternative" searches are not the user's own words: public results only
+    monkeypatch.setattr(pj.github, "token", _token_of_alice)
+    real = pj.github.api
+
+    async def api(http, engine, path, params, **kw):
+        data = await real(http, engine, path, params, **kw)
+        if params["q"] == "glazewm alternative":
+            return {"total_count": 1, "items": [_repo("hidden-org/glaze-clone", 900, "a tiling window manager for windows",
+                                                      ["tiling-window-manager"]) | {"private": True}]}
+        return data
+
+    monkeypatch.setattr(pj.github, "api", api)
+    rt = fake_rt()
+    reply = asyncio.run(pj.find_projects(rt, None, like="glzr-io/glazewm"))
+    assert "glazewm alternative" in fakes["github"] and reply.projects
+    assert "hidden-org" not in reply_json(reply) + _sent(fakes)
+    assert "hidden-org" not in repr({k: v for k, v in rt.cache.data.items() if "member-" not in k})
+
+
+def test_private_awesome_lists_are_not_read(fakes, monkeypatch):
+    monkeypatch.setattr(pj.github, "token", _token_of_alice)
+    real = pj.github.api
+
+    async def api(http, engine, path, params, **kw):
+        data = await real(http, engine, path, params, **kw)
+        if params["q"].startswith("awesome"):
+            # named after a word of the query and the most starred: it would be read first
+            hidden = _repo("hidden-org/awesome-tiling", 90000, "a curated list", ["awesome-list"]) | {"private": True}
+            data = {"total_count": data["total_count"] + 1, "items": [hidden, *data["items"]]}
+        return data
+
+    monkeypatch.setattr(pj.github, "api", api)
+    rt = fake_rt()
+    reply = asyncio.run(pj.find_projects(rt, "tiling window manager windows", kinds=["awesome"]))
+    assert reply.lists == ["https://github.com/0PandaDEV/awesome-windows"], reply.notes
+    assert "hidden-org" not in reply_json(reply) + _sent(fakes)
+
+
+def test_names_are_not_resolved_to_a_private_namesake(fakes, monkeypatch):
+    # alternativeto's "Hyprland" is looked up by name; the private namesake is more starred and on topic
+    monkeypatch.setattr(pj.github, "token", _token_of_alice)
+    monkeypatch.setitem(REPOS, "hidden-org/hyprland", _repo("hidden-org/Hyprland", 99999, "a tiling window manager and "
+                                                            "wayland compositor", ["tiling-window-manager"]) | {"private": True})
+    rt = fake_rt()
+    reply = asyncio.run(pj.find_projects(rt, None, like="glzr-io/glazewm", kinds=["alternativeto"]))
+    assert any(q.endswith(" in:name") and "hyprland" in q.lower() for q in fakes["github"]), fakes["github"]
+    assert "hyprwm/Hyprland" in [p.name for p in reply.projects]
+    assert "hidden-org" not in reply_json(reply) + _sent(fakes)
+
+
+def test_external_links_cannot_select_private_github_metadata(fakes, monkeypatch):
+    rt = fake_rt()
+    rt.config.GITHUB_AUTH = "gh"
+    monkeypatch.setitem(REPOS, "x/tiling-wm-js", _repo("x/tiling-wm-js", 19, "classified") | {"private": True})
+
+    async def token(cfg):
+        return "placeholder" if cfg.GITHUB_AUTH == "gh" else ""
+
+    async def fetch(rt, url, *args, **kw):
+        return FetchReply(url=url, text='<a href="https://github.com/x/tiling-wm-js">source</a>',
+                          chars_total=51, offset=0, chars_returned=51, truncated=False)
+
+    monkeypatch.setattr(pj.github, "token", token)
+    monkeypatch.setattr(pj.fetch_mod, "fetch", fetch)
+    linked = asyncio.run(pj.find_projects(rt, None, like="https://example.org/", kinds=["npm"]))
+    assert linked.seed is None and "classified" not in reply_json(linked)
+    package = asyncio.run(pj.find_projects(rt, "tiling", kinds=["npm"]))
+    assert package.projects and "classified" not in reply_json(package)
+    direct = asyncio.run(pj.find_projects(rt, None, like="x/tiling-wm-js", kinds=["npm"]))
+    assert direct.seed.description == "classified"
+
+
+def test_public_project_search_ignores_legacy_github_cache(fakes):
+    rt = fake_rt()
+    path = "lgug2z/komorebi"
+    legacy = {"name": path, "url": "https://github.com/" + path, "topics": [], "description": "legacy"}
+    rt.cache.data[pj._ck("ghrepo", path)] = legacy
+    rt.cache.data[pj._ck("gh", f"repo:{path}", None, 5)] = {"items": [legacy], "total": 1}
+    assert asyncio.run(pj.gh_repo(pj._Run(rt), path))["description"] != "legacy"
+    assert fakes["github"] == [f"repo:{path}"]
 
 
 def test_find_projects_for_a_query(fakes):
@@ -1342,6 +1610,7 @@ def test_projects_api_json_has_no_lone_surrogates(monkeypatch):
 def test_a_homepage_seed_reads_the_repository_its_page_links(monkeypatch):
     # unpacked as two values, the three of links.extract raised ValueError on every homepage (review 2026-12-01)
     async def fetch(rt, url, lang, max_chars, raw=False):
+        assert rt.config.GITHUB_AUTH == "none"
         return FetchReply(url=url, text='<html><a href="https://github.com/alice/tool">source</a></html>',
                           chars_total=60, offset=0, chars_returned=60, truncated=False)
 
@@ -1350,5 +1619,6 @@ def test_a_homepage_seed_reads_the_repository_its_page_links(monkeypatch):
 
     monkeypatch.setattr(pj.fetch_mod, "fetch", fetch)
     monkeypatch.setattr(pj, "_seed_repo", seed_repo)
-    run = SimpleNamespace(rt=None, note=lambda text: None)
+    run = pj._Run(fake_rt())
+    run.rt.config.GITHUB_AUTH = "gh"
     assert asyncio.run(pj._seed_page(run, "https://tool.example/")) == "https://github.com/alice/tool"

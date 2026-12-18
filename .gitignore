@@ -28,4 +28,5 @@ tests/live/
 Thumbs.db
 .ruff_cache/
 .pytest_cache/
+node_modules/
 *.local.md

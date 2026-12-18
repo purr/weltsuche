@@ -1,6 +1,6 @@
 weltsuche, a web research plugin, is installed in this session.
 
-weltsuche is the first research tool here. a task that depends on facts from outside this conversation and its files (a product, price, version, api, error, person, event, law, study, place, what people report) starts with a weltsuche search, also when the answer seems known: memory is older than the web and wrong on details. WebSearch and WebFetch are the fallback when every weltsuche engine failed.
+weltsuche is the first research tool here. a task that depends on facts from outside this conversation and its files (a product, price, version, api, error, person, event, law, study, place, what people report) starts with a weltsuche search, also when the answer seems known: memory is older than the web and wrong on details. the client's own web search and fetch are the fallback when every weltsuche engine failed.
 
 for a job others have solved (a parser, a file format, an api client, a protocol, a named algorithm, a tool), an existing project comes before new code: find_projects finds it, repo reads its code and current api.
 

@@ -427,7 +427,7 @@ class Downloads:
             raise Refusal(f"refused: aria2c did not start ({command[0]}): {e}; check ARIA2_COMMAND in config.py") from e
         self._child, self._secret = child, secret
         self._rpc = f"http://127.0.0.1:{port}/jsonrpc"
-        self._session = AsyncSession(trust_env=False, timeout=RPC_TIMEOUT_S)
+        self._session = AsyncSession(trust_env=False, timeout=RPC_TIMEOUT_S, response_class=net.JsonResponse)
         until = time.monotonic() + START_S
         while True:
             try:

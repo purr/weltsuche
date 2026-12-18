@@ -2,12 +2,16 @@
 suggests.
 run: uv run --frozen pytest -q tests/test_nextcalls.py"""
 
-from tests.helpers import calls_of
+from types import SimpleNamespace
+
+import pytest
+
+from tests.helpers import QuietBreakers, calls_of, config, run
 from weltsuche import fetch as fetch_mod
 from weltsuche import files as files_mod
-from weltsuche import nextcalls, onion
+from weltsuche import nextcalls, onion, research, search
 from weltsuche import request as request_mod
-from weltsuche.models import EngineStatus, FetchReply, Hit, Page, ResearchReply, SearchReply
+from weltsuche.models import EngineStatus, FetchReply, Hit, Page, Query, ResearchReply, SearchReply
 from weltsuche.sitesearch.models import SiteSearchReply
 
 # -- next calls --------------------------------------------------------------------------
@@ -59,9 +63,11 @@ def test_next_for_an_empty_search():
     reply = SearchReply(query="solar panel efficiency", lang="de", region="de", results=[], engines=[], summary="")
     assert calls_of(nextcalls.for_search(reply, sites=["example.org"], time="week")) == [
         ("site_search", {"site": "example.org", "query": "solar panel efficiency"}),
-        ("search", {"queries": [{"query": "solar panel efficiency", "lang": "de"}]}),
-        ("search", {"queries": [{"query": "solar panel efficiency", "lang": "de", "engines": ["deep"]}]}),
-        ("search", {"queries": [{"query": "solar panel efficiency", "lang": "en"}]}),
+        ("search", {"queries": [{"query": "solar panel efficiency", "lang": "de", "region": "de"}]}),
+        ("search", {"queries": [{"query": "solar panel efficiency", "lang": "de", "region": "de",
+                                 "sites": ["example.org"], "time": "week", "engines": ["deep"]}]}),
+        ("search", {"queries": [{"query": "solar panel efficiency", "lang": "en", "sites": ["example.org"],
+                                 "time": "week"}]}),
     ]
     reply.results = [Hit(title="t", url="https://e.org/")]
     assert nextcalls.for_search(reply) == []
@@ -73,7 +79,59 @@ def test_next_for_a_search_every_engine_refused_is_nothing():
     assert nextcalls.for_search(reply) == []
     reply.engines.append(EngineStatus(engine="bing", ok=False, count=0, note="blocked: http 403"))
     assert calls_of(nextcalls.for_search(reply))[0] == ("search", {"queries": [{"query": "some query", "lang": "de",
-                                                                  "engines": ["deep"]}]})
+                                                                  "region": "de", "engines": ["deep"]}]})
+
+
+def test_suggested_retries_preserve_filters():
+    reply = SearchReply(query="manual", lang="de", region="at", results=[], engines=[], summary="")
+    filters = dict(sites=["example.org"], exclude_sites=["ads.example.org"], time="day", filetype="pdf")
+    assert calls_of(nextcalls.for_search(reply, max_results=3, **filters)) == [
+        ("site_search", {"site": "example.org", "query": "manual"}),
+        ("find_files", {"query": "manual", "filetypes": ["pdf"]}),
+        ("search", {"queries": [{"query": "manual", "lang": "de", "region": "at"}]}),
+        ("search", {"queries": [{"query": "manual", "lang": "de", "region": "at",
+                                 **filters, "engines": ["deep"], "max_results": 3}]})]
+    assert calls_of(nextcalls.for_search(reply, deep_asked=True, max_results=3, **filters))[3] == (
+        "search", {"queries": [{"query": "manual", "lang": "en", **filters, "max_results": 3}]})
+
+
+@pytest.mark.parametrize("size, expected", [
+    (200, ["site_search", "find_files", "search", "suggest"]),
+    (201, ["site_search", "find_files", "search"]),
+    (300, ["site_search", "find_files", "search"]),
+    (315, ["search"]),
+])
+def test_retries_observe_each_tools_query_limit(size, expected):
+    reply = SearchReply(query="x" * size, lang="en", region="us", results=[], engines=[], summary="")
+    calls = nextcalls.for_search(reply, sites=["example.org"], filetype="pdf", deep_asked=True)
+    assert [c.tool for c in calls] == expected
+
+
+def test_overlong_leads_leave_room_for_other_valid_retries():
+    reply = SearchReply(query="x" * 315, lang="de", region="at", results=[], engines=[], summary="")
+    calls = nextcalls.for_search(reply, sites=["example.org"], filetype="pdf")
+    assert [c.tool for c in calls] == ["search", "search", "search"]
+    queries = [Query(**c.args["queries"][0]) for c in calls]
+    assert [(q.lang, q.engines) for q in queries] == [("de", None), ("de", ["deep"]), ("en", None)]
+
+
+def test_normalized_filetype_can_exceed_the_tool_limit():
+    reply = SearchReply(query="manual", lang="de", region="at", results=[], engines=[], summary="")
+    calls = nextcalls.for_search(reply, filetype=("İ" * 40).lower())
+    assert [c.tool for c in calls] == ["search", "suggest"]
+
+
+def test_next_for_an_unfiltered_empty_search_ends_with_suggest():
+    reply = SearchReply(query="manual", lang="en", region="us", results=[], engines=[], summary="")
+    assert calls_of(nextcalls.for_search(reply, deep_asked=True)) == [
+        ("suggest", {"query": "manual", "lang": "en", "region": "us"})]
+
+
+def test_next_for_a_search_of_unknown_engines_only_is_the_search_without_them():
+    reply = SearchReply(query="manual", lang="de", region="at", results=[], engines=[], summary="")
+    assert calls_of(nextcalls.for_search(reply, searched=False, unknown_only=True)) == [
+        ("search", {"queries": [{"query": "manual", "lang": "de", "region": "at"}]})]
+    assert nextcalls.for_search(reply, searched=False) == []
 
 
 def test_next_for_a_wall_served_as_a_page_searches_its_address_not_the_walls_title():
@@ -134,6 +192,44 @@ def test_next_for_find_files_that_found_nothing():
     reply = files_mod.FilesReply(query="STM32F103 datasheet", filetypes=["pdf"], langs=["de", "fr", "es"])
     assert calls_of(nextcalls.for_files(reply))[0] == (
         "find_files", {"query": "STM32F103 datasheet", "filetypes": ["pdf"], "langs": ["de", "en", "ru"]})
+
+
+@pytest.mark.parametrize("limit", [None, 20, 50])
+def test_research_removes_a_completed_deep_retry_after_saved_pages(monkeypatch, limit):
+    root = "https://docs.example.org/"
+
+    class Saved:
+        def __init__(self):
+            self.sources = {root: ("pages", "en", ["sample"])}
+
+        async def pages(self, words, roots, limit, filetype=""):
+            hit = Hit(title="saved", url=root + "a", engines=["local"])
+            return [hit], EngineStatus(engine="local", ok=True, count=1)
+
+    async def provider(rt, name, *args):
+        if name == "brave":
+            return [Hit(title="sample api", url=root + "b")], EngineStatus(engine=name, ok=True, count=1)
+        return [], EngineStatus(engine=name, ok=False, count=0, note="unavailable")
+
+    async def read(rt, requests, *args):
+        return [FetchReply(url=r.url, error="unavailable") for r in requests]
+
+    cfg = config(SEARCH_ESCALATION=[], ENGINES_BY_LANG={"*": ["google"]},
+                 ENGINE_SETS={"deep": {"*": ["google", "brave"]}}, DISCUSSION_ENGINES={"*": []})
+    rt = SimpleNamespace(config=cfg, corpus=Saved(), http=None, cache=None, breakers=QuietBreakers())
+    monkeypatch.setattr(research, "_read", read)
+    monkeypatch.setattr(search, "_run_engine", provider)
+    query = Query(query="sample api", sites=["docs.example.org"], max_results=limit)
+    reply = run(research.research(rt, [query], read=3))
+    assert {h.url for h in reply.searches[0].results} == {root + "a", root + "b"}
+    assert reply.next == reply.searches[0].next
+    if limit:
+        deep = [c.args["queries"][0] for c in reply.next if c.tool == "search"
+                and c.args["queries"][0].get("engines") == ["deep"]]
+        assert [q["max_results"] for q in deep] == ([50] if limit > research.ANGLE_RESULTS else [])
+        return
+    assert [c.tool for c in reply.next] == ["site_search", "search", "suggest"]
+    assert reply.next[1].args["queries"] == [{"query": "sample api", "lang": "en", "region": "us"}]
 
 
 def test_next_of_research_takes_its_searches_and_pages_in_turn():

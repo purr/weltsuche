@@ -24,7 +24,15 @@ jobs:
         with:
           version: "0.13.9"
           python-version: ${{ matrix.python }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+      # the optional turso driver for the local page index; without it those tests skip
+      - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: uv run --frozen pytest -q
+        env:
+          # here a missing driver fails the index tests instead of skipping them
+          WELTSUCHE_REQUIRE_TURSO: "1"
 
   ruff:
     runs-on: ubuntu-latest

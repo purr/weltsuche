@@ -13,7 +13,7 @@ import pytest
 from tests.helpers import config
 from weltsuche import app, ocr, proc, settings, state
 from weltsuche import search as search_mod
-from weltsuche.models import Hit, SearchReply
+from weltsuche.models import EngineStatus, Hit, SearchReply
 
 
 @pytest.fixture
@@ -239,11 +239,19 @@ def test_a_site_group_loads_and_a_path_in_it_is_reported(tmp_path):
 def test_call_prints_the_tools_reply(tmp_path, monkeypatch, bare_root, no_cap, capsys):
     bare_root()
     async def stub(rt, query, *args, **kwargs):
-        return SearchReply(query=query, lang="en", region="us", results=[], engines=[], summary="stub summary")
+        status = EngineStatus(engine="bing", ok=True, count=0)
+        return SearchReply(query=query, lang="en", region="us", results=[], engines=[status], summary="stub summary")
     monkeypatch.setattr(search_mod, "search", stub)
     assert app.run(["--data", str(tmp_path), "call", "search", '{"queries": [{"query": "x"}]}']) == app.OK
     reply = json.loads(capsys.readouterr().out)
     assert reply["searches"][0]["query"] == "x" and reply["searches"][0]["summary"] == "stub summary"
+
+
+@pytest.mark.parametrize("argv", [["search", "   "], ["call", "search", '{"queries":[{"query":"   "}]}']])
+def test_rejected_search_exits_with_failure(tmp_path, bare_root, no_cap, capsys, argv):
+    bare_root()
+    assert app.run(["--data", str(tmp_path), *argv]) == app.FAILED
+    assert "nothing was searched" in capsys.readouterr().out
 
 
 def test_call_refuses_arguments_that_are_not_an_object(tmp_path, capsys):
@@ -321,3 +329,15 @@ def test_top_error_reads_a_tools_error_reply():
     assert app._top_error('{"untrusted": "u", "url": "https://e.example.com/", "error": "http 404"}') == "http 404"
     assert app._top_error('{"untrusted": "u", "searches": []}') == ""
     assert app._top_error("[1]") == "" and app._top_error("not json") == ""
+
+
+def test_search_reports_total_failure_but_keeps_partial_and_valid_empty_answers():
+    failed = {"results": [], "engines": [{"ok": False}]}
+    empty = {"results": [], "engines": [{"ok": True}]}
+    refused = {"results": [], "engines": []}
+    assert app._top_error(json.dumps({"searches": [failed]}), "search")
+    assert app._top_error(json.dumps({"searches": [failed, empty]}), "search") == ""
+    assert app._top_error(json.dumps({"searches": [empty]}), "search") == ""
+    assert app._top_error(json.dumps({"searches": [refused, failed], "pages": [{"error": "failed"}]}), "search")
+    assert app._top_error(json.dumps({"searches": [refused], "pages": [{"text": "read"}]}), "search") == ""
+    assert app._top_error(json.dumps({"searches": [refused, {"results": [{"title": "hit"}]}]}), "search") == ""

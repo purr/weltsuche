@@ -1596,9 +1596,12 @@ async def paper(rt, id_or_url, focus=None, max_chars=None, offset=0):
         ident = identify(asked)
     except Unusable as e:
         return PaperReply(id=asked, error=str(e))
+    # registries and search hits pick the candidates: a github.com one was read with the gh login, and its
+    # private text landed under the key below, which no login scopes (review 2026-12-17)
+    rt = search.with_limits(rt, GITHUB_AUTH="none")
     # v2: a v1 entry can hold a pub2web shell as the paper's text (SCRIPT_LOADED), or a pmc paper's jats text
-    # without its tables
-    key = f"paper|v2|{ident.kind}|{ident.value}"
+    # without its tables. v3: a v2 entry can hold a candidate read with the gh login (see above)
+    key = f"paper|v3|{ident.kind}|{ident.value}"
     cached = await rt.cache.get(key, rt.config.CACHE_TTL_S)
     timed_out = False
     if cached:

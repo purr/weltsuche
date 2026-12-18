@@ -15,6 +15,7 @@ data/ in the checkout.
 
 import ast
 import importlib.util
+import math
 import os
 import re
 import tempfile
@@ -24,7 +25,7 @@ from types import SimpleNamespace
 from curl_cffi.requests import BrowserType
 from curl_cffi.requests.impersonate import resolve_latest_browser_type
 
-from . import engines, fetch, search, tor
+from . import engines, fetch, local_searxng, search, tor
 
 PACKAGE = Path(__file__).resolve().parent
 # inside the package so that an installed wheel carries it too
@@ -149,6 +150,8 @@ def config_faults(config):
     of range failed every tool call far from its cause while `check` said
     Ready (found in review 2026-10-30)."""
     faults = [f"{key} must be > 0" for key in POSITIVE if getattr(config, key) <= 0]
+    from .corpus import source_faults
+    faults.extend(source_faults(config))
     # proc.contain takes whole mb only: 4096.0 passed the shape check and
     # then stopped every command with a ValueError traceback (2026-11-25)
     if isinstance(config.MEMORY_CAP_MB, float):
@@ -157,6 +160,14 @@ def config_faults(config):
         faults.append("SITE_GAP_S must be >= 0")
     if config.SEARCH_QUEUE_GRACE_S < 0:
         faults.append("SEARCH_QUEUE_GRACE_S must be >= 0")
+    if not math.isfinite(config.SEARCH_FAST_GRACE_S) or config.SEARCH_FAST_GRACE_S < 0:
+        faults.append("SEARCH_FAST_GRACE_S must be finite and >= 0")
+    if type(config.LOCAL_SEARXNG_PORT) is not int or not 0 <= config.LOCAL_SEARXNG_PORT <= 65535:
+        faults.append("LOCAL_SEARXNG_PORT must be 0 (off) or a port from 1 to 65535")
+    for table in ("ENGINE_SETS", "SITE_ENGINES"):
+        for name in getattr(config, table):
+            if name.strip().lower() in ("local", "docs", local_searxng.NAME):
+                faults.append(f"{table}[{name!r}] uses a reserved search name. rename it in config.py")
     if not isinstance(config.DECOY_STRIKES, int) or config.DECOY_STRIKES < 1:
         faults.append("DECOY_STRIKES must be a whole number >= 1")
     for name, gap in config.ENGINE_GAPS.items():

@@ -1187,6 +1187,47 @@ def test_rate_limit_rests_at_most_an_hour(tmp_path, monkeypatch):
     assert rt.breakers.opened[0][1] <= 3600  # 32 years before
 
 
+def test_github_facts_are_cached_per_login(tmp_path, monkeypatch):
+    login, sent = ["token-of-alice"], []
+
+    async def token(config):
+        return login[0]
+
+    async def answer(rt_, method, url, headers=None, **kw):
+        sent.append(headers["Authorization"])
+        body = json.dumps({"description": "seen by " + headers["Authorization"][7:]}).encode()
+        return rp.transport._Resp(200, {}, body, url)
+
+    monkeypatch.setattr(rp.facts.github_engine, "token", token)
+    monkeypatch.setattr(rp.transport, "_send", answer)
+    rt, src = _rt(tmp_path), rp.source.parse_source("o/r")
+    assert asyncio.run(rp.facts.host_facts(rt, src))["description"] == "seen by token-of-alice"
+    login[0] = "token-of-carol"
+    assert asyncio.run(rp.facts.host_facts(rt, src))["description"] == "seen by token-of-carol"
+    login[0] = "token-of-alice"
+    assert asyncio.run(rp.facts.host_facts(rt, src))["description"] == "seen by token-of-alice"
+    assert sent == ["Bearer token-of-alice", "Bearer token-of-carol"]
+
+
+def test_github_facts_stay_anonymous_when_a_login_appears_during_lookup(tmp_path, monkeypatch):
+    rt, src = _rt(tmp_path, GITHUB_AUTH="gh"), rp.source.parse_source("o/r")
+    login = {"value": "", "at": time.monotonic()}
+    monkeypatch.setattr(rp.facts.github_engine, "_token", login)
+
+    async def lookup(key, ttl):
+        login["value"] = "placeholder"
+        return rt.cache.data.get(key)
+
+    async def answer(rt_, method, url, headers=None, **kw):
+        desc = "private" if "Authorization" in headers else "public"
+        return rp.transport._Resp(200, {}, json.dumps({"description": desc}).encode(), url)
+
+    monkeypatch.setattr(rt.cache, "get", lookup)
+    monkeypatch.setattr(rp.transport, "_send", answer)
+    assert asyncio.run(rp.facts.host_facts(rt, src))["description"] == "public"
+    assert asyncio.run(rp.facts.host_facts(rt, src))["description"] == "private"
+
+
 def test_a_login_never_follows_to_http_or_another_port(monkeypatch):
     async def vet(url):
         p = urlsplit(url)

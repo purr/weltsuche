@@ -35,9 +35,23 @@ def test_the_session_hook_carries_the_same_stance_as_the_server_instructions():
     hook = _paragraphs(text)
     starts = ("weltsuche is the first research tool here.", "for a job others have solved ", "leads get followed: ")
     assert all(p.startswith(s) for p, s in zip(hook[1:4], starts, strict=True))
-    # both ways: the instructions' paragraphs between the opening one and the tool list are exactly these
-    instructions = _paragraphs(server_mod.INSTRUCTIONS)
-    stance = instructions[1:instructions.index(next(p for p in instructions if p.startswith("- search:")))]
-    assert stance == hook[1:4]
+    # both ways: the instructions' paragraphs after the opening one are exactly these; compact mode has no
+    # find_projects, so it leaves the projects paragraph out
+    assert _paragraphs(server_mod.INSTRUCTIONS)[1:4] == hook[1:4]
+    assert _paragraphs(server_mod.COMPACT_INSTRUCTIONS)[1:3] == [hook[1], hook[3]]
+    # codex, opencode and other clients read the instructions too: no client's own tool names there
+    for instructions in (server_mod.INSTRUCTIONS, server_mod.COMPACT_INSTRUCTIONS):
+        assert all(term not in instructions for term in ("WebSearch", "WebFetch"))
     assert "mcp__plugin_weltsuche_weltsuche__<tool>" in hook[4]
     assert "memory" not in hook[4]
+
+
+def test_the_instructions_keep_the_call_budget_and_the_resting_engine_rule():
+    budget = ("every call answers within about 110 s with what it has, and `next` names the calls for the rest: "
+              "search with at most 4 queries and read 4, or search with read 0 first and fetch only the hits whose "
+              "snippets fit. fetch only addresses seen in a result or a page; a guessed one is a 404. a resting "
+              "engine is normal (engines_status says which); when every web engine failed or rests, never send the "
+              "same search again: take a domain engine set or the client's own web search.")
+    # right after the core paragraph in both modes, outside the stance paragraphs the hook shares
+    assert _paragraphs(server_mod.INSTRUCTIONS)[5] == budget
+    assert _paragraphs(server_mod.COMPACT_INSTRUCTIONS)[4] == budget

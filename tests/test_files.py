@@ -300,6 +300,19 @@ def test_find_files_end_to_end(fakes):
     assert ("https://www.dieselparts.ru/files/", False) in fakes["fetch"]
 
 
+def test_find_files_ignores_replies_from_before_anonymous_discovery(fakes, monkeypatch):
+    rt = mem_rt(FILES_ENGINE_BUDGET={**BUDGET, "bing": 0})
+
+    def lookup():
+        return asyncio.run(files_mod.find_files(rt, "0445110183 DLLA", ["pdf"], langs=["en"]))
+
+    with monkeypatch.context() as old:
+        old.setattr(files_mod, "DOC_VERSION", 2)
+        assert lookup().files and lookup().cached
+    assert not lookup().cached
+    assert lookup().cached
+
+
 def test_find_files_says_what_max_results_cut(fakes):
     reply = asyncio.run(files_mod.find_files(mem_rt(), "0445110183 DLLA", ["pdf"], langs=["en"], max_results=3))
     assert len(reply.files) == 3 and reply.total > 3
@@ -375,6 +388,28 @@ def test_find_files_reads_the_best_readable_files(fakes, monkeypatch):
     assert [u for u, _ in asked] == [f.url for f in reply.files[:2]]
     assert all(focus == "0445110183 DLLA" for _, focus in asked) and len(reply.pages) == 2
     assert any(n.startswith("read 2 of 2 files with focus") for n in reply.notes)
+
+
+def test_find_files_reads_public_search_hits_without_a_github_login(fakes, monkeypatch):
+    url = "https://github.com/demo/orchids.pdf"
+    rt = mem_rt()
+    rt.config.GITHUB_AUTH = "gh"
+    reads = []
+
+    async def web(rt, query, *args, **kw):
+        hit = Hit(title="orchids", url=url, engines=["google"])
+        return SearchReply(query=query, lang="en", region="", results=[hit], engines=[], summary="")
+
+    async def read(rt, url, *args, **kw):
+        reads.append((url, rt.config.GITHUB_AUTH))
+        return FetchReply(url=url, text="orchids")
+
+    monkeypatch.setattr(search_mod, "search", web)
+    monkeypatch.setattr(fetch_mod, "fetch", read)
+    for _ in range(2):
+        reply = asyncio.run(files_mod.find_files(rt, "orchids", read=1, crawl_dirs=False, scan_pages=0))
+        assert reply.pages
+    assert reads == [(url, "none")] * 2 and rt.config.GITHUB_AUTH == "gh"
 
 
 def test_find_files_without_crawl_dirs_walks_nothing(fakes):

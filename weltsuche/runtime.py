@@ -5,7 +5,8 @@ import asyncio
 import logging
 from pathlib import Path
 
-from . import browse, browser, downloads, engines, extractworker, fetch, net, onion, search, settings, state, tempdirs
+from . import (browse, browser, corpus, downloads, engines, extractworker, fetch, local_searxng, net, onion, search,
+               settings, state, tempdirs)
 
 log = logging.getLogger("weltsuche.runtime")
 
@@ -28,6 +29,7 @@ class Runtime:
         # the cache too: the reddit engine reads the frontend instance list
         # that fetch keeps there (frontends.py) through the client it is handed
         self.http.cache = self.cache
+        self.corpus = corpus.Corpus(self.data_dir, config, self.cache, self.http)
         # tor and the abuse list; the onion engines reach them through http
         self.onion = self.http.onion = onion.Onion(config, self.data_dir, self.http)
         self.downloads = downloads.Downloads(config, self.data_dir, self.http)
@@ -44,13 +46,13 @@ class Runtime:
         # the cookies folder kept every jar and lock it was ever given (2026-12-12)
         net.start_cookie_sweep(self.http.cookie_dir)
 
+    def is_engine_breaker(self, name):
+        # stores rest by domain (amazon:amazon.de), private SearXNG by port.
+        port = self.config.LOCAL_SEARXNG_PORT
+        return name.partition(":")[0] in engines.MODULES or (port > 0 and name == local_searxng.bucket(port))
+
     async def engine_breakers(self):
-        """breaker state for the engines only; the state file also holds one
-        spacing bucket per host that `fetch` has read. a site engine rests
-        under its carrier's name, so the modules are all the names there are."""
-        known = engines.MODULES
-        # a per-store breaker (amazon:amazon.de) is its engine's too
-        return {name: b for name, b in (await self.breakers.all()).items() if name.split(":", 1)[0] in known}
+        return {name: b for name, b in (await self.breakers.all()).items() if self.is_engine_breaker(name)}
 
     async def close(self):
         """end this runtime's work in flight, then the sessions and the
@@ -71,6 +73,8 @@ class Runtime:
                 log.warning("runtime: %d cancelled tasks still winding down after %.0f s; closing the sessions under them",
                             sum(not t.done() for t in flights), CLOSE_GRACE_S)
         try:
+            # queued index writes were cancelled with the loop and lost; they need neither http nor the cache
+            await self.corpus.close()
             # an idle extraction worker lived on for EXTRACT_IDLE_S after the close
             await extractworker.close_pool()
         finally:

@@ -74,6 +74,7 @@ def test_unknown_engine_names_the_nearest_and_runs_nothing(calls):
     assert r.engines[0].note.startswith("no engine or set named 'githb'; did you mean github")
     assert r.engines[0].note.endswith("engines_status lists them all")
     assert "nothing was searched" in r.summary
+    assert calls_of(r.next) == [("search", {"queries": [{"query": "asyncio taskgroup", "lang": "en", "region": "us"}]})]
 
 
 def test_unknown_name_beside_a_known_one(calls):
@@ -96,6 +97,28 @@ def test_wikipedia_left_out_of_long_default_queries(calls):
     calls.clear()
     run_search("best headphones", "en")
     assert "wikipedia" in [c[0] for c in calls]
+
+
+@pytest.mark.parametrize("fallback", [False, True])
+def test_site_alias_has_only_its_actual_providers_vote(monkeypatch, fallback):
+    async def provider(http, query, *args, **kwargs):
+        rows = [dict(title="orchid care", url="https://example.org/care"),
+                dict(title="orchid photos", url="https://docs.example.org/photos")]
+        return rows[1:] if query.startswith("site:") else rows
+
+    async def unavailable(*args, **kwargs):
+        return [dict(title="ignored site", url="https://elsewhere.example.org/wrong")]
+
+    carrier = "brave" if fallback else "startpage"
+    monkeypatch.setattr(engines_mod.MODULES[carrier], "search", provider)
+    if fallback:
+        monkeypatch.setattr(engines_mod.MODULES["startpage"], "search", unavailable)
+        monkeypatch.setattr(engines_mod, "FALLBACK_CARRIERS", ("brave",))
+    cfg = config(SITE_ENGINES={"manuals": ("startpage", "docs.example.org")}, SEARCH_ESCALATION=[])
+    rt = SimpleNamespace(config=cfg, http=None, breakers=QuietBreakers(), cache=NullCache())
+    reply = run(search.search(rt, "orchid care", engines_arg=[carrier, "manuals"]))
+    assert [h.title for h in reply.results] == ["orchid care", "orchid photos"]
+    assert reply.results[1].engines == [carrier, "manuals"]
 
 
 def test_site_engines_capped_at_three(calls):
@@ -190,6 +213,44 @@ def test_seventeenth_run_of_one_engine_is_refused_at_once(slow):
                                     "use other engines meanwhile, or call again later with fewer queries")
     assert took < 0.2
     assert all(r.engines[0].note.startswith("timed out") for r, _ in out[:16])
+
+
+def test_saturated_engine_can_answer_from_cache_without_a_new_request(monkeypatch):
+    class Cache:
+        async def get(self, key, ttl):
+            if "|warm|" in key:
+                return [{"url": "https://example.org/cached", "title": "warm"}]
+            return None
+
+    requested = []
+    started = asyncio.Event()
+    done = asyncio.Event()
+
+    async def hold(name, http, breakers, cache, cfg, query, *args):
+        requested.append(query)
+        if len(requested) == 16:
+            started.set()
+        await done.wait()
+        return [], EngineStatus(engine=name, ok=True, count=0)
+
+    monkeypatch.setattr(engines_mod, "run", hold)
+    rt = SimpleNamespace(config=config(), http=None, breakers=OpenBreakers(), cache=Cache())
+
+    async def all_busy():
+        tasks = [asyncio.create_task(search.search(rt, f"busy{i}", engines_arg=["google"])) for i in range(16)]
+        try:
+            await asyncio.wait_for(started.wait(), 2)
+            warm = await asyncio.wait_for(search.search(rt, "warm", engines_arg=["google"]), 2)
+            cold = await asyncio.wait_for(search.search(rt, "cold", engines_arg=["google"]), 2)
+            return warm, cold
+        finally:
+            done.set()
+            await asyncio.gather(*tasks)
+
+    warm, cold = run(all_busy())
+    assert warm.engines[0].cached and [h.title for h in warm.results] == ["warm"]
+    assert not cold.results and cold.engines[0].note.startswith("rate limited here:")
+    assert len(requested) == 16
 
 
 def _failing(monkeypatch, sleep=0.0):
@@ -357,11 +418,123 @@ def test_domain_normalisation():
 
 def test_normalize_url():
     pdf = "https://www.mhlw.go.jp/content/10900000/000687163.pdf"
-    assert search.normalize_url(pdf + "?s") == search.normalize_url(pdf) == search.normalize_url(pdf + "?v=2")
+    assert search.normalize_url(pdf + "?utm_source=feed") == search.normalize_url(pdf)
+    assert search.normalize_url(pdf + "?v=2") != search.normalize_url(pdf + "?v=1")
     # pages keep their query, blank keys included (wikis name pages so)
     assert search.normalize_url("https://w.org/wiki.pl?Main_Page") != search.normalize_url("https://w.org/wiki.pl?Other")
     assert search.normalize_url("https://github.com/o/r/blob/main/README.md?plain=1").endswith("?plain=1")
     assert search.normalize_url("https://m.example.com/a/?utm_source=x") == "example.com/a"
+
+
+def test_distinct_documents_are_not_mobile_or_tracking_aliases():
+    urls = ["https://m.example/api", "https://example/api",
+            "https://example.org/download.pdf?model=ABC", "https://example.org/download.pdf?model=XYZ",
+            "https://example.org/download.pdf?model=ABC&lang=de", "https://example.org/file?_gallery=1",
+            "https://example.org/file?_gallery=2"]
+    hits = [Hit(title="manual", url=u) for u in [*urls, urls[2] + "&gclid=tracking"]]
+    assert [h.url for h in search.merge([("google", hits)], 10)] == urls
+
+
+@pytest.mark.parametrize("missing", [False, True])
+@pytest.mark.parametrize("suffix", ["co.uk", "github.io"])
+def test_mobile_labels_in_the_registrable_domain_keep_independent_votes(monkeypatch, suffix, missing):
+    if missing:
+        monkeypatch.setattr(search.browser, "_public_suffix_list", lambda: None)
+    first = Hit(title="manual", url=f"https://docs.m.{suffix}/api")
+    second = Hit(title="manual", url=f"https://docs.{suffix}/api")
+    merged = search.merge([("google", [first]), ("brave", [second])], 2)
+    assert [(h.url, h.engines) for h in merged] == [(first.url, ["google"]), (second.url, ["brave"])]
+
+
+def test_tracking_families_mobile_labels_and_blank_document_keys_merge():
+    pairs = [("https://www.bilibili.com/video/BV1xx411c7mD?spm_id_from=333.1007.tianma.1-1-1.click",
+              "https://www.bilibili.com/video/BV1xx411c7mD"),
+             ("https://example.org/a?_ga_ABC=1&id=7", "https://example.org/a?id=7"),
+             ("https://post.m.smzdm.com/p/a1b2c3/", "https://post.smzdm.com/p/a1b2c3/"),
+             ("https://docs.mobile.example.org/api", "https://docs.example.org/api"),
+             ("https://example.org/x.pdf?s", "https://example.org/x.pdf")]
+    assert [search.normalize_url(a) for a, _ in pairs] == [search.normalize_url(b) for _, b in pairs] == [
+        "bilibili.com/video/BV1xx411c7mD", "example.org/a?id=7", "post.smzdm.com/p/a1b2c3", "docs.example.org/api",
+        "example.org/x.pdf"]
+    hits = [Hit(title="manual", url=u) for pair in pairs for u in pair]
+    assert [h.url for h in search.merge([("google", hits)], 10)] == [a for a, _ in pairs]
+
+
+def test_a_private_searxng_adds_no_agreement_to_the_hits_it_repeats():
+    copied = Hit(title="copied", url="https://example.org/copy")
+    original = Hit(title="original", url="https://example.org/original")
+    alone = Hit(title="alone", url="https://example.org/alone")
+    hits = search.merge([("google", [copied]), ("searxng_local", [copied, alone]), ("brave", [original]),
+                         ("bing", [original])], 5)
+    # original: brave 1 + bing 1, two indexes; copied: google's 1 alone; alone: searxng's 1/2
+    assert [h.title for h in hits] == ["original", "copied", "alone"]
+    assert hits[1].engines == ["google", "searxng_local"]
+
+
+def test_agreement_counts_distinct_indexes_and_keeps_each_engine():
+    repeats = Hit(title="copied", url="https://example.org/copy")
+    independent = Hit(title="original", url="https://example.org/original")
+    hits = search.merge([("google", [repeats]), ("startpage", [repeats]), ("ecosia", [repeats]),
+                         ("browser:google", [repeats]), ("brave", [independent]), ("bing", [independent])], 5)
+    assert [h.title for h in hits] == ["original", "copied"]
+    assert hits[1].engines == ["google", "startpage", "ecosia", "browser:google"]
+
+
+def test_highest_rank_per_index_counts_even_if_it_arrives_last():
+    target = Hit(title="winner", url="https://example.org/1")
+    other = Hit(title="other", url="https://example.org/2")
+    hits = search.merge([("google", [other, target]), ("startpage", [target])], 5, {"startpage": 1.2})
+    assert hits[0].title == "winner"
+
+
+def test_failed_provider_keeps_healthy_sibling(monkeypatch):
+    async def fail_one(name, *args):
+        if name == "brave":
+            raise TypeError("broken provider")
+        return [Hit(title="found", url="https://example.org/")], EngineStatus(engine=name, ok=True, count=1)
+
+    monkeypatch.setattr(engines_mod, "run", fail_one)
+    rt = SimpleNamespace(config=config(), http=None, breakers=OpenBreakers(), cache=None)
+    r, = run(search.search_many(rt, [Query(query="keyword", engines=["google", "brave"])]))
+    assert [h.title for h in r.results] == ["found"]
+    assert [(s.engine, s.ok) for s in r.engines] == [("google", True), ("brave", False)]
+    assert "TypeError" in r.engines[1].note
+
+
+def test_cancelled_engine_is_not_a_provider_error(monkeypatch):
+    async def cancelled(*args):
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(engines_mod, "run", cancelled)
+    with pytest.raises(asyncio.CancelledError):
+        run_search("q", "en", ["google"])
+
+
+def test_grace_deadline_does_not_spin_after_an_engine_sends(monkeypatch):
+    waits = []
+
+    async def probe():
+        loop = asyncio.get_running_loop()
+        fast, slow = loop.create_future(), loop.create_future()
+        fast.set_result("first")
+        progress = net.Progress()
+        progress.queued()
+        search._PROGRESS[slow] = progress
+
+        async def watch(tasks, timeout):
+            waits.append(timeout)
+            if len(waits) == 1:
+                # sent before the grace expired but still in flight when the poll awakens
+                progress.sent()
+                await asyncio.sleep(0.03)
+            else:
+                slow.set_result("second")
+
+        monkeypatch.setattr(asyncio, "wait", watch)
+        return await search._await_runs([(fast, (10, "X")), (slow, (10, "X"))], 0.01)
+
+    assert run(probe()) == ["first", "second"]
+    assert len(waits) == 2 and waits[-1] > 0
 
 
 def test_search_engine_deadline(monkeypatch):
@@ -388,8 +561,41 @@ def test_a_search_no_engine_answered_names_its_next_calls(monkeypatch):
     rt = SimpleNamespace(config=config(SEARCH_ESCALATION=[]), http=None, breakers=OpenBreakers(), cache=None)
     r = asyncio.run(search.search(rt, "tokio runtime", "en", None, None, 5))
     assert r.results == []
-    assert calls_of(r.next) == [("search", {"queries": [{"query": "tokio runtime", "lang": "en", "engines": ["deep"]}]}),
-                                ("suggest", {"query": "tokio runtime", "lang": "en"})]
+    assert calls_of(r.next) == [("search", {"queries": [{"query": "tokio runtime", "lang": "en", "region": "us",
+                                                          "engines": ["deep"], "max_results": 5}]}),
+                                ("suggest", {"query": "tokio runtime", "lang": "en", "region": "us"})]
+
+
+@pytest.mark.parametrize("region", ["at", "all"])
+def test_search_retry_can_be_replayed_with_the_original_constraints(monkeypatch, region):
+    _engines(monkeypatch, answer=set())
+    rt = SimpleNamespace(config=config(SEARCH_ESCALATION=[]), http=None, breakers=OpenBreakers(), cache=None)
+    request = Query(query="manual", region=region, lang="de", sites=["example.org"], exclude_sites=["ads.example.org"],
+                    time="day", filetype="pdf", params={"sort": "date"}, max_results=2)
+    reply, = run(search.search_many(rt, [request]))
+    assert [c.tool for c in reply.next] == ["site_search", "find_files", "search", "search"]
+    retry = reply.next[3]
+    assert Query(**retry.args["queries"][0]) == request.model_copy(update={"engines": ["deep"]})
+
+
+@pytest.mark.parametrize("given, carried", [("weekly", None), (" Day ", "day")])
+def test_a_retry_carries_the_time_the_search_used(monkeypatch, given, carried):
+    _engines(monkeypatch, answer=set())
+    rt = SimpleNamespace(config=config(SEARCH_ESCALATION=[]), http=None, breakers=OpenBreakers(), cache=None)
+    reply = run(search.search(rt, "manual", "de", time=given))
+    retry, = [c for c in reply.next if c.args.get("queries", [{}])[0].get("engines") == ["deep"]]
+    assert retry.args["queries"][0].get("time") == carried
+
+
+@pytest.mark.parametrize("value, expected", [("Week", "week"), ("weekly", None), (1, None)])
+def test_search_retry_only_promotes_valid_time_params(monkeypatch, value, expected):
+    _engines(monkeypatch, answer=set())
+    rt = SimpleNamespace(config=config(SEARCH_ESCALATION=[]), http=None, breakers=OpenBreakers(), cache=None)
+    request = Query(query="manual", lang="de", params={"time": value})
+    reply, = run(search.search_many(rt, [request]))
+    retries = [Query(**c.args["queries"][0]) for c in reply.next if c.tool == "search"]
+    assert [(q.lang, q.params, q.time) for q in retries] == [
+        ("de", None, None), ("de", request.params, expected), ("en", request.params, expected)]
 
 
 def test_an_onion_search_suggests_nothing_to_the_clear_web(monkeypatch):
@@ -414,7 +620,7 @@ def test_a_long_query_on_the_deep_set_is_not_sent_back_to_it(monkeypatch):
     r = run_search("obscure five word query here", "en", ["deep"])
     # wikipedia, left out for the long query, counts as asked
     assert [s.engine for s in r.engines][-1] == "wikipedia" and r.engines[-1].note.startswith("not asked")
-    assert calls_of(r.next) == [("suggest", {"query": "obscure five word query here", "lang": "en"})]
+    assert calls_of(r.next) == [("suggest", {"query": "obscure five word query here", "lang": "en", "region": "us"})]
 
 
 # -- escalation --------------------------------------------------------------------------
@@ -508,7 +714,7 @@ def test_the_deep_step_leaves_wikipedia_out_of_a_long_query_as_the_deep_set_does
     assert [s.note for s in r.engines if s.engine == "wikipedia"] == wikipedia
     assert f"; escalation: every web engine asked failed; escalation deep: {step}" in r.summary
     # the deep set asked again would ask nothing this search did not
-    assert calls_of(r.next) == [("suggest", {"query": "obscure five word query here", "lang": "en"})]
+    assert calls_of(r.next) == [("suggest", {"query": "obscure five word query here", "lang": "en", "region": "us"})]
 
 
 def _listing(monkeypatch, lists, asked):
@@ -593,6 +799,86 @@ def test_a_search_whose_web_engines_answered_with_nothing_does_not_escalate(monk
     assert asked == first and "escalation" not in r.summary
 
 
+def test_mixed_empty_and_failed_defaults_try_one_other_index(monkeypatch):
+    asked = []
+    _listing(monkeypatch, {"google": [], "bing": ["https://example.org/result"]}, asked)
+    rt = _escalating_rt(config(SEARCH_ESCALATION=["deep"]))
+    r, = run(search.search_many(rt, [Query(query="sample technical manual for printers", lang="en")]))
+    assert [h.url for h in r.results] == ["https://example.org/result"]
+    assert asked.count("bing") == 1 and "partial" in r.summary
+    asked.clear()
+    r, = run(search.search_many(rt, [Query(query="sample manual", lang="en", engines=["google", "brave"])]))
+    assert not r.results and asked == ["google", "brave"]
+
+
+@pytest.mark.parametrize("deadline", [3, 30])
+def test_automatic_lookup_uses_the_remaining_web_budget_once(monkeypatch, deadline):
+    from weltsuche import discovery
+
+    budgets = []
+
+    async def lookup(rt, query, lang, region, mode, *args, automatic, budget):
+        assert automatic
+        budgets.append((mode, budget))
+
+    monkeypatch.setattr(discovery, "lookup", lookup)
+    _listing(monkeypatch, {}, [])
+    rt = _escalating_rt(config(ENGINES_BY_LANG={"*": ["google"]}, SEARCH_ENGINE_DEADLINE_S=deadline,
+                               LOCAL_SEARXNG_PORT=0))
+    rt.corpus = SimpleNamespace(sources={})
+    run(search.search(rt, "orchid care", "en", discover=True))
+    (mode, budget), = budgets
+    assert mode == "docs" and 0 < budget <= min(8, deadline)
+
+
+def test_partial_coverage_uses_the_first_available_independent_index(monkeypatch):
+    seen = []
+
+    async def replies(name, http, breakers, cache, cfg, query, lang, region, n, params=None):
+        seen.append((name, region))
+        return [], EngineStatus(engine=name, ok=name != "yandex", count=0)
+
+    monkeypatch.setattr(engines_mod, "run", replies)
+    cfg = config(ENGINES_BY_LANG={"*": ["google", "yandex"]}, SEARCH_ESCALATION=["deep"],
+                 ENGINE_SETS={"deep": {"*": ["google", "yandex", "brave", "bing", "yahoo"]}})
+    rt = _escalating_rt(cfg, resting={"brave": "http 429"})
+    run(search.search(rt, "manual", "de", "all", escalate=True))
+    assert seen == [("google", ""), ("yandex", ""), ("bing", "")]
+
+
+def test_disabled_global_escalation_spends_no_time_on_partial_coverage(monkeypatch):
+    seen = {}
+
+    async def replies(name, http, breakers, cache, cfg, *args):
+        seen[name] = cfg.SEARCH_ENGINE_DEADLINE_S
+        return [], EngineStatus(engine=name, ok=name == "google", count=0)
+
+    monkeypatch.setattr(engines_mod, "run", replies)
+    cfg = config(ENGINES_BY_LANG={"*": ["google", "brave"]}, SEARCH_ESCALATION=["deep"],
+                 SEARCH_ESCALATION_GLOBAL_INDEX=False, SEARCH_ENGINE_DEADLINE_S=30)
+    run_search("manual", "en", cfg=cfg, escalate=True)
+    assert seen == {"google": 30, "brave": 30}
+
+
+@pytest.mark.parametrize("spares", [["startpage"], ["startpage", "bing", "yahoo"]])
+def test_partial_coverage_skips_mirrors_and_stays_within_budget(monkeypatch, spares):
+    seen = {}
+
+    async def replies(name, http, breakers, cache, cfg, query, lang, region, n, params=None):
+        seen[name] = cfg.SEARCH_ENGINE_DEADLINE_S
+        return [], EngineStatus(engine=name, ok=name != "brave", count=0)
+
+    monkeypatch.setattr(engines_mod, "run", replies)
+    cfg = config(ENGINES_BY_LANG={"*": ["google", "brave"]}, SEARCH_ESCALATION=["deep"],
+                 ENGINE_SETS={"deep": {"*": ["google", "brave", *spares]}}, SEARCH_ENGINE_DEADLINE_S=30)
+    reply = run_search("manual", "en", cfg=cfg, escalate=True)
+    assert "partial coverage" in reply.summary
+    assert list(seen) == (["google", "brave", "bing"] if "bing" in spares else ["google", "brave"])
+    assert seen["google"] == seen["brave"] == 30 - search.STEP_MIN_S["deep"] - search.ESCALATION_MARGIN_S
+    if "bing" in seen:
+        assert 0 < seen["bing"] < 30
+
+
 _STATS = "https://stats.example.org/2019.pdf"
 _OFF = ["https://tax.example.net/form.pdf", "https://news.example.com/salt"]
 _DEEP_EN = "startpage, ecosia, duckduckgo, brave, yahoo, bing, wikipedia"
@@ -628,10 +914,10 @@ def test_a_search_only_an_engine_that_ignored_site_answered_does_not_name_the_de
                          "site:stats.example.org' on the web engines; 2 hits left out by the site and file type filters "
                          "(see engines); site: ignored by google; escalation: every web engine asked failed or ignored "
                          f"the site operators (google); escalation deep: the deep set's {_DEEP_EN} were asked: 0 results")
-    # the deep set was asked in the escalation
+    # the deep set was asked in the escalation: the leads keep the site or drop the filter
     assert calls_of(r.next) == [("site_search", {"site": "stats.example.org", "query": "salt intake survey"}),
-                                ("search", {"queries": [{"query": "salt intake survey", "lang": "en"}]}),
-                                ("suggest", {"query": "salt intake survey", "lang": "en"})]
+                                ("search", {"queries": [{"query": "salt intake survey", "lang": "en", "region": "us"}]}),
+                                ("suggest", {"query": "salt intake survey", "lang": "en", "region": "us"})]
 
 
 @pytest.mark.parametrize("listed", [

@@ -6,8 +6,9 @@ under.
 
 ## the package
 
-`weltsuche/` ships no data files besides its python modules and
-`config.example.py`. one module holds tables from others:
+`weltsuche/` includes Python modules, `config.example.py` and
+`turso_pages.mjs`. the optional [Turso](https://github.com/tursodatabase/turso)
+engine is installed separately via npm. one module holds tables from others:
 
 - `weltsuche/legacyfonts.py`: the kruti dev 010 and walkman chanakya 905
   tables follow sil international's teckit maps `KrutiDev010.map` and

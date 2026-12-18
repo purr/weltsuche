@@ -310,11 +310,11 @@ def _public_suffix_list():
 _SLD = {"co", "com", "net", "org", "gov", "edu", "ac", "ne", "or", "go", "gob", "mil"}
 
 
-def site_of(url):
+def site_of(url, *, strict=False):
     """the registrable domain of `url` (www.zhihu.com and zhuanlan.zhihu.com:
     zhihu.com; a.b.co.uk: b.co.uk; user.github.io stays itself): one browser
     context and one cookie file each. an ip address or a single-label host
-    is its own site."""
+    is its own site. strict keeps the whole host if no suffix is known."""
     host = (urlsplit(url if "//" in url else f"//{url}").hostname or "").lower().rstrip(".")
     if not host:
         return ""
@@ -331,6 +331,8 @@ def site_of(url):
             fld = None
         if fld:
             return fld.lower()
+    if strict:
+        return host
     labels = host.split(".")
     if len(labels) >= 3 and labels[-2] in _SLD and len(labels[-1]) == 2:
         return ".".join(labels[-3:])

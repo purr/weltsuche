@@ -34,7 +34,7 @@ log = logging.getLogger("weltsuche.sitesearch")
 # and challenges no longer count as "not here", so the "none" entries of 1
 # (community.mybb.com's, behind a reload wall) are not read back, nor the
 # gitlab search of 1, which ordered a guest's hits by "similarity"
-DOC_VERSION = 2
+DOC_VERSION = 3  # earlier replies could include signed-in GitHub hits
 METHOD_VERSION = 2
 # how a site searches changes with a relaunch, not weekly
 METHOD_TTL_S = 7 * 86400
@@ -1113,6 +1113,7 @@ async def site_search(rt, site, query, lang=None, max_results=20, read=0, focus=
     the method again. answers within CALL_DEADLINE_S, the pages included.
     never raises: every failure is in `error` and `tried`; a reply without
     results names the calls worth making next (`next`)."""
+    rt = search_mod.with_limits(rt, GITHUB_AUTH="none")
     reply = await _site_search(rt, site, query, lang, max_results, read, focus, fresh, method)
     if reply.results:
         return reply

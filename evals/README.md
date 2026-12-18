@@ -53,6 +53,45 @@ uv run --frozen python evals/run.py --sample 0 --smoke 20     # smoke checks onl
 uv run --frozen python evals/run.py --validate               # no network
 ```
 
+## compare search with sharp-search
+
+`compare_search.py` prints eight fixed cases offline. It takes the first
+query and verified `evidence_url` from each selected entry in `cases.jsonl`.
+Use an environment with the project's dependencies already installed.
+
+```powershell
+python evals/compare_search.py
+```
+
+For a live comparison, supply a trusted MCP stdio command after
+`--sharp-search` as the last option. This example requires an existing
+local [sharp-search](https://github.com/Belluxx/sharp-search) image.
+Both servers will send public queries over the network.
+
+```powershell
+python evals/compare_search.py --live --sharp-search docker run -i --rm --pull=never ghcr.io/belluxx/sharp-search-mcp
+```
+
+Both servers get identical text and a limit of five. Weltsuche runs from
+this checkout with fresh temporary data and `read=0`. Each server stays
+open for the run. Calls run one at a time, alternating which server goes
+first. Repeat with `--reverse` before `--sharp-search` to swap the order.
+Keep the network and image version fixed. The default `--timeout 120`
+applies separately to each startup and search.
+
+The JSON report lists the server versions and seconds per search after initialization and tool
+discovery. First searches can include engine startup. The paired median
+uses only cases where both servers returned ranked URLs. A hit means the
+expected URL ranked 1–5. Matching ignores HTTP vs HTTPS, www, trailing
+slashes and fragments, and preserves query parameters. An encoded slash
+inside a path segment stays distinct from a path separator. Other useful
+sources can score a miss. Titles, snippets and answer boxes earn no hits.
+Empty means no ranked URL. Explicit engine failure messages with no
+results, tool errors and malformed replies count as errors. Timeouts
+have their own count. Exit codes are 0 for a completed run, 1 for any
+error or timeout during search and 2 for usage or session failures.
+The report omits commands, raw replies and child logs.
+
 ## what a model does with the tools
 
 `run.py` sends the calls written into each case. `model.py` gives the case's

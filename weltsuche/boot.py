@@ -12,6 +12,7 @@ and tools.json is rewritten whenever they differ, so a stale file costs one
 start a `notifications/tools/list_changed`.
 """
 
+import functools
 import hashlib
 import json
 import logging
@@ -21,13 +22,28 @@ import sys
 import sysconfig
 import threading
 import time
+import tomllib
 from pathlib import Path
 
 PACKAGE = Path(__file__).resolve().parent
-# a checkout keeps its data beside the code (data/, gitignored); an installed
-# package sits in site-packages, which is no place for state
-_CHECKOUT = PACKAGE.parent
-DEFAULT_DATA = (_CHECKOUT / "data" if (_CHECKOUT / "pyproject.toml").is_file()
+
+
+def _checkout_version():
+    # a --target install can sit next to another project's manifest and private data
+    try:
+        with (PACKAGE.parent / "pyproject.toml").open("rb") as f:
+            project = tomllib.load(f).get("project")
+    except (OSError, ValueError):
+        return None
+    if isinstance(project, dict) and project.get("name") == "weltsuche":
+        version = project.get("version")
+        if isinstance(version, str) and version:
+            return version
+    return None
+
+
+_CHECKOUT_VERSION = _checkout_version()
+DEFAULT_DATA = (PACKAGE.parent / "data" if _CHECKOUT_VERSION
                 else Path.home() / ".local" / "share" / "weltsuche")
 
 CACHE_FILE = "tools.json"
@@ -42,6 +58,25 @@ _ERROR_BROKEN_PIPE = 109
 BOOT = None
 
 log = logging.getLogger("weltsuche.boot")
+
+
+@functools.cache
+def package_version():
+    # a checkout can be ahead of its editable install or have no distribution metadata yet
+    if _CHECKOUT_VERSION:
+        return _CHECKOUT_VERSION
+    from importlib.metadata import version
+    return version("weltsuche")
+
+
+def client_id(mid):
+    """keep string request ids, even the probe names themselves, out of the internal namespace."""
+    return PROBE + mid if isinstance(mid, str) and mid.startswith(PROBE) else mid
+
+
+def _cache_file(argv):
+    # clients sharing one data directory can use different catalogs without evicting each other's copy
+    return "tools.compact.json" if "--compact" in argv else CACHE_FILE
 
 
 def command(argv):
@@ -70,7 +105,7 @@ def _data_dir(argv):
 def cache_key(argv, data_dir):
     """what the tool list depends on: the code (every file of the package by
     size and time), the installed packages, the command line and config.py."""
-    h = hashlib.sha256(repr((CACHE_VERSION, sys.version, argv)).encode())
+    h = hashlib.sha256(repr((CACHE_VERSION, package_version(), sys.version, argv)).encode())
     for root, dirs, files in os.walk(PACKAGE):
         dirs[:] = sorted(d for d in dirs if d != "__pycache__")
         for name in sorted(files):
@@ -111,6 +146,7 @@ class Boot:
     def __init__(self, argv, data_dir, cached=None, key=None, read=None, write=None, peek=None):
         """without a `key` (a server started without `start()`) tools.json is neither read nor written."""
         self.argv, self.data_dir, self.cached, self.key = argv, data_dir, cached, key
+        self._cache_file = _cache_file(argv)
         self.started = time.monotonic()
         self.notes = []
         self.answered_at = None
@@ -129,6 +165,7 @@ class Boot:
         self._init_id = None
         self._init_answered = False
         self._captured = {}
+        self._pending = {}
         self._versions = ([], "")
 
     # the client side
@@ -191,7 +228,7 @@ class Boot:
             # malformed: the server answers it with its error; a list as method broke the lookup below (review 2026-12-09)
             return False
         if method == "initialize":
-            self._init_id = msg["id"]
+            self._init_id = client_id(msg["id"])
             if not self.cached:
                 return False
             result = dict(self.cached["initialize"])
@@ -238,11 +275,11 @@ class Boot:
             log.info(note)
         if self.answered_at is not None:
             waiting = sum(h is not None for h in held) - 1  # the client's initialize, answered already
-            log.info(f"boot: initialize and the tool list answered from {CACHE_FILE} after "
+            log.info(f"boot: initialize and the tool list answered from {self._cache_file} after "
                               f"{self.answered_at - self.started:.2f}s; the server took over after {took:.1f}s "
                               f"with {waiting} messages held")
         else:
-            log.info(f"boot: no usable {CACHE_FILE}; the server answered from the start, built after {took:.1f}s")
+            log.info(f"boot: no usable {self._cache_file}; the server answered from the start, built after {took:.1f}s")
         return held, self._inbox
 
     def probes(self, init_id):
@@ -252,7 +289,8 @@ class Boot:
         self._init_id = init_id
         if self.key is None:
             return []
-        return [{"jsonrpc": "2.0", "id": PROBE + m, "method": m} for m in LISTS]
+        self._pending = {PROBE + m: m for m in LISTS}
+        return [{"jsonrpc": "2.0", "id": mid, "method": m} for mid, m in self._pending.items()]
 
     def passes(self, mid, result):
         """whether the server's answer to request `mid` (None for its own
@@ -265,8 +303,8 @@ class Boot:
             if result is not None:
                 self._captured["initialize"] = result
             passes = not self._init_answered
-        elif isinstance(mid, str) and mid.startswith(PROBE):
-            self._captured[mid[len(PROBE):]] = result
+        elif mid in self._pending:
+            self._captured[self._pending.pop(mid)] = result
             passes = False
         else:
             return True
@@ -285,13 +323,13 @@ class Boot:
         if old == fresh:
             return
         if self._init_answered:
-            log.warning(f"boot: {CACHE_FILE} was stale, the client got the old tool list and a list_changed")
+            log.warning(f"boot: {self._cache_file} was stale, the client got the old tool list and a list_changed")
             if old.get("lists", {}).get("tools/list") != lists.get("tools/list"):
                 self.send({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
         # config.py, created by this start, is part of the next start's key
         key = self.key if self._had_config else cache_key(self.argv, self.data_dir)
-        path = self.data_dir / CACHE_FILE
-        tmp = path.with_name(f"{CACHE_FILE}.{os.getpid()}.tmp")
+        path = self.data_dir / self._cache_file
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
         try:
             tmp.write_text(json.dumps({**fresh, "key": key}, ensure_ascii=False), encoding="utf-8")
             os.replace(tmp, path)
@@ -329,7 +367,7 @@ def start(argv):
         return None
     data_dir = _data_dir(argv)
     key = cache_key(argv, data_dir)
-    cached, note = _load(data_dir / CACHE_FILE, key)
+    cached, note = _load(data_dir / _cache_file(argv), key)
     BOOT = Boot(argv, data_dir, cached, key, peek=_windows_peek() if os.name == "nt" else None)
     if note:
         BOOT.notes.append(note)

@@ -13,18 +13,51 @@ from types import SimpleNamespace
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from . import dorks as dorks_mod
-from . import engines, net, nextcalls, searxng
+from . import browser, engines, net, nextcalls, searxng
 from .engines.common import hit_shows, plain, query_tokens, tokens_shown, wanted_tokens, word_count
 from .models import MAX_QUERIES, EngineStatus, SearchReply, bare_doi
 
 log = logging.getLogger("weltsuche.search")
 
-_TRACKING = ("utm_", "fbclid", "gclid", "yclid", "mc_cid", "mc_eid", "_ga", "ref_src", "spm", "srsltid")
+# a query key that is one of these or starts with one and "_" (spm_id_from, _ga_ABC), never _gallery
+_TRACKING = ("utm", "fbclid", "gclid", "yclid", "mc_cid", "mc_eid", "_ga", "ref_src", "spm", "srsltid")
 
 # host labels that only pick a variant of the same page (www., the mobile
 # site). dropped anywhere left of the registrable name, so post.m.smzdm.com
 # and post.smzdm.com, which both engines listed for one article, merge.
 _VARIANT_LABELS = ("www", "m", "mobile")
+
+# binary documents drop their blank keys (cache busters): one research call
+# read x.pdf and x.pdf?s as two pages. a key with a value can pick a model.
+_STATIC_FILES = (".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".odt", ".ods", ".odp", ".rtf",
+                 ".epub", ".djvu", ".zip", ".7z", ".rar", ".jpg", ".jpeg", ".png", ".gif", ".webp")
+
+# one upstream vote even when its results arrive through different engines or a browser
+SERVES_INDEX_OF = {"startpage": "google", "ecosia": "google", "duckduckgo": "bing", "yahoo": "bing"}
+
+
+def index_of(name):
+    engine = name.removeprefix("browser:")
+    return SERVES_INDEX_OF.get(engine, engine)
+
+
+# a private searxng repeats google's and bing's hits: as its own index it gave every hit it repeated the bonus
+REPEATS_INDEXES = frozenset({"searxng_local"})
+
+
+def _agreed_score(votes):
+    """one result's score from its best vote per index (`votes`): their sum
+    with the bonus for each independent index past the first. a vote of
+    REPEATS_INDEXES counts as the best other index's, or alone."""
+    own = {index: score for index, score in votes.items() if index not in REPEATS_INDEXES}
+    repeated = max((score for index, score in votes.items() if index in REPEATS_INDEXES), default=0.0)
+    if own:
+        top = max(own, key=own.get)
+        own[top] = max(own[top], repeated)
+    else:
+        own = {"": repeated}
+    return sum(own.values()) * (1.0 + 0.5 * (len(own) - 1))
+
 
 # every search of a call at once: each engine keeps its own queue and gap
 # whatever the number of searches, and three at a time left the last of
@@ -77,6 +110,8 @@ SITE_ENGINES_PER_SEARCH = 3
 # one call may carry: past it a new run is refused at once, since runs that
 # outlive their deadline (below) would otherwise pile up behind its spacing
 ENGINE_QUEUED = 16
+# beyond that, one batch of lookups may still hit the local cache
+CACHE_LOOKUP_S = 0.25
 
 # the steps SEARCH_ESCALATION can name, in their default order: what a web
 # search does when every web engine it asked failed, or every engine of the
@@ -91,8 +126,13 @@ ESCALATION_MARGIN_S = 2
 # (_await_runs): the grace for runs still queued starts within this
 RUN_POLL_S = 0.25
 
+# after the fast cut the discussion lane gets this long, not its whole engine
+# limit: a slow redlib held every default search up to SEARCH_ENGINE_DEADLINE_S
+LANE_GRACE_S = 3.0
+
 # engine runs going on now, by (id(runtime), engine, lang, region, n, query,
-# params). a run past SEARCH_ENGINE_DEADLINE_S is shielded, not cancelled:
+# params), with "cache" appended for a cache-only lookup. a run past
+# SEARCH_ENGINE_DEADLINE_S is shielded, not cancelled:
 # wait_for cancelled it and its answer was lost, so the same search asked
 # again started from nothing (2026-10-30). it lands in engines.run's cache,
 # and the same run asked meanwhile joins it. Runtime.close cancels its own.
@@ -100,11 +140,6 @@ _INFLIGHT = {}
 # the net.Progress of each run in _INFLIGHT (task -> progress): whether it
 # still waits for its turn (search's grace) or was sent
 _PROGRESS = weakref.WeakKeyDictionary()
-
-# binary documents ignore their query (cache busters, trackers): one research
-# call read x.pdf and x.pdf?s as two pages. text formats keep it (.md?plain=1)
-_STATIC_FILES = (".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".odt", ".ods", ".odp", ".rtf",
-                 ".epub", ".djvu", ".zip", ".7z", ".rar", ".jpg", ".jpeg", ".png", ".gif", ".webp")
 
 
 def normalize_url(url):
@@ -114,8 +149,11 @@ def normalize_url(url):
     except ValueError:
         return url
     labels = p.netloc.lower().split(".")
-    host = ".".join(label for i, label in enumerate(labels)
-                    if not (label in _VARIANT_LABELS and len(labels) - i > 2))
+    if p.hostname and "@" not in p.netloc and any(label in _VARIANT_LABELS for label in labels[:-2]):
+        # m.co.uk and m.github.io are registrable names in their own right.
+        prefix = p.hostname.rstrip(".").count(".") - browser.site_of(url, strict=True).count(".")
+        labels[:prefix] = [label for label in labels[:prefix] if label not in _VARIANT_LABELS]
+    host = ".".join(labels)
     # the sites package imports fetch, which imports this module: imported on first use
     from .sites.stack_exchange import stackexchange_target
     question = stackexchange_target(url)
@@ -125,10 +163,18 @@ def normalize_url(url):
         # research read it twice (eval case dev-so-err-0308010c, 2026-11-28)
         return f"{host}/questions/{question[1]}"
     path = p.path.rstrip("/") or "/"
-    if path.lower().endswith(_STATIC_FILES):
-        return host + path
-    query = [(k, v) for k, v in parse_qsl(p.query, keep_blank_values=True) if not k.lower().startswith(_TRACKING)]
+    # even a PDF's query can choose a model, language or version
+    static = path.lower().endswith(_STATIC_FILES)
+    query = [(k, v) for k, v in parse_qsl(p.query, keep_blank_values=True)
+             if not _tracking(k) and not (static and not v)]
     return host + path + ("?" + urlencode(sorted(query)) if query else "")
+
+
+def _tracking(key):
+    """whether query key `key` only tracks the click (_TRACKING)."""
+    key = key.lower()
+    # matched by family: an exact match let spm_id_from and _ga_ABC split one page in two
+    return any(key == name or key.startswith(name + "_") for name in _TRACKING)
 
 
 def pick_engines(config, lang, engines_arg):
@@ -138,7 +184,7 @@ def pick_engines(config, lang, engines_arg):
     out = []
     for given in engines_arg or []:
         name = (given or "").strip().lower()
-        members = config.ENGINE_SETS.get(name)
+        members = None if name == "searxng_local" else config.ENGINE_SETS.get(name)
         for engine in (members.get(lang) or members["*"]) if members is not None else [name]:
             if engine and engine not in out:
                 out.append(engine)
@@ -332,9 +378,10 @@ def title_keys(lists, papers):
     return keys
 
 
-def merge(per_engine, max_results, weights=None, query="", papers=()):
+def merge(per_engine, max_results, weights=None, query="", papers=(), *, early=()):
     """per_engine: list of (engine_name, [Hit]). reciprocal-rank fusion with a
-    bonus for agreement between engines; `weights` scales an engine's hits.
+    bonus for agreement between independent indexes. Only the strongest
+    weighted vote from each upstream counts, retaining all engine names.
     the hits of one hit_key are one result, and so is a hit without a doi at
     the address of one with a doi. so are the hits of one paper_title of the
     engines in `papers` (_titles): one without a doi takes the doi the others
@@ -371,7 +418,11 @@ def merge(per_engine, max_results, weights=None, query="", papers=()):
         # treatment" (benchmark of 2026-11-28)
         records = len(tokens) >= 2 and _is_record(name)
         scored = set()
+        late = early and name not in early
         for rank, (hit, own, title) in enumerate(rows):
+            # Skip unqualified late votes without renumbering the provider's other hits.
+            if late and not _relevant_link(hit, tokens):
+                continue
             doi = moved.get(own, own)
             key = _key(doi, hit.url)
             # an engine that listed a title's preprint lists its proceedings copy beside it: openalex's arxiv and
@@ -399,13 +450,14 @@ def merge(per_engine, max_results, weights=None, query="", papers=()):
             entry = merged.get(key)
             if entry is None:
                 entry = merged[key] = hit.model_copy(update={"engines": [], "doi": doi})
-                scores[key], best[key] = 0.0, score
+                scores[key], best[key] = {}, score
             elif score > best[key]:
                 # a doi joins different addresses: the one shown is where the
                 # paper ranked best, not where the first engine listed it
                 best[key] = score
                 entry.url, entry.title = hit.url, hit.title or entry.title
-            scores[key] += score
+            index = index_of(hit._carrier or name)
+            scores[key][index] = max(score, scores[key].get(index, 0.0))
             if name not in entry.engines:
                 entry.engines.append(name)
             if len(hit.snippet) > len(entry.snippet):
@@ -414,8 +466,7 @@ def merge(per_engine, max_results, weights=None, query="", papers=()):
                 entry.title = hit.title
     # a tie (each engine's own first hit scores the same) goes to the hit that shows more of the query: it went
     # to whichever engine came first in the list, an off-topic one too (penny.de, 2026-12-09)
-    order = sorted(merged, key=lambda k: (scores[k] * (1.0 + 0.5 * (len(merged[k].engines) - 1)),
-                                          hit_shows(tokens, merged[k])), reverse=True)
+    order = sorted(merged, key=lambda k: (_agreed_score(scores[k]), hit_shows(tokens, merged[k])), reverse=True)
     return [merged[k] for k in order[:max_results]]
 
 
@@ -766,13 +817,14 @@ async def _screened(rt, held):
 
 
 async def search(rt, query, lang=None, region=None, engines_arg=None, max_results=None, params=None,
-                 sites=None, exclude_sites=None, filetype=None, time=None, escalate=False, discuss=False):
+                 sites=None, exclude_sites=None, filetype=None, time=None, escalate=False, discuss=False, discover=False):
     """one query over its engines, merged. `discuss`: a search of the
     default engines asks the discussion lane too (_lane), and its first
     max_results keep discussion_quota of its discussions (with_discussions);
     the search tools' own searches do, as they escalate. `escalate`: when every web engine
     asked failed, or every engine of the global index did while others
-    answered, the SEARCH_ESCALATION steps follow (_escalation, _escalate). only
+    answered, the SEARCH_ESCALATION steps follow (_escalation, _escalate).
+    mixed failures and empty answers from the defaults can try one more index. only
     the search tool's own searches escalate (search_many, which it runs): a tool
     that plans its engines (dork_search, find_files) had each of its one-engine
     runs ask the whole deep set, a browser page and searxng (review 2026-11-27)."""
@@ -801,8 +853,18 @@ async def search(rt, query, lang=None, region=None, engines_arg=None, max_result
             if why:
                 like = _domain(entry) if why == "is not a bare domain" else "example.com"
                 return refused(f"{label}: {entry!r} {why}; give the host only, like {like}; nothing was searched")
-    known = {*engines.names(config), *config.ENGINE_SETS}
+    known = {*engines.names(config), *config.ENGINE_SETS, "searxng_local"}
     given = list(dict.fromkeys(n for n in ((g or "").strip().lower() for g in engines_arg or []) if n))
+    asked_max = max_results
+    max_results = max(1, int(max_results or config.MAX_RESULTS))
+    automatic = (discover or (escalate and discuss)) and not given and getattr(rt, "corpus", None) is not None
+    if {"docs", "local"}.intersection(given):
+        from . import discovery
+        if len(given) > 1:
+            why = "use docs or local alone. Nothing was searched"
+            return refused(why, [EngineStatus(engine=g, count=0, ok=False, note=why) for g in given])
+        return await discovery.lookup(rt, query, lang, region, given[0], max_results,
+                                      params, sites, exclude_sites, filetype, time)
     unknown = [_unknown(config, n) for n in given if n not in known]
     asked_for = [n for n in given if n in known]
     if given and not asked_for:
@@ -810,15 +872,23 @@ async def search(rt, query, lang=None, region=None, engines_arg=None, max_result
         # one asked (code, papers, shops) without a word
         reply = refused(f"nothing was searched: no engine or set named {', '.join(map(repr, given))} (see engines)",
                         unknown)
+        # the search without the unknown names is the lead: it came back with none
         reply.next = nextcalls.for_search(reply, searched=False, unknown_only=True)
         return reply
     names, skipped = _left_out(config, pick_engines(config, lang, asked_for),
                                {n for n in asked_for if n not in config.ENGINE_SETS}, query)
     n_each = max(1, int(config.PER_ENGINE_RESULTS))
-    max_results = max(1, int(max_results or config.MAX_RESULTS))
     weights = {name: getattr(mod, "WEIGHT", 1.0) for name, mod in engines.MODULES.items()}
     sites = [d for d in map(_domain, sites or []) if d]
     exclude = [d for d in map(_domain, exclude_sites or []) if d]
+    if automatic and not any(map(engines.is_onion, names)):
+        from .discovery import CATALOGS
+        if config.LOCAL_SEARXNG_PORT and "searxng_local" not in names:
+            names.append("searxng_local")
+        if len(sites) == 1 and not (params or time) and not _on("https://" + sites[0], exclude):
+            catalog = CATALOGS.get(sites[0])
+            if catalog and catalog not in names:
+                names.append(catalog)
     filetype = (filetype or "").strip().lower().lstrip(".") or None
     params = dict(params or {})
     if time:
@@ -832,6 +902,8 @@ async def search(rt, query, lang=None, region=None, engines_arg=None, max_result
     names = [*names, *lane]
 
     def takes_time(name):
+        if name == "searxng_local":
+            return True
         # a site engine has no module: its carrier's PARAMS are its own, and
         # time=week never reached reddit's carrier, when reddit was a site engine (review 2026-11-25)
         carrier = (config.SITE_ENGINES.get(name) or (name, None))[0]
@@ -844,6 +916,14 @@ async def search(rt, query, lang=None, region=None, engines_arg=None, max_result
         return {k: v for k, v in params.items() if k != "time" or timed} or None
 
     deadline = float(config.SEARCH_ENGINE_DEADLINE_S)
+    try_deep = (escalate and not given and config.SEARCH_ESCALATION_GLOBAL_INDEX
+                and "deep" in config.SEARCH_ESCALATION and not any(map(engines.is_onion, names)))
+    spares = [e for e in _deep_engines(config, lang, query) if e not in names] if try_deep else []
+    # leave time for one more independent index inside the original deadline.
+    reserve = STEP_MIN_S["deep"] + ESCALATION_MARGIN_S
+    available = max(.01, deadline - (asyncio.get_running_loop().time() - started)) if automatic else deadline
+    primary_s = available - reserve if spares and available >= 2 * reserve else available
+    primary_rt = with_limits(rt, SEARCH_ENGINE_DEADLINE_S=primary_s) if primary_s < deadline else rt
 
     def n_of(name):
         # an engine that pages cheaply (PAGED: google's element, a request a
@@ -859,29 +939,85 @@ async def search(rt, query, lang=None, region=None, engines_arg=None, max_result
         carrier = (config.SITE_ENGINES.get(name) or (name, None))[0]
         rw = dorks_mod.rewrite(dork if name in DORK_ENGINES else query, carrier)
         if not rw.query:
-            return ([], EngineStatus(engine=name, ok=True, count=0, note="; ".join(rw.notes))), None, rw
+            return ([], EngineStatus(engine=name, ok=False, count=0, note="; ".join(rw.notes))), None, rw
         asked = engine_params(name)
         if rw.params.get("time") and takes_time(name) and not (asked or {}).get("time"):
             asked = {**(asked or {}), "time": rw.params["time"]}
-        task = _flight(rt, name, rw.query, lang, region, n_of(name), asked)
+        # an automatic catalog lookup must not borrow a user's GitHub login.
+        anonymous = not given and carrier in ("github", "github_code")
+        source_rt = with_limits(primary_rt, GITHUB_AUTH="none") if anonymous else primary_rt
+        task = _flight(source_rt, name, rw.query, lang, region, n_of(name), asked)
         if task is None:
-            return ([], EngineStatus(engine=name, ok=False, count=0, note=(
-                f"rate limited here: {ENGINE_QUEUED} runs of {name} are running or waiting in this process; "
-                f"use other engines meanwhile, or call again later with fewer queries"))), None, rw
+            return _queue_full(name), None, rw
         # tor is slower: an onion engine's two hops of circuits, and on first
         # use tor's download and bootstrap
         limit = ((float(config.ONION_SEARCH_DEADLINE_S), "ONION_SEARCH_DEADLINE_S") if engines.is_onion(name)
-                 else (deadline, "SEARCH_ENGINE_DEADLINE_S"))
+                 else (primary_s, "SEARCH_ENGINE_DEADLINE_S"))
         return task, limit, rw
 
+    papers = _paper_engines(config)
+    checked = None
+    # the engines that had answered when the ranked page ended the wait
+    early = set()
+
+    def ranked(lists):
+        """(the first max_results, how many the discussion quota moved up, every hit ranked)."""
+        candidates = merge(lists, sum(len(hits) for _, hits in lists), weights, query, papers, early=early)
+        # the quota holds for english only: reddit answers a german or other query with english threads
+        # mostly, and two of them took places of the language's own results (2026-12-01)
+        page, moved = candidates[:max_results], 0
+        if lang in DISCUSSION_QUOTA_LANGS and any(hits for name, hits in lists if name in lane):
+            page, moved = with_discussions(candidates, max_results)
+        # A merge may keep a longer, less relevant snippet for a duplicate.
+        if checked and not qualifies(page):
+            return checked
+        return page, moved, candidates
+
+    def qualifies(page):
+        tokens = query_tokens(query)
+        return len(page) == max_results and all(_relevant_link(hit, tokens) for hit in page)
+
+    def ready(answers):
+        nonlocal checked
+        # Check the page the caller would see, including arrivals during the grace.
+        # Onion screening can change that page, so leave those searches on the normal path.
+        if any(net.holds_onion(h.url) for hits, _ in answers for h in hits):
+            return False
+        result = ranked([(status.engine, hits) for hits, status in answers])
+        if qualifies(result[0]):
+            checked = result
+            early.update(status.engine for _, status in answers)
+            return True
+        return False
+
     started_runs = [start(name) for name in names]
-    answers = await _await_runs([(run, limit) for run, limit, _ in started_runs], float(config.SEARCH_QUEUE_GRACE_S))
+    if started_runs and all(not rw.query for _, _, rw in started_runs):
+        omitted = [answer[1] for answer, _, _ in started_runs]
+        return refused("nothing was searched: no engine could use the query", [*omitted, *unknown, *skipped])
+    enough = None
+    fast_grace = float(config.SEARCH_FAST_GRACE_S) if automatic else 0
+    if (fast_grace and max_results <= (10 if asked_max is None else 8) and not params and not any(asked_args.values())
+            and not any(map(engines.is_onion, names))):
+        enough = _web_coverage(config, set(names) - set(lane), query, max_results)
+    answers = await _await_runs([(run, limit) for run, limit, _ in started_runs], float(config.SEARCH_QUEUE_GRACE_S),
+                                enough=enough, fast_grace=fast_grace, ready=ready,
+                                keep={i for i, name in enumerate(names) if name in lane})
     results = []
+    pending = []
     for name, (_, limit, rw), answer in zip(names, started_runs, answers):
-        if answer is _UNSENT:
+        if answer is _PENDING:
+            pending.append(name)
+            hits, status = [], EngineStatus(engine=name, ok=False, count=0, note=(
+                "still running: independent indexes filled this search (SEARCH_FAST_GRACE_S)"
+                + (f" and the discussion lane had {LANE_GRACE_S:.0f}s more" if name in lane else "")))
+        elif answer is _UNSENT:
             hits, status = [], EngineStatus(engine=name, ok=False, count=0, note=(
                 f"not sent: its turn behind other searches of {name} did not come within {limit[0]:.0f}s "
                 f"({limit[1]})"))
+        elif name == "searxng_local" and (answer is _QUEUED or answer is _TIMED_OUT):
+            reason = "still queued" if answer is _QUEUED else "timed out"
+            hits, status = [], EngineStatus(engine=name, ok=False, count=0, note=(
+                f'{reason}: after a pause, retry the local server alone with engines=["searxng_local"]'))
         elif answer is _TIMED_OUT:
             log.warning("engine %s: no answer within %.0fs for %r", name, limit[0],
                         "(an onion search)" if engines.is_onion(name) else query)
@@ -914,17 +1050,6 @@ async def search(rt, query, lang=None, region=None, engines_arg=None, max_result
         undated = [n for n in names if not takes_time(n)]
         if undated:
             notes.append(f"time={params['time']} not applied by {', '.join(undated)} (no date filter there)")
-    papers = _paper_engines(config)
-
-    def ranked(lists):
-        """(the first max_results, how many the discussion quota moved up, every hit ranked)."""
-        pool = merge(lists, sum(len(hits) for _, hits in lists), weights, query, papers)
-        # the quota holds for english only: reddit answers a german or other query with english threads
-        # mostly, and two of them took places of the language's own results (2026-12-01)
-        if lang not in DISCUSSION_QUOTA_LANGS or not any(hits for name, hits in lists if name in lane):
-            return pool[:max_results], 0, pool
-        return *with_discussions(pool, max_results), pool
-
     merged, moved, pool = ranked(per_engine)
 
     # the hint reads only the engines the caller asked, so it is taken before
@@ -936,12 +1061,24 @@ async def search(rt, query, lang=None, region=None, engines_arg=None, max_result
             else "")
     why, targets = (_escalation(config, asked_statuses, [(n, h) for n, h in per_engine if n not in lane],
                                 [n for n in names if n not in lane])
-                    if escalate and config.SEARCH_ESCALATION else ("", None))
+                    if escalate and config.SEARCH_ESCALATION and "searxng_local" not in given else ("", None))
+    partial = False
+    if try_deep and not merged and not why:
+        web = _web_engines(config)
+        attempted = [s for s in asked_statuses if s.engine in web]
+        answered_by = {index_of(s.engine) for s in attempted if s.ok and not s.off_sites}
+        if answered_by and any(not s.ok or s.off_sites for s in attempted):
+            independent = {e for e in spares if index_of(e) not in answered_by}
+            if not independent:
+                notes.append("partial coverage: no other independent index in the deep set")
+            else:
+                why, targets = "partial coverage: some web engines failed, the others found nothing", independent
+                partial = True
     lists, steps = [], []
     if why:
         lists, more, steps = await _escalate(
             rt, why, targets, query, dork, lang, region, names, statuses, max_results, n_each, asked_params, params,
-            asked_args, args, typed, started + deadline)
+            asked_args, args, typed, started + deadline, deep_only=partial)
         # merged with the search's own hits: a chinese search whose global
         # index failed keeps baidu's hits next to google's
         merged, moved, pool = ranked([*per_engine, *lists])
@@ -950,8 +1087,9 @@ async def search(rt, query, lang=None, region=None, engines_arg=None, max_result
     # off site:mhlw.go.jp was left out in the deep step, and the summary
     # counted the search's own engines only (review 2026-11-28)
     notes.extend([*_filter_notes(statuses), *steps])
-    if lane:
-        notes.append(_lane_note(lane, per_engine, merged, moved, max_results))
+    finished_lane = [name for name in lane if name not in pending]
+    if finished_lane:
+        notes.append(_lane_note(finished_lane, per_engine, merged, moved, max_results))
     if short := _shortened(merged):
         notes.append(short)
     if hint and not merged:
@@ -965,7 +1103,7 @@ async def search(rt, query, lang=None, region=None, engines_arg=None, max_result
     answered = [s.engine for s in statuses if s.ok and s.engine in kept]
     # names only: why each engine did not answer is in its status already
     empty = [s.engine for s in statuses if s.ok and s.engine not in kept]
-    failed = [s.engine for s in statuses if not s.ok]
+    failed = [s.engine for s in statuses if not s.ok and s.engine not in pending]
     # the advice once, not in every engine's note: an eight-search call
     # repeated it per engine and per search (fresh-agent trial 2026-12-06)
     queued = [s.engine for s in statuses if not s.ok and s.note.startswith(_QUEUE_NOTES)]
@@ -975,6 +1113,7 @@ async def search(rt, query, lang=None, region=None, engines_arg=None, max_result
         summary=f"{len(merged)} results from {', '.join(answered) or 'no engine'}"
                 + (f"; nothing found by {', '.join(empty)}" if empty else "")
                 + (f"; no answer from {', '.join(failed)} (see engines)" if failed else "")
+                + (f"; still running: {', '.join(pending)}" if pending else "")
                 + (f"; {', '.join(queued)} had no turn in time (spacing): the others carried the query; ask "
                    f"again later or with fewer searches" if queued else "")
                 + (f"; left out: {', '.join(left)} (see engines)" if left else "")
@@ -982,34 +1121,100 @@ async def search(rt, query, lang=None, region=None, engines_arg=None, max_result
                 + "".join(f"; {n}" for n in notes),
     )
     reply._pool = pool
-    # none for an onion search: its next calls sent its query to the clear
-    # web engines and google's autocomplete from this address, a query the
-    # csam filter refused included (review 2026-11-27)
-    if not merged and not any(map(engines.is_onion, names)):
+
+    def empty_next():
         # the engines a search of the deep set asks: wikipedia skips a long
         # query, and the deep set asked again was the call just made (review 2026-11-27)
         asked = {s.engine for s in statuses}
-        reply.next = nextcalls.for_search(reply, deep_asked=set(_deep_engines(config, lang, query)) <= asked,
-                                          sites=sites, exclude_sites=exclude, filetype=filetype,
-                                          time=params.get("time"))
+        retry_time = str(params.get("time", "")).strip().lower()
+        return nextcalls.for_search(reply, deep_asked=set(_deep_engines(config, lang, query)) <= asked,
+                                    sites=sites, exclude_sites=exclude, filetype=filetype,
+                                    time=retry_time if retry_time in TIMES else None,
+                                    params=asked_params, max_results=asked_max)
+
+    if automatic and not merged and not any(map(engines.is_onion, names)):
+        from . import discovery
+        loop = asyncio.get_running_loop()
+        remaining = min(started + deadline - loop.time(), 8)
+        if remaining > 0:
+            saved = await discovery.lookup(rt, query, lang, region, "docs", max_results, asked_params,
+                                           sites, exclude, filetype, time, automatic=True, budget=remaining)
+            if saved and saved.results:
+                # only a docs catalog answer is final: saved pages alone kept research
+                # from widening and lost the deep retry
+                saved._direct = any(e.startswith("docs:") for h in saved.results for e in h.engines)
+                if not saved._direct:
+                    saved.next = empty_next()
+                saved.engines.extend(reply.engines)
+                saved.summary += ("; web coverage incomplete: " if failed else "; web search empty: ") + reply.summary
+                return saved
+            if saved:
+                reply.engines.extend(saved.engines)
+                reply.summary += "; " + saved.summary
+    # none for an onion search: its next calls sent its query to the clear
+    # web engines and google's autocomplete from this address, a query the
+    # csam filter refused included (review 2026-11-27)
+    # explicit engines get their leads too: an empty search of them had none
+    if not merged and not any(map(engines.is_onion, names)):
+        reply.next = empty_next()
     return reply
 
 
 # what _await_runs gives for a run it stopped waiting for: past its time
-# limit, or still queued past the grace
+# limit, still queued past the grace, or pending after enough results
 _TIMED_OUT = object()
 _QUEUED = object()
+_PENDING = object()
 # still queued at its own limit: engines._unsent_cut gives its turn back, it is not sent
 _UNSENT = object()
 
 
-async def _await_runs(started, grace):
+def _relevant_link(hit, tokens):
+    try:
+        address = urlsplit(hit.url)
+    except ValueError:
+        return False
+    return (address.scheme in ("http", "https") and address.hostname and not engine_redirect(hit.url)
+            and not net.holds_onion(hit.url) and hit_shows(tokens, hit) * 2 > len(tokens))
+
+
+def _web_coverage(config, names, query, max_results):
+    """Track only topical results from independent web indexes for a plain query."""
+    if word_count(query) > 8 or any(t.kind != dorks_mod.WORD or t.sign for t in dorks_mod.tokenize(query)):
+        return None
+    tokens = query_tokens(query)
+    providers = DORK_ENGINES.intersection(names).difference(config.SITE_ENGINES, {"searxng_local"})
+    if not tokens or len({index_of(n) for n in providers}) < 2:
+        return None
+    # Do not cut off all global engines while only the regional ones have answered.
+    global_indexes = {index_of(n) for n in _index_engines(config) & providers}
+    indexes, pages, hosts = set(), set(), set()
+
+    def enough(hits, status):
+        if not status.ok or status.off_sites or status.engine not in providers:
+            return False
+        for hit in hits:
+            if not _relevant_link(hit, tokens):
+                continue
+            indexes.add(index_of(status.engine))
+            pages.add(hit_key(hit))
+            hosts.add(_domain(hit.url))
+        return (len(indexes) >= 2 and len(hosts) >= 2 and len(pages) >= max(3, max_results)
+                and (not global_indexes or bool(indexes & global_indexes)))
+
+    return enough
+
+
+async def _await_runs(started, grace, *, enough=None, fast_grace=0, ready=None, keep=()):
     """the answer of each of `started`, [(run, (limit, setting))], in order:
     its (hits, status); _TIMED_OUT for a run not done within its limit
     (seconds from now); _QUEUED for a run still waiting for its turn
     (net.Progress "queued") `grace` seconds after the moment every run still
     out was queued while another one was done. an entry whose limit is None
-    is an answer already. one engine's queue (spacing behind sibling
+    is an answer already. _PENDING marks runs still out fast_grace seconds
+    after enough useful results arrived, if the ranked page is ready; the
+    runs at the indexes in `keep` get LANE_GRACE_S more before they are.
+    one engine's queue (spacing behind sibling
     searches), toll or slow answer never holds the whole search, and a run is
     never cancelled here: it goes on into the cache, and the same search
     asked again joins it (_flight)."""
@@ -1018,14 +1223,18 @@ async def _await_runs(started, grace):
     out = [run if limit is None else None for run, limit in started]
     waiting = {i: (run, begun + limit[0]) for i, (run, limit) in enumerate(started) if limit is not None}
     grace_ends = None
+    fast_ends = None
+    capped = set()
     while waiting:
         for i, (run, ends) in list(waiting.items()):
             if run.done():
                 out[i] = run.result()
                 del waiting[i]
+                if enough and fast_ends is None and enough(*out[i]):
+                    fast_ends = loop.time() + fast_grace
             elif loop.time() >= ends:
                 queued_then = getattr(_PROGRESS.get(run), "phase", "") == "queued"
-                out[i] = _UNSENT if queued_then else _TIMED_OUT
+                out[i] = _PENDING if i in capped else _UNSENT if queued_then else _TIMED_OUT
                 del waiting[i]
         if not waiting:
             break
@@ -1042,9 +1251,38 @@ async def _await_runs(started, grace):
                     out[i] = _QUEUED
                 break
         ends = min(e for _, e in waiting.values())
-        if grace_ends is not None:
-            ends = min(ends, max(grace_ends, loop.time()))
-        await asyncio.wait([run for run, _ in waiting.values()], timeout=max(0.0, min(RUN_POLL_S, ends - loop.time())))
+        if fast_ends is not None:
+            if loop.time() >= fast_ends:
+                if ready is None or ready([answer for answer in out if isinstance(answer, tuple)]):
+                    # the lane is waited for: cut, a reddit answer after the web engines lost every thread
+                    lane_ends = loop.time() + LANE_GRACE_S
+                    for i, (run, ends) in list(waiting.items()):
+                        if i not in keep:
+                            out[i] = _PENDING
+                            del waiting[i]
+                        elif lane_ends < ends:
+                            waiting[i] = (run, lane_ends)
+                            capped.add(i)
+                    fast_ends = enough = None
+                    if not waiting:
+                        break
+                    continue
+                fast_ends = enough = None
+            else:
+                ends = min(ends, fast_ends)
+        # an engine sent during the grace keeps its own deadline. a past queue deadline spins wait(0).
+        if grace_ends is not None and len(queued) == len(waiting):
+            ends = min(ends, grace_ends)
+        runs = [run for run, _ in waiting.values()]
+        timeout = max(0.0, min(RUN_POLL_S, ends - loop.time()))
+        if enough and fast_ends is None:
+            await asyncio.wait(runs, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
+        else:
+            await asyncio.wait(runs, timeout=timeout)
+    # web engines can finish while the discussion lane uses its extra time.
+    for i, answer in enumerate(out):
+        if answer is _PENDING and (run := started[i][0]).done():
+            out[i] = run.result()
     return out
 
 
@@ -1147,7 +1385,7 @@ def _escalation(config, statuses, per_engine, names):
 
 
 async def _escalate(rt, why, targets, query, dork, lang, region, asked, statuses, max_results, n, asked_params, params,
-                    asked_args, args, typed, end):
+                    asked_args, args, typed, end, *, deep_only=False):
     """([(engine, hits)], [EngineStatus], notes) of the SEARCH_ESCALATION
     steps of a search that goes on (`why`, from _escalation), in order until
     one gives hits, each within what is left of the search's deadline (`end`,
@@ -1158,7 +1396,7 @@ async def _escalate(rt, why, targets, query, dork, lang, region, asked, statuses
     `args` and `typed` are the search's filters, as _enforced takes them."""
     loop = asyncio.get_running_loop()
     found, more, notes = [], [], [f"escalation: {why}"]
-    for step in rt.config.SEARCH_ESCALATION:
+    for step in ("deep",) if deep_only else rt.config.SEARCH_ESCALATION:
         left = end - loop.time()
         if left < STEP_MIN_S[step]:
             notes.append(f"escalation {step}: not tried, {max(0.0, left):.0f}s were left of SEARCH_ENGINE_DEADLINE_S")
@@ -1173,7 +1411,7 @@ async def _escalate(rt, why, targets, query, dork, lang, region, asked, statuses
             async with bound:
                 if step == "deep":
                     found, got, note = await _deep_step(rt, query, lang, region, asked, targets, n, max_results,
-                                                        asked_params, asked_args, budget)
+                                                        asked_params, asked_args, budget, one=deep_only)
                 elif step == "browser":
                     found, got, note = await _browser_step(rt, query, dork, lang, region, [*statuses, *more],
                                                            targets, n, params, args, typed, max_results, budget)
@@ -1193,7 +1431,7 @@ async def _escalate(rt, why, targets, query, dork, lang, region, asked, statuses
     return found, more, notes
 
 
-async def _deep_step(rt, query, lang, region, asked, targets, n, max_results, params, args, budget):
+async def _deep_step(rt, query, lang, region, asked, targets, n, max_results, params, args, budget, *, one=False):
     # the engines a search of the set asks: searched by name below, each one
     # counted as named, and wikipedia was sent a query too long for it (review 2026-11-28)
     names = [e for e in _deep_engines(rt.config, lang, query) if e not in asked and (targets is None or e in targets)]
@@ -1201,15 +1439,22 @@ async def _deep_step(rt, query, lang, region, asked, targets, n, max_results, pa
         return [], [], "escalation deep: every engine of the deep set was asked already"
     # resting, each answers from its rest at once, and the step spent its
     # budget on their fallbacks (2026-11-30)
-    rests = [(name, await rt.breakers.status(engines.breaker_of(engines.MODULES[name], name, region)))
-             for name in names]
+    def bucket(name):
+        if name == "searxng_local":
+            from . import local_searxng
+            return local_searxng.bucket(rt.config.LOCAL_SEARXNG_PORT)
+        return engines.breaker_of(engines.MODULES.get(name), name, region)
+
+    rests = [(name, await rt.breakers.status(bucket(name))) for name in names]
     if all(is_open for _, (is_open, _, _) in rests):
         return [], [], ("escalation deep: passed over, every engine of the deep set not asked yet rests ("
                         + ", ".join(f"{name} {left}s" for name, (_, _, left) in rests) + ")")
-    bounded = with_limits(rt, SEARCH_ENGINE_DEADLINE_S=budget)
+    if one:
+        names = [next(name for name, (is_open, _, _) in rests if not is_open)]
+    bounded = with_limits(rt, SEARCH_ENGINE_DEADLINE_S=budget, GITHUB_AUTH="none")
     # a search per engine: each list comes back as its engine ranked it, for
     # the merge with the search's own hits (one search of all gave one merged list)
-    subs = await asyncio.gather(*(search(bounded, query, lang, region, [name], n, params, escalate=False, **args)
+    subs = await asyncio.gather(*(search(bounded, query, lang, region or "all", [name], n, params, escalate=False, **args)
                                   for name in names))
     lists = [(name, sub.results) for name, sub in zip(names, subs)]
     return lists, [s for sub in subs for s in sub.engines], (
@@ -1319,22 +1564,62 @@ def flight_owner(rt):
     return id(getattr(rt, "_rt", rt))
 
 
+def _queue_full(name):
+    return [], EngineStatus(engine=name, ok=False, count=0, note=(
+        f"rate limited here: {ENGINE_QUEUED} runs of {name} are running or waiting in this process; "
+        f"use other engines meanwhile, or call again later with fewer queries"))
+
+
+async def _run_engine(rt, name, query, lang, region, n, params, cache_only):
+    try:
+        args = (name, rt.http, rt.breakers, rt.cache, rt.config, query, lang, region, n, params)
+        if cache_only:
+            try:
+                async with asyncio.timeout(CACHE_LOOKUP_S):
+                    hits, status = await engines.cached_run(*args) or _queue_full(name)
+            except TimeoutError:
+                return _queue_full(name)
+        else:
+            hits, status = await engines.run(*args)
+        if site := rt.config.SITE_ENGINES.get(name):
+            for hit in hits:
+                hit._carrier = hit._carrier or site[0]
+        return hits, status
+    except Exception as e:
+        # a provider or its cache can fail before the handler in engines.run. preserve the other results.
+        log.exception("engine %s: run failed", name)
+        return [], EngineStatus(engine=name, ok=False, count=0, note=net.bug(e, "internal error,"))
+
+
 def _flight(rt, name, query, lang, region, n, params):
-    """the run of one engine query: the one going on now, or a new one; None
-    when ENGINE_QUEUED runs of the engine are running or waiting already."""
+    """join a shared run or start one. above the engine cap only bounded local cache reads may start."""
     loop = asyncio.get_running_loop()
     key = (flight_owner(rt), name, lang, region, n, query, tuple(sorted((k, str(v)) for k, v in (params or {}).items())))
+    login = None
+    if (rt.config.SITE_ENGINES.get(name) or (name,))[0] in ("github", "github_code"):
+        # keep CLI discovery inside the engine deadline. until it resolves, a run has no shareable identity.
+        login = engines.github.current(rt.config)
+        key = (*key, engines.github.cache_scope(login) if login is not None else object())
     task = _INFLIGHT.get(key)
     if task is not None and task.get_loop() is loop:
         return task
-    if sum(k[:2] == key[:2] and t.get_loop() is loop for k, t in _INFLIGHT.items()) >= ENGINE_QUEUED:
-        return None
+    active = [k for k, t in _INFLIGHT.items() if k[:2] == key[:2] and t.get_loop() is loop]
+    probes = sum(k[-1] == "cache" for k in active)
+    cache_only = len(active) - probes >= ENGINE_QUEUED
+    if cache_only:
+        # keep probes separate from real runs. a cache miss must never start network work.
+        key = (*key, "cache")
+        task = _INFLIGHT.get(key)
+        if task is not None and task.get_loop() is loop:
+            return task
+        if rt.cache is None or probes >= MAX_QUERIES:
+            return None
     # the run's own Progress, set in its context before the task copies it
     progress = net.Progress()
     token = net.PROGRESS.set(progress)
     try:
-        task = asyncio.ensure_future(engines.run(name, rt.http, rt.breakers, rt.cache, rt.config, query, lang,
-                                                 region, n, params))
+        with engines.github.pinned(login) if login is not None else contextlib.nullcontext():
+            task = asyncio.ensure_future(_run_engine(rt, name, query, lang, region, n, params, cache_only))
     finally:
         net.PROGRESS.reset(token)
     _INFLIGHT[key] = task

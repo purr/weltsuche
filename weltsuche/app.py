@@ -1,6 +1,6 @@
 """the command line, and the mcp server's entry point.
 
-    python -m weltsuche serve                 the mcp server over stdio (what claude code starts)
+    python -m weltsuche serve [--compact]     the mcp server over stdio
     python -m weltsuche search WORDS...       one search, results as text
     python -m weltsuche fetch URL             one page, text as it would reach the model
     python -m weltsuche call TOOL '{...}'     one mcp tool with json arguments, its reply as a model gets it
@@ -31,7 +31,8 @@ from .engines import github
 from .fetch import fetch
 from .runtime import Runtime
 from .search import search
-from .server import build, log_moved, open_log, serve
+from .server import build, log_moved, open_log, search_answered, serve
+from .server import tool_error as _top_error
 
 log = logging.getLogger("weltsuche.app")
 
@@ -87,13 +88,14 @@ def _arguments(text):
 
 
 def _parser():
-    p = argparse.ArgumentParser(prog="weltsuche", description="multilingual web search and page reading, as an mcp server for claude code")
+    p = argparse.ArgumentParser(prog="weltsuche", description="multilingual web search and page reading over MCP and the command line")
     p.add_argument("--data", metavar="DIR", help=f"data directory: config.py, state, cache, cookies, ocr models, log (default: {boot.DEFAULT_DATA})")
     p.add_argument("--debug", action="store_true", help="log everything, and to stderr too")
     p.add_argument("--set", action="append", default=[], type=_setting, metavar="KEY=VALUE",
                    help="a setting of config.py for this run, over the file (repeatable)")
     sub = p.add_subparsers(dest="command", required=True, metavar="COMMAND")
-    sub.add_parser("serve", help="run the mcp server over stdio (claude code starts this)")
+    server = sub.add_parser("serve", help="run the MCP server over stdio")
+    server.add_argument("--compact", action="store_true", help="offer only search, fetch and engines_status")
     s = sub.add_parser("search", help="one search, results as text")
     s.add_argument("words", nargs="+", help="the query, in the language of --lang")
     s.add_argument("--lang", help="iso 639-1 language, or a tag like zh-TW")
@@ -326,13 +328,15 @@ async def _command(args, config, data_dir):
     await rt.start()
     try:
         if args.command == "serve":
-            await serve(rt)
+            await serve(rt, compact=args.compact)
             return OK
         if args.command == "search":
             engines_arg = [e for e in args.engines.split(",") if e] if args.engines else None
             params = dict(args.param)
-            _print_search(await search(rt, " ".join(args.words), args.lang, args.region, engines_arg, args.max, params))
-            return OK
+            reply = await search(rt, " ".join(args.words), args.lang, args.region, engines_arg, args.max, params,
+                                 discover=True)
+            _print_search(reply)
+            return OK if search_answered(reply.model_dump()) else FAILED
         if args.command == "fetch":
             page = await fetch(rt, args.url, args.lang, args.max_chars, args.offset, args.raw, args.focus)
             _print_page(page)
@@ -347,9 +351,7 @@ async def _command(args, config, data_dir):
             blocks = out[0] if isinstance(out, tuple) else out
             text = "\n".join(t for b in blocks if (t := getattr(b, "text", None)) is not None)
             ui.write(text + "\n")
-            # a refused argument or a failed tool is a reply with an error at
-            # its top, which exited 0 like an answer (review 2026-11-25)
-            return FAILED if _top_error(text) else OK
+            return FAILED if _top_error(text, args.tool) else OK
         if args.command == "drift":
             report = await drift.watch(rt, data_dir)
             for kind, label, detail in report.lines:
@@ -373,15 +375,6 @@ async def _command(args, config, data_dir):
     finally:
         if args.command != "serve":
             await rt.close()
-
-
-def _top_error(text):
-    """the error a tool's json reply carries at its top level, or ""."""
-    try:
-        reply = json.loads(text)
-    except ValueError:
-        return ""
-    return (reply.get("error") or "") if isinstance(reply, dict) else ""
 
 
 def run(argv=None):

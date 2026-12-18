@@ -22,6 +22,7 @@ import datetime
 import logging
 import re
 import time
+from urllib.parse import urlsplit
 
 from . import angles, net, nextcalls
 from . import browser as browser_mod
@@ -191,13 +192,39 @@ def _pages(searches, papers=frozenset()):
     return lambda hit: root(search_mod.hit_key(hit))
 
 
+def _sensitive(url):
+    try:
+        # Google News RSS article IDs resemble tokens. Only exempt the public resolver path here.
+        parts = urlsplit(url)
+        if (parts.scheme == "https" and parts.netloc.lower() == "news.google.com" and not parts.fragment
+                and re.fullmatch(r"/rss/articles/CBM[A-Za-z0-9_-]+", parts.path)):
+            return fetch_mod._named_secret(url)
+        return fetch_mod._holds_secret(url)
+    except ValueError:
+        return True
+
+
+def _withheld(url):
+    """pick's line for a link _sensitive keeps out of the reads: its host and
+    first path segment when that holds no secret, never the token itself."""
+    try:
+        parts = urlsplit(url)
+        shown = parts.hostname or ""
+        first = next((seg for seg in parts.path.split("/") if seg), "")
+        if first and not fetch_mod._holds_secret(f"https://{shown}/{first}"):
+            shown += "/" + first
+    except ValueError:
+        return "a link that does not parse: not read"
+    return f"{shown}/…: not read, its address carries a login, a secret or a token"
+
+
 def pick(searches, read, per_site, papers=frozenset()):
     """(urls to read in order, each with the search that found it; skipped
     lines; spares: the urls past `read` that come next in the same order,
     per_site counted on, to read in place of pages that could not be read).
     round-robin over the searches' ranked results; `papers` as _pages
     takes it."""
-    picked, seen, per, skipped, spares = [], set(), {}, [], []
+    picked, seen, per, skipped, spares, withheld = [], set(), {}, [], [], set()
     queues = [list(s.results) for s in searches]
     page_of = _pages(searches, papers)
     origin = {}
@@ -209,6 +236,12 @@ def pick(searches, read, per_site, papers=frozenset()):
             hit: Hit = q[rank]
             page = page_of(hit)
             if page in seen:
+                continue
+            if _sensitive(hit.url):
+                # named once per page, after the dedup: a generic line came once per search that listed it
+                if page not in withheld:
+                    withheld.add(page)
+                    skipped.append(_withheld(hit.url))
                 continue
             seen.add(page)
             if any(n in hit.url for n in _NOT_PAGES):
@@ -318,7 +351,8 @@ def _next_hits(limited, n, page_of, allowed):
     `limited` ((search, sites) pairs) that `allowed` lets through (pages not
     read yet, sites that walled none), one each of the pages `page_of`
     (_pages) names, the next one of each search in turn."""
-    queues = [[h for h in s.results if not any(x in h.url for x in _NOT_PAGES) and allowed(h)] for s, _ in limited]
+    queues = [[h for h in s.results if not _sensitive(h.url) and not any(x in h.url for x in _NOT_PAGES)
+               and allowed(h)] for s, _ in limited]
     out, seen = [], set()
     for rank in range(max(map(len, queues), default=0)):
         for (s, sites), queue in zip(limited, queues):
@@ -363,7 +397,7 @@ async def _sized(rt, request, page, tokens, wait=REFOCUS_WAIT_S):
     request = request.model_copy(update={"max_chars": max(200, share)})
     try:
         again = await asyncio.wait_for(fetch_mod.fetch(rt, request.url, request.lang, request.max_chars,
-                                                       focus=request.focus), wait)
+                                                       focus=request.focus, rescue=request.rescue), wait)
     except TimeoutError:
         return request, page
     return request, (page if again.error else again)
@@ -536,7 +570,8 @@ async def _passages_for(rt, request, page, query, title):
     in the rest of its share."""
 
     def read(size, focus, then=None, shown=()):
-        return fetch_mod.fetch(rt, request.url, request.lang, size, focus=focus, focus_then=then, focus_shown=shown)
+        return fetch_mod.fetch(rt, request.url, request.lang, size, focus=focus, focus_then=then, focus_shown=shown,
+                               rescue=request.rescue)
 
     def better(again):
         return not again.error and not page.text.startswith(again.text)
@@ -618,16 +653,12 @@ async def _refocused(rt, request, page, query, title, wait=REFOCUS_WAIT_S):
                            f"and no focus given: {why}")
 
 
-# the engines that serve another engine's index (their modules' docstrings)
-SERVES_INDEX_OF = {"startpage": "google", "ecosia": "google", "duckduckgo": "bing", "yahoo": "bing"}
-
-
 async def _fast_engines(rt, lang, region):
     """up to ANGLE_ENGINES web engines of the global index among `lang`'s
     defaults for an angle, google first: those that neither rest, are paced
     up after rate limits, nor keep their searches wider apart than
     ENGINE_GAP_S (brave), one of each index before a second of the same
-    (SERVES_INDEX_OF); then, when those are fewer, any other that does not
+    (search.index_of); then, when those are fewer, any other that does not
     rest. an eval run with google, startpage and yahoo resting found none of
     the first kind and asked no web angle at all; google and startpage both
     missed the roundup of peptide nasal sprays that yahoo ranked first for
@@ -650,12 +681,12 @@ async def _fast_engines(rt, lang, region):
 
 
 def _of_each_index(names):
-    """`names` reordered: one of each index first (SERVES_INDEX_OF), then the rest."""
+    """`names` reordered: one of each index first, then the rest."""
     first, seen = [], set()
     for name in names:
-        if SERVES_INDEX_OF.get(name, name) not in seen:
+        if search_mod.index_of(name) not in seen:
             first.append(name)
-            seen.add(SERVES_INDEX_OF.get(name, name))
+            seen.add(search_mod.index_of(name))
     return [*first, *(n for n in names if n not in first)]
 
 
@@ -672,7 +703,7 @@ async def _angle_plans(rt, queries, searches):
 
     year = datetime.date.today().year
     for i, (q, s) in enumerate(zip(queries, searches)):
-        if q.engines:
+        if q.engines or s._direct or not (s.engines or s.results):
             continue
         if len(s.results) < WIDEN_BELOW:
             plans.append((i, q.query, ["deep"], f"{len(s.results)} results were few"))
@@ -703,7 +734,7 @@ def _angle_line(text, names, why, reply):
     asked = "the deep set, as " + why if why else ", ".join(names) or "no engine"
     if isinstance(reply, str):
         return f"{text!r} ({asked}): {reply}"
-    failed = [e.engine for e in reply.engines if not e.ok]
+    failed = [e.engine for e in reply.engines if not e.ok or e.off_sites]
     return (f"{text!r} ({asked}): {len(reply.results)} results"
             + (f", no answer from {', '.join(failed)}" if failed else ""))
 
@@ -727,16 +758,21 @@ async def _angled(rt, queries, searches, left):
         q, s = queries[i], searches[i]
         # one page of each engine: an angle adds candidates to fuse, a deep pool is the search's own
         tasks.append(asyncio.ensure_future(search_mod.search(
-            bounded, text, s.lang, s.region, names, min(q.max_results or RESULTS, ANGLE_RESULTS), q.params, q.sites,
+            bounded, text, s.lang, s.region or "all", names, min(q.max_results or RESULTS, ANGLE_RESULTS), q.params, q.sites,
             q.exclude_sites, q.filetype, q.time)) if names else None)
     if running := [t for t in tasks if t]:
-        await asyncio.wait(running, timeout=left)
+        try:
+            await asyncio.wait(running, timeout=left)
+        finally:
+            for task in running:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*running, return_exceptions=True)
     replies = []
     for task, (_, text, _, _) in zip(tasks, plans):
         if task is None:
             replies.append("not asked: every engine for it rests")
-        elif not task.done():
-            task.cancel()
+        elif task.cancelled():
             replies.append(f"no answer within the {left:.0f}s left before the reads")
         elif task.exception() is not None:
             # one angle's failure must not lose the search's own answer; logged, and its line says it is missing
@@ -749,6 +785,14 @@ async def _angled(rt, queries, searches, left):
         s, q = out[i], queries[i]
         mine = [(plan, reply) for plan, reply in zip(plans, replies) if plan[0] == i]
         found = [reply.results for _, reply in mine if not isinstance(reply, str)]
+        leads = s.next
+        # the deep retry goes only once a deep engine answered: a deep angle whose engines all failed within
+        # research's shortened limit dropped the one lead left (review 2026-12-17). search.py drops its own
+        # lead after any deep search, failed or not: there the retry would be the call just made
+        if (q.max_results or RESULTS) <= ANGLE_RESULTS and any(
+                names == ["deep"] and not isinstance(reply, str) and any(e.ok and not e.off_sites for e in reply.engines)
+                for (_, _, names, _), reply in mine):
+            leads = [c for c in leads if not (c.tool == "search" and c.args["queries"][0].get("engines") == ["deep"])]
         # the search's own list goes on past its cut with the rest of its pool, ranked as its engines ranked it
         shown = {search_mod.hit_key(h) for h in s.results}
         fused = angles.fuse([[*s.results, *(h for h in s._pool if search_mod.hit_key(h) not in shown)], *found],
@@ -770,6 +814,7 @@ async def _angled(rt, queries, searches, left):
         lines = ", ".join(_angle_line(text, names, why, reply) for (_, text, names, why), reply in mine)
         out[i] = s.model_copy(update={
             "results": results,
+            "next": leads,
             "summary": f"{s.summary}; angles: {lines}; {added} of the {len(results)} results came from them "
                        f"(reciprocal rank fusion)"
                        + (f", {len(later)} of this search's own past the first {size} after them" if later else "")
@@ -863,6 +908,11 @@ async def research(rt, queries, read=6, focus=None, max_chars=None, per_site=PER
     total = float(config.FETCH_MANY_DEADLINE_S)
     end = time.monotonic() + total
     read = max(0, min(int(read if read is not None else 6), READ_MAX))
+    # A local search must stay offline even when the caller accepts the
+    # default six reads or batches it alongside an ordinary web query.
+    offline = [any(e.strip().lower() == "local" for e in q.engines or []) for q in queries]
+    if all(offline):
+        read = 0
     per_site = max(1, int(per_site or PER_SITE))
     for q in queries:
         if not q.max_results:
@@ -879,10 +929,13 @@ async def research(rt, queries, read=6, focus=None, max_chars=None, per_site=PER
         reply.next = nextcalls.for_research(reply)
         # with 600-character snippets 8 queries of 30 hits went past REPLY_MAX_CHARS (review 2026-12-09)
         return fit(reply)
+    # a search result can point to private GitHub content, including through a viewer.
+    rt = search_mod.with_limits(rt, GITHUB_AUTH="none")
     searches = await _angled(rt, queries, searches, end - READ_MIN_S - time.monotonic())
     search_mod.keep_partial(searches=searches)
     papers = search_mod._paper_engines(config)
-    urls, origin, skipped, spares = pick(searches, read, per_site, papers)
+    readable = [s for s, local in zip(searches, offline) if not local]
+    urls, origin, skipped, spares = pick(readable, read, per_site, papers)
     shared = not max_chars
     page_tokens = 0
     if shared and urls:
@@ -896,7 +949,9 @@ async def research(rt, queries, read=6, focus=None, max_chars=None, per_site=PER
         # focus: the caller's words, or "auto": the words of the query that
         # found the page, which is in the page's language
         f = s.query if (focus or "").strip().lower() == "auto" else focus
-        return FetchRequest(url=url, lang=s.lang or None, max_chars=max_chars, focus=f or None)
+        # an authenticated search can name a private repository. its path must not reach a reader or archive.
+        rescue = not fetch_mod._github(url) and not {"github", "github_code"}.intersection(hit_of(url).engines)
+        return FetchRequest(url=url, lang=s.lang or None, max_chars=max_chars, focus=f or None, rescue=rescue)
 
     page_of = _pages(searches, papers)
 
@@ -978,7 +1033,7 @@ async def research(rt, queries, read=6, focus=None, max_chars=None, per_site=PER
     # dev-curl-retry-all-errors). these pages come in addition, so they take no other search's place, as reading
     # such a search past per_site in pick did (docs/knowledge.md, "per_site caps every search"). a page read so
     # takes its text out of the room, a page that could not be read its whole share
-    limited = [(s, q.sites) for q, s in zip(queries, searches) if q.sites]
+    limited = [(s, q.sites) for q, s, local in zip(queries, searches, offline) if q.sites and not local]
     room = sum(max(0, r.max_chars - len(p.text)) for r, p in zip(requests, pages) if not p.error)
     past_cap = 0
 

@@ -81,7 +81,7 @@ log = logging.getLogger("weltsuche.files")
 
 # 2: languages are tags with their region (zh-tw), the notes on the
 # arguments of one call are not kept, files off the asked sites are left out
-DOC_VERSION = 2
+DOC_VERSION = 3  # earlier replies could include signed-in GitHub hits
 CACHE_TTL_S = 6 * 3600
 MAX_TYPES = 4
 MAX_LANGS = 3
@@ -871,6 +871,7 @@ async def find_files(rt, query, filetypes=("pdf",), langs=None, sites=None, max_
     `fresh` skips the cache. never raises; a reply without files names the
     calls worth making next (`next`)."""
     try:
+        rt = search_mod.with_limits(rt, GITHUB_AUTH="none")
         reply = await _find(rt, query, filetypes, langs, sites, max_results, crawl_dirs, read, focus, scan_pages, fresh)
     except Exception as e:  # the tool reply names the failure; the log keeps the traceback
         log.exception("find_files: %r", query)

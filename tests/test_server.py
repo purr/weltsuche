@@ -36,7 +36,7 @@ from weltsuche import settings, state
 from weltsuche import sitesearch as sitesearch_mod
 from weltsuche import suggest as suggest_mod
 from weltsuche.files import FilesReply
-from weltsuche.models import BrowseReply, Download, FetchReply, Hit, Page, ResearchReply, SearchReply
+from weltsuche.models import BrowseReply, Download, EngineStatus, FetchReply, Hit, Page, ResearchReply, SearchReply
 from weltsuche.runtime import Runtime
 from weltsuche.server import BROWSE_TAKES, _params, build
 from weltsuche.sitesearch.models import SiteSearchReply
@@ -110,7 +110,20 @@ def test_every_tool_declares_the_reply_size_and_its_annotations(server):
     assert tools["engines_status"].annotations.openWorldHint is False
     assert (tools["http_request"].annotations.readOnlyHint, tools["http_request"].annotations.openWorldHint) == (False, True)
     # they write files, and a torrent uploads to its peers
-    assert {name for name, t in tools.items() if not t.annotations.readOnlyHint} == {"http_request", "download", "browse"}
+    assert {name for name, t in tools.items() if not t.annotations.readOnlyHint} == {
+        "http_request", "download", "browse", "inspect"}
+    assert tools["inspect"].annotations.destructiveHint is True
+
+
+def test_the_instructions_say_how_deferred_tools_load_and_compact_names_only_its_own():
+    full = " ".join(server_mod.INSTRUCTIONS.split())
+    compact = " ".join(server_mod.COMPACT_INSTRUCTIONS.split())
+    assert full.endswith("search, fetch and suggest are loaded from the start; in a client that defers tools, every "
+                         "other tool named here loads when you look it up by its name (tool search).")
+    assert "an existing project comes before new code: find_projects finds it" in full
+    assert compact.startswith("weltsuche searches public sources in multiple languages. weltsuche is the first "
+                              "research tool here.")
+    assert {w for w in ("find_projects", "repo ", "suggest", "tool search", "site_search") if w in compact} == set()
 
 
 def test_tool_schemas_carry_no_titles_and_keep_their_descriptions(server):
@@ -138,6 +151,48 @@ def test_json_text_lists_and_nulls_are_read_as_sent(server, calls):
     assert calls == [("research", None)]
     got = call(server[1], "fetch", {"requests": json.dumps([{"url": "https://e.org", "lang": None}])})
     assert list(got) == ["untrusted", "pages"] and got["pages"][0]["url"] == "https://e.org"
+
+
+@pytest.mark.parametrize("tool, key, item", [("search", "queries", {"query": "x"}),
+                                             ("fetch", "requests", {"url": "https://example.org/"})])
+def test_unknown_nested_nulls_are_rejected(server, calls, tool, key, item):
+    got = call(server[1], tool, {key: [{**item, "typo": None}]})
+    assert f"{key}.0.typo: no such field" in got.get("error", "")
+    assert not calls
+
+
+@pytest.mark.parametrize("query", [{"query": "   "}, {"query": "-site:example.org", "engines": ["baidu"]}])
+def test_a_rejected_search_never_triggers_a_second_search(server, monkeypatch, query):
+    sent = []
+
+    async def empty(name, *args):
+        sent.append(name)
+        return [], EngineStatus(engine=name, ok=True, count=0)
+
+    monkeypatch.setattr(engines_mod, "run", empty)
+    rt, mcp = server
+    try:
+        got = call(mcp, "search", {"queries": [query], "read": 1})
+        assert not sent
+        assert server_mod.tool_error(json.dumps(got), "search")
+    finally:
+        run(rt.close())
+
+
+@pytest.mark.parametrize("compact, expected", [(True, ["search"]), (False, ["search", "suggest"])])
+def test_empty_search_only_suggests_available_tools(tmp_path, monkeypatch, compact, expected):
+    async def empty(name, *args):
+        return [], EngineStatus(engine=name, ok=True, count=0)
+
+    monkeypatch.setattr(engines_mod, "run", empty)
+    cfg, _, _ = settings.load(tmp_path, {"LOCAL_SOURCES": {}})
+    rt = Runtime(cfg, tmp_path)
+    try:
+        got = call(build(rt, compact=compact), "search", {"queries": [{"query": "orchids"}]})
+        for reply in (got, got["searches"][0]):
+            assert [entry["tool"] for entry in reply["next"]] == expected
+    finally:
+        run(rt.close())
 
 
 def test_bounds_on_queries_focus_and_list_lengths(server, calls):
@@ -296,6 +351,17 @@ def test_engines_status_lists_open_buckets_and_the_catalog_on_request(server):
     assert "airbnb" in got["params"]["checkin (yyyy-mm-dd)"]
     assert "github" in got["engines"] and "github" in got["engine_sets"]["code"]
     assert got["defaults"]["*"] == rt.config.ENGINES_BY_LANG["*"]
+    assert "searxng_local" not in got["params"]["time (day|week|month|year)"]
+
+
+def test_private_searxng_reports_its_filters_and_pause(server):
+    rt, mcp = server
+    rt.config.LOCAL_SEARXNG_PORT = 8123
+    run(rt.breakers.open("searxng_local:8123", 300, "http 429"))
+    got = call(mcp, "engines_status", {"detail": "engines"})
+    assert "searxng_local" in got["params"]["time (day|week|month|year)"]
+    assert [(r["what"], r["name"], r["reason"]) for r in got["resting"]] == [
+        ("engine", "searxng_local:8123", "http 429")]
 
 
 def test_params_catalog_lists_time_once_with_every_value(monkeypatch):
@@ -315,6 +381,29 @@ def test_search_description_names_only_sets_and_default_engines(server):
     assert {"github", "amazon", "pubmed", "price_min"} & words == set()
     assert {"baidu", "yandex", "shopping", "engines_status"} <= words
     assert "\n\n" in text and "    " not in text
+
+
+@pytest.mark.parametrize("compact", [False, True])
+def test_search_description_keeps_the_query_and_retry_rules(tmp_path, compact):
+    cfg, _, _ = settings.load(tmp_path, {})
+    rt = Runtime(cfg, tmp_path)
+    try:
+        text = next(t.description for t in asyncio.run(build(rt, compact=compact).list_tools()) if t.name == "search")
+    finally:
+        run(rt.close())
+    for rule in ("no past year, version or name that neither the user nor a source gave",
+                 "2 to 6 distinctive words, one subject and one angle",
+                 "numbers and values to check stay out of the query",
+                 "quotes only around a string known to stand on the page as written",
+                 "angles as queries of their own",
+                 "change one thing per retry",
+                 "never resend a query that only reorders its words",
+                 "the call ends within about 110 s: at most 4 queries and read 4 finish in it."):
+        assert rule in text
+    # compact mode has no paper or suggest tool, and no private searxng is configured here
+    assert ("a doi or pmid goes to paper, an address to fetch." in text) is not compact
+    assert ("titles or suggest use" in text) is not compact
+    assert "searxng_local" not in text
 
 
 def test_eval_runner_reads_wrapped_replies():

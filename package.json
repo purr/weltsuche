@@ -1,0 +1,8 @@
+{
+  "name": "weltsuche-local-index",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@tursodatabase/database": "0.8.4"
+  }
+}

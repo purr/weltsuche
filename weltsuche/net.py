@@ -58,15 +58,29 @@ from typing import Any
 from urllib.parse import quote, unquote, urljoin, urlsplit, urlunsplit
 
 from curl_cffi import CurlECode, CurlOpt
-from curl_cffi.requests import AsyncSession
+from curl_cffi.requests import AsyncSession, Response
 from curl_cffi.requests.exceptions import ConnectionError as CurlConnectionError
 from curl_cffi.requests.exceptions import DNSError, RequestException, SSLError, Timeout, TooManyRedirects
 
-from . import state, tempdirs
+from . import jsonshape, state, tempdirs
 from .jsonshape import clip
 from .text import decode_html
 
 log = logging.getLogger("weltsuche.net")
+
+
+def _invalid_constant(value):
+    raise ValueError(f"invalid JSON number: {value}")
+
+
+class JsonResponse(Response):
+    # curl_cffi auto-selects orjson when installed. its key cache can confuse fields (PYSEC-2026-4403).
+    def json(self, **kwargs):
+        charset = (self.charset_encoding or "utf-8").lower().replace("_", "-")
+        body = self.content if charset.startswith(("utf-", "utf8", "utf16", "utf32")) else self.text
+        kwargs.setdefault("parse_constant", _invalid_constant)
+        return jsonshape.read(body, **kwargs)
+
 
 # set by engines.run for its requests: a check=False GET that meets a clear
 # wall (wall_marker) goes out again under the other browser profiles, as a
@@ -289,7 +303,7 @@ async def _doh_addresses(host):
     if kept and kept[0] > time.monotonic():
         return kept[1], kept[2]
     # no proxy from the environment, as Http.session (security review 2026-12-01)
-    async with AsyncSession(impersonate="chrome", trust_env=False) as s:
+    async with AsyncSession(impersonate="chrome", trust_env=False, response_class=JsonResponse) as s:
         for url in DOH_URLS:
             try:
                 answers = await asyncio.gather(*(s.get(url, params={"name": host, "type": kind}, timeout=DOH_TIMEOUT_S,
@@ -1638,6 +1652,7 @@ class Http:
         if name not in self._sessions:
             self._sessions[name] = AsyncSession(
                 impersonate=profile,
+                response_class=JsonResponse,
                 timeout=self.config.TIMEOUT_S,
                 allow_redirects=True,
                 max_redirects=MAX_REDIRECTS,
@@ -2037,8 +2052,9 @@ class Http:
                                     document=document, cookies=cookies, extra_headers=extra_headers, bucket=bucket,
                                     gap=gap, log_query=log_query, max_bytes=max_bytes)
         resp = await self._send(name, method, url, allow_redirects=allow_redirects, spaced=spaced, **send)
-        # a session that holds a login pays no toll: a toll's payment posts on to wherever its answers lead
-        if pay_tolls and allow_redirects and name not in self.logins:
+        # HTML follow-ups can change origin outside the HTTP redirect loop.
+        credentials = any(k.lower() in CROSS_ORIGIN_DROPS for k in extra_headers or ())
+        if pay_tolls and allow_redirects and name not in self.logins and not credentials:
             resp = await self._pass_tolls(name, method, url, resp, send, hand_over)
         if resp.status_code != 429:
             await self._rest_on_quota(bucket or name, resp)
@@ -2286,6 +2302,7 @@ class Http:
         cookie of the caller's that a payment set goes out as the payment set
         it (_unshadowed)."""
         from . import anubis, tolls  # both import net; imported here, on first use
+        origin = _origin_key(url)
         paid, followed = [], set()
         while True:
             html = toll_html(resp)
@@ -2318,6 +2335,8 @@ class Http:
             except UnsafeUrl as e:
                 raise Blocked(f"{tolls.describe(kind)} at {page} leads off the public web; not followed: {e}") from e
             send = _unshadowed(send, held, self.session(name).cookies.jar)
+            if send.get("cookies") and _origin_key(next_url or url) != origin:
+                send = {**send, "cookies": None}
             if skipped:
                 log.info("net: %s reloads %s: another request of the session paid its anubis toll", name,
                          self._logged(name, page))

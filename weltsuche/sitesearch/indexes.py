@@ -118,6 +118,35 @@ def _docs_of(value):
     return [value] if isinstance(value, int) else [v for v in value if isinstance(v, int)] if isinstance(value, list) else []
 
 
+def _object_entries(entries):
+    if isinstance(entries, dict):  # sphinx before 5: name -> [doc, type, prio, anchor]
+        for name, row in entries.items():
+            if isinstance(row, list) and len(row) >= 4:
+                yield [*row[:4], name]
+    else:
+        for row in _arr(entries):
+            if isinstance(row, list) and len(row) >= 5:
+                yield row[:5]
+
+
+def sphinx_references(index):
+    """document numbers reachable from a term, a section title or a named object."""
+    for field in ("terms", "titleterms"):
+        for term, docs in _obj(index.get(field)).items():
+            if (term == term.lower() and re.fullmatch(r"\w+", term) and term.strip("_")
+                    and not term.isdigit() and term not in _STOPWORDS):
+                yield from _docs_of(docs)
+    for title, entries in _obj(index.get("alltitles")).items():
+        if re.search(r"[^\W_]", title):
+            for entry in _arr(entries):
+                if isinstance(entry, list) and entry:
+                    yield entry[0]
+    for entries in _obj(index.get("objects")).values():
+        for doc, _, _, _, name in _object_entries(entries):
+            if isinstance(name, str) and re.search(r"[^\W_]", name):
+                yield doc
+
+
 def _sphinx_url(root, docname, suffix, builder):
     if builder == "dirhtml":
         path = "" if docname == "index" else (docname[:-6] + "/" if docname.endswith("/index") else docname + "/")
@@ -125,7 +154,7 @@ def _sphinx_url(root, docname, suffix, builder):
     return root + docname + suffix
 
 
-def sphinx_search(index, query, n, root, suffix=".html", builder="html"):
+def sphinx_search(index, query, n, root, suffix=".html", builder="html", *, accept=None):
     """(hits, total) of a query in a sphinx searchindex.js, scored the way
     sphinx's own searchtools.js scores: objects (functions, classes,
     modules) by name, then section titles, then pages holding every query
@@ -151,12 +180,7 @@ def sphinx_search(index, query, n, root, suffix=".html", builder="html"):
     objnames = _obj(index.get("objnames"))
     prio = {0: 15, 1: 5, 2: -5}
     for prefix, entries in _obj(index.get("objects")).items():
-        if isinstance(entries, dict):  # sphinx before 5: name -> [doc, type, prio, anchor]
-            entries = [[*v[:4], k] for k, v in entries.items() if isinstance(v, list) and len(v) >= 4]
-        for e in _arr(entries):
-            if not isinstance(e, list) or len(e) < 5:
-                continue
-            doc, typ, p, anchor, name = e[:5]
+        for doc, typ, p, anchor, name in _object_entries(entries):
             if not doc_ok(doc):
                 continue
             full = f"{prefix}.{_str(name)}" if prefix else _str(name)
@@ -216,8 +240,14 @@ def sphinx_search(index, query, n, root, suffix=".html", builder="html"):
                 add(doc, "", sum(matched.values()), title_of(doc), "page with " + ", ".join(sorted(wanted)))
     ranked = sorted(found.items(), key=lambda kv: (-kv[1][0], kv[0][0], kv[0][1]))
     hits = []
-    for (doc, anchor), (score, title, about) in ranked[:n]:
+    for (doc, anchor), (score, title, about) in ranked:
+        if len(hits) >= n:
+            break
+        if accept and (not isinstance(docnames[doc], str) or not docnames[doc]):
+            continue
         url = _sphinx_url(root, _str(docnames[doc]), suffix, builder) + (f"#{anchor}" if anchor else "")
+        if accept and not accept(url):
+            continue
         hits.append(SiteHit(title=title or _str(docnames[doc]), url=url, snippet=about))
     return hits, len(found)
 
@@ -239,8 +269,10 @@ def _docs(kind, data):
         if not isinstance(rows, list):
             raise ValueError("no docs list (not a mkdocs search index)")
         for d in rows:
-            if isinstance(d, dict):
-                out.append(Doc(_strip_tags(d.get("title")), _str(d.get("location")), _strip_tags(d.get("text"))))
+            location = _obj(d).get("location")
+            # only the explicit empty string names the home page.
+            if isinstance(location, str) and not location.isspace():
+                out.append(Doc(_strip_tags(d.get("title")), location, _strip_tags(d.get("text"))))
     elif kind == "mdbook":
         urls = _arr(data.get("doc_urls")) if isinstance(data, dict) else []
         store = _obj(_obj(_obj(data.get("index")).get("documentStore")).get("docs")) if isinstance(data, dict) else {}
@@ -270,7 +302,7 @@ def _docs(kind, data):
     return out
 
 
-def docs_search(docs, query, n, root):
+def docs_search(docs, query, n, root, *, accept=None):
     """(hits, total) of a query over a list of Doc: pages that hold every
     query word first, words in the title counting more than in the text,
     the whole query as a phrase most of all."""
@@ -289,8 +321,13 @@ def docs_search(docs, query, n, root):
         scored.append((len(matched) / len(tokens), score, -i, d))
     scored.sort(key=lambda s: (s[0], s[1], s[2]), reverse=True)
     hits = []
-    for _, _, _, d in scored[:n]:
-        hits.append(SiteHit(title=d.title or d.url or root, url=urljoin(root, d.url), snippet=_cut(d.text, tokens=tokens),
+    for _, _, _, d in scored:
+        if len(hits) >= n:
+            break
+        url = urljoin(root, d.url)
+        if accept and not accept(url):
+            continue
+        hits.append(SiteHit(title=d.title or d.url or root, url=url, snippet=_cut(d.text, tokens=tokens),
                             date=d.date))
     return hits, len(scored)
 

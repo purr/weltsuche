@@ -9,7 +9,6 @@ import subprocess
 import sys
 import threading
 import time
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -72,15 +71,16 @@ def test_a_trim_removes_the_temp_files_of_killed_puts_after_an_hour(tmp_path):
 def test_a_trim_lists_the_cache_folder_once(tmp_path, monkeypatch):
     cache = state.Cache(tmp_path / "cache", max_bytes=1000)
     _entries(cache, 1, 10)
-    listed, glob = [], Path.glob
+    listed, scan = [], os.scandir
 
-    def counted(self, pattern, **kwargs):
-        listed.append(pattern)
-        return glob(self, pattern, **kwargs)
+    def counted(path):
+        if path == cache.dir:
+            listed.append(path)
+        return scan(path)
 
-    monkeypatch.setattr(Path, "glob", counted)
+    monkeypatch.setattr(os, "scandir", counted)
     assert asyncio.run(cache.trim()) == 0
-    assert listed == ["*.json"]
+    assert listed == [cache.dir]
 
 # -- the lock between processes ------------------------------------------------------------
 
@@ -103,6 +103,29 @@ def test_a_lock_let_go_is_taken_within_milliseconds(tmp_path):
         waits.append(time.monotonic() - started)
     holder.join()
     assert 0.03 < waits[0] < 0.5
+
+
+def test_a_busy_file_lock_times_out_and_can_be_reacquired(tmp_path, monkeypatch):
+    monkeypatch.setattr(state, "LOCK_WAIT_S", .03)
+    path = tmp_path / "pages.db"
+    held, release = threading.Event(), threading.Event()
+
+    def hold():
+        with state.file_lock(path):
+            held.set()
+            release.wait(2)
+
+    holder = threading.Thread(target=hold)
+    holder.start()
+    try:
+        assert held.wait(2)
+        with pytest.raises(OSError), state.file_lock(path):
+            pytest.fail("entered a busy lock")
+    finally:
+        release.set()
+        holder.join()
+    with state.file_lock(path):
+        assert not holder.is_alive()
 
 
 # -- breakers ----------------------------------------------------------------------------
